@@ -1,14 +1,17 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { open, save } from '@tauri-apps/plugin-dialog';
+  import MenuBar from './lib/components/MenuBar.svelte';
   import Sidebar from './lib/components/Sidebar.svelte';
   import NoteList from './lib/components/NoteList.svelte';
+  import EditorToolbar, { type EditorFormatAction } from './lib/components/EditorToolbar.svelte';
   import CodeMirrorEditor from './lib/components/CodeMirrorEditor.svelte';
   import WysiwygEditor from './lib/components/WysiwygEditor.svelte';
   import MarkdownPreview from './lib/components/MarkdownPreview.svelte';
   import SettingsModal from './lib/components/SettingsModal.svelte';
   import HistoryModal from './lib/components/HistoryModal.svelte';
   import ShareModal from './lib/components/ShareModal.svelte';
+  import Icon from './lib/components/Icon.svelte';
   import * as api from './lib/api';
   import { translate } from './i18n';
   import type {
@@ -47,13 +50,35 @@
   let editBody = $state('');
   let rendered = $state<RenderedMarkdown>({ html: '', has_math: false, has_mermaid: false });
   let editorMode = $state<EditorMode>('split');
+  let lastMarkdownMode = $state<'split' | 'edit' | 'preview'>('split');
+  let listDensity = $state<'compact' | 'detailed'>('compact');
   let sort = $state<NoteSort>('updated_desc');
   let saving = $state(false);
   let syncing = $state(false);
+  let syncError = $state(false);
+  let syncDone = $state(false);
   let syncStatusText = $state('');
   let showSettings = $state(false);
   let showHistory = $state(false);
   let showShare = $state(false);
+  let infoDialog = $state<'shortcuts' | 'about' | null>(null);
+
+  // Desktop 3-pane Joplin layout state (resizable + toggleable)
+  let showSidebar = $state(true);
+  let showNoteList = $state(true);
+  let sidebarWidth = $state(240);
+  let noteListWidth = $state(250);
+  let splitRatio = $state(50);
+  let resizing = $state<'sidebar' | 'list' | 'split' | null>(null);
+
+  // Note navigation history (Back / Forward like Joplin)
+  let navHistory = $state<string[]>([]);
+  let navIndex = $state(-1);
+  let navigatingHistory = false;
+
+  // Note list right-click context menu
+  let noteContextMenu = $state<{ x: number; y: number; note: NoteSummary } | null>(null);
+
   let isMobile = $state(false);
   let mobilePane = $state<'sidebar' | 'list' | 'editor'>('list');
   let mobileFileInput: HTMLInputElement | undefined = $state();
@@ -66,14 +91,23 @@
     active_key_checksum: null,
     master_key_count: 0,
   });
-  let editorRef: { insertAtCursor: (s: string) => void | Promise<void> } | undefined = $state();
+
+  let editorRef:
+    | {
+        insertAtCursor: (s: string) => void | Promise<void>;
+        execFormat?: (action: EditorFormatAction) => void;
+        focus?: () => void;
+      }
+    | undefined = $state();
+  let noteListRef: { focusSearch: () => void } | undefined = $state();
+  let workspaceEl: HTMLDivElement | undefined = $state();
 
   let settings = $state<AppSettings>({
     server_url: '',
     email: '',
     auth_token: '',
     sync_interval_secs: 300,
-    theme: 'system',
+    theme: 'light',
     locale: 'zh-CN',
     clipper_enabled: true,
     clipper_port: 41184,
@@ -89,9 +123,77 @@
 
   let totalNoteCount = $derived(folders.reduce((acc, f) => acc + f.note_count, 0));
   let isTrashView = $derived(filter.kind === 'trash');
+  let isWysiwyg = $derived(editorMode === 'wysiwyg');
+  let canGoBack = $derived(navIndex > 0);
+  let canGoForward = $derived(navIndex >= 0 && navIndex < navHistory.length - 1);
+  let bodyCharCount = $derived(editBody.replace(/\s+/g, '').length);
 
   function applyTheme(theme: AppSettings['theme']) {
     document.documentElement.dataset.theme = theme;
+  }
+
+  function loadLayoutPrefs() {
+    try {
+      const sw = Number(localStorage.getItem('jot.sidebarWidth'));
+      if (sw >= 170 && sw <= 420) sidebarWidth = sw;
+      const lw = Number(localStorage.getItem('jot.noteListWidth'));
+      if (lw >= 195 && lw <= 460) noteListWidth = lw;
+      const sr = Number(localStorage.getItem('jot.splitRatio'));
+      if (sr >= 25 && sr <= 75) splitRatio = sr;
+      const dens = localStorage.getItem('jot.listDensity');
+      if (dens === 'compact' || dens === 'detailed') listDensity = dens;
+    } catch {
+      // ignore storage restrictions
+    }
+  }
+
+  function saveLayoutPrefs() {
+    try {
+      localStorage.setItem('jot.sidebarWidth', String(Math.round(sidebarWidth)));
+      localStorage.setItem('jot.noteListWidth', String(Math.round(noteListWidth)));
+      localStorage.setItem('jot.splitRatio', String(Math.round(splitRatio)));
+      localStorage.setItem('jot.listDensity', listDensity);
+    } catch {
+      // ignore
+    }
+  }
+
+  function startResize(kind: 'sidebar' | 'list' | 'split', e: PointerEvent) {
+    e.preventDefault();
+    resizing = kind;
+    const startX = e.clientX;
+    const initialSidebar = sidebarWidth;
+    const initialList = noteListWidth;
+
+    const onMove = (ev: PointerEvent) => {
+      if (kind === 'sidebar') {
+        sidebarWidth = Math.max(170, Math.min(420, initialSidebar + (ev.clientX - startX)));
+      } else if (kind === 'list') {
+        noteListWidth = Math.max(195, Math.min(460, initialList + (ev.clientX - startX)));
+      } else if (kind === 'split' && workspaceEl) {
+        const rect = workspaceEl.getBoundingClientRect();
+        if (rect.width > 0) {
+          const pct = ((ev.clientX - rect.left) / rect.width) * 100;
+          splitRatio = Math.max(25, Math.min(75, pct));
+        }
+      }
+    };
+
+    const onUp = () => {
+      resizing = null;
+      saveLayoutPrefs();
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }
+
+  function formatFullTimestamp(ms: number): string {
+    const d = new Date(ms);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
   }
 
   async function loadCurrentList(): Promise<NoteSummary[]> {
@@ -154,6 +256,17 @@
   async function selectNote(id: string, openMobileEditor = true) {
     await flushPendingSave();
     selectedNoteId = id;
+
+    if (!navigatingHistory) {
+      if (navHistory[navIndex] !== id) {
+        const nextHistory = navHistory.slice(0, navIndex + 1);
+        nextHistory.push(id);
+        if (nextHistory.length > 50) nextHistory.shift();
+        navHistory = nextHistory;
+        navIndex = nextHistory.length - 1;
+      }
+    }
+
     const [note, noteTags] = await Promise.all([api.getNote(id), api.getNoteTags(id)]);
     activeNote = note;
     activeNoteTags = noteTags;
@@ -164,6 +277,18 @@
       if (isMobile && openMobileEditor) {
         mobilePane = 'editor';
       }
+    }
+  }
+
+  async function goHistory(delta: -1 | 1) {
+    const targetIdx = navIndex + delta;
+    if (targetIdx < 0 || targetIdx >= navHistory.length) return;
+    navigatingHistory = true;
+    try {
+      navIndex = targetIdx;
+      await selectNote(navHistory[targetIdx], false);
+    } finally {
+      navigatingHistory = false;
     }
   }
 
@@ -221,8 +346,52 @@
 
   function handleModeChange(mode: EditorMode) {
     editorMode = mode;
+    if (mode !== 'wysiwyg') {
+      lastMarkdownMode = mode;
+    }
     if (mode !== 'edit' && activeNote) {
       void updatePreview(editBody);
+    }
+  }
+
+  function cycleEditorLayout() {
+    if (editorMode === 'wysiwyg') {
+      handleModeChange(isMobile ? 'edit' : 'split');
+      return;
+    }
+    if (isMobile) {
+      handleModeChange(editorMode === 'edit' ? 'preview' : 'edit');
+      return;
+    }
+    const order: Array<'split' | 'edit' | 'preview'> = ['split', 'edit', 'preview'];
+    const idx = order.indexOf(editorMode as 'split' | 'edit' | 'preview');
+    handleModeChange(order[(idx + 1) % order.length]);
+  }
+
+  function toggleWysiwygMode() {
+    if (editorMode === 'wysiwyg') {
+      handleModeChange(isMobile ? 'edit' : lastMarkdownMode);
+    } else {
+      handleModeChange('wysiwyg');
+    }
+  }
+
+  function handleFormatAction(action: EditorFormatAction) {
+    if (!activeNote) return;
+    if (editorMode === 'preview') {
+      handleModeChange(isMobile ? 'edit' : 'split');
+      queueMicrotask(() => editorRef?.execFormat?.(action));
+      return;
+    }
+    editorRef?.execFormat?.(action);
+  }
+
+  async function handleSetTheme(nextTheme: AppSettings['theme']) {
+    applyTheme(nextTheme);
+    try {
+      settings = await api.setSettings({ ...settings, theme: nextTheme });
+    } catch {
+      settings = { ...settings, theme: nextTheme };
     }
   }
 
@@ -357,19 +526,24 @@
     return `${yyyy}-${mm}-${dd}`;
   }
 
-  async function handleTrashActiveNote() {
-    if (!activeNote) return;
+  async function handleTrashNoteById(noteId: string) {
     if (!window.confirm(t('editor.confirmDeleteNote'))) return;
-    const targetId = activeNote.id;
-    if (saveTimer) {
+    if (activeNote?.id === noteId && saveTimer) {
       clearTimeout(saveTimer);
       saveTimer = undefined;
     }
-    await api.trashNote(targetId);
-    selectedNoteId = null;
-    activeNote = null;
-    activeNoteTags = [];
+    await api.trashNote(noteId);
+    if (selectedNoteId === noteId) {
+      selectedNoteId = null;
+      activeNote = null;
+      activeNoteTags = [];
+    }
     await refreshAll(false);
+  }
+
+  async function handleTrashActiveNote() {
+    if (!activeNote) return;
+    await handleTrashNoteById(activeNote.id);
   }
 
   async function handleRestoreNote(id: string) {
@@ -474,13 +648,58 @@
     syncStatusText = t('editor.exported', { dir: report.output_dir });
   }
 
+  async function handleQuickImportJex() {
+    const selected = await open({
+      multiple: false,
+      filters: [{ name: 'Joplin Export (.jex)', extensions: ['jex'] }],
+    });
+    if (!selected || typeof selected !== 'string') return;
+    const rep = await api.importJex(selected);
+    syncStatusText = t('settings.importResult', {
+      folders: rep.folders,
+      notes: rep.notes,
+      tags: rep.tags,
+      resources: rep.resources,
+      skipped: rep.skipped_encrypted,
+    });
+    await refreshAll(false);
+  }
+
+  async function handleQuickImportJoplinDb() {
+    const selected = await open({
+      multiple: false,
+      filters: [{ name: 'Joplin SQLite (database.sqlite)', extensions: ['sqlite', 'db'] }],
+    });
+    if (!selected || typeof selected !== 'string') return;
+    const rep = await api.importJoplinDb(selected);
+    syncStatusText = t('settings.importResult', {
+      folders: rep.folders,
+      notes: rep.notes,
+      tags: rep.tags,
+      resources: rep.resources,
+      skipped: rep.skipped_encrypted,
+    });
+    await refreshAll(false);
+  }
+
+  async function handleQuickExportAll() {
+    await flushPendingSave();
+    const selected = await open({ directory: true, multiple: false });
+    if (!selected || typeof selected !== 'string') return;
+    const rep = await api.exportAllMd(selected, null);
+    syncStatusText = t('settings.exportResult', {
+      notes: rep.notes,
+      resources: rep.resources,
+      dir: rep.output_dir,
+    });
+  }
+
   async function handleInternalLink(id: string) {
     const targetNote = await api.getNote(id);
     if (targetNote && targetNote.deleted_time === null) {
       await selectNote(id);
       return;
     }
-    // Otherwise check if it's an attachment resource and offer native save dialog.
     const blob = await api.readResourceBlob(id);
     if (!blob) return;
     const savePath = await save({ defaultPath: blob.filename });
@@ -518,6 +737,7 @@
       quickUnlockPass = '';
       await handleSyncNow();
     } catch (err) {
+      syncError = true;
       syncStatusText = t('sync.status.error', { message: String(err) });
     } finally {
       quickUnlockBusy = false;
@@ -528,8 +748,10 @@
     if (syncing) return;
     await flushPendingSave();
     syncing = true;
+    syncError = false;
     try {
       const report = await api.syncNow();
+      syncDone = true;
       syncStatusText = t('sync.status.done', {
         pushed: report.pushed,
         pulled: report.pulled,
@@ -547,6 +769,8 @@
         }
       }
     } catch (err) {
+      syncError = true;
+      syncDone = false;
       syncStatusText = t('sync.status.error', { message: String(err) });
       await refreshE2eeStatus();
     } finally {
@@ -554,7 +778,75 @@
     }
   }
 
+  function openNoteContextMenu(e: MouseEvent, note: NoteSummary) {
+    const menuWidth = 180;
+    const menuHeight = 165;
+    const x = Math.min(e.clientX, window.innerWidth - menuWidth - 8);
+    const y = Math.min(e.clientY, window.innerHeight - menuHeight - 8);
+    noteContextMenu = { x: Math.max(8, x), y: Math.max(8, y), note };
+  }
+
+  function handleGlobalKeydown(e: KeyboardEvent) {
+    const ctrl = e.ctrlKey || e.metaKey;
+    if (e.key === 'F10') {
+      e.preventDefault();
+      showSidebar = !showSidebar;
+      return;
+    }
+    if (e.key === 'F11') {
+      e.preventDefault();
+      showNoteList = !showNoteList;
+      return;
+    }
+    if (e.key === 'F6' || (ctrl && e.key.toLowerCase() === 'f' && !e.shiftKey)) {
+      e.preventDefault();
+      showNoteList = true;
+      queueMicrotask(() => noteListRef?.focusSearch());
+      return;
+    }
+    if (ctrl && e.key.toLowerCase() === 'n') {
+      e.preventDefault();
+      void handleCreateNote();
+      return;
+    }
+    if (ctrl && e.key.toLowerCase() === 't') {
+      e.preventDefault();
+      void handleCreateTodo();
+      return;
+    }
+    if (ctrl && e.key.toLowerCase() === 'l') {
+      e.preventDefault();
+      cycleEditorLayout();
+      return;
+    }
+    if (ctrl && e.key === ',') {
+      e.preventDefault();
+      showSettings = true;
+      return;
+    }
+    if (ctrl && e.shiftKey && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      void handleSyncNow();
+      return;
+    }
+    if (e.altKey && e.key === 'ArrowLeft') {
+      e.preventDefault();
+      void goHistory(-1);
+      return;
+    }
+    if (e.altKey && e.key === 'ArrowRight') {
+      e.preventDefault();
+      void goHistory(1);
+      return;
+    }
+    if (e.key === 'Escape') {
+      noteContextMenu = null;
+      infoDialog = null;
+    }
+  }
+
   onMount(() => {
+    loadLayoutPrefs();
     let unlisten: (() => void) | undefined;
     let unlistenClipper: (() => void) | undefined;
     const mq = window.matchMedia('(max-width: 820px)');
@@ -566,6 +858,18 @@
     };
     syncMobile();
     mq.addEventListener('change', syncMobile);
+
+    const onPointerDown = (e: PointerEvent) => {
+      if (noteContextMenu) {
+        const target = e.target as HTMLElement | null;
+        if (!target?.closest('.note-context-menu')) {
+          noteContextMenu = null;
+        }
+      }
+    };
+
+    window.addEventListener('keydown', handleGlobalKeydown);
+    document.addEventListener('pointerdown', onPointerDown);
 
     void (async () => {
       settings = await api.getSettings();
@@ -585,6 +889,7 @@
         switch (progress.stage) {
           case 'started':
             syncing = true;
+            syncError = false;
             syncStatusText = t('sidebar.syncing');
             break;
           case 'pushing':
@@ -595,6 +900,8 @@
             break;
           case 'completed':
             syncing = false;
+            syncError = false;
+            syncDone = true;
             syncStatusText = t('sync.status.done', {
               pushed: progress.report.pushed,
               pulled: progress.report.pulled,
@@ -604,6 +911,8 @@
             break;
           case 'failed':
             syncing = false;
+            syncError = true;
+            syncDone = false;
             syncStatusText = t('sync.status.error', { message: progress.message });
             void refreshE2eeStatus();
             break;
@@ -613,6 +922,8 @@
 
     return () => {
       mq.removeEventListener('change', syncMobile);
+      window.removeEventListener('keydown', handleGlobalKeydown);
+      document.removeEventListener('pointerdown', onPointerDown);
       unlisten?.();
       unlistenClipper?.();
     };
@@ -627,328 +938,615 @@
   onchange={handleMobileFilePicked}
 />
 
-<main class={['shell', { mobile: isMobile }]}>
-  {#if !isMobile || mobilePane === 'sidebar'}
-    <div class="pane-wrapper sidebar-wrap">
-      {#if isMobile}
-        <div class="mobile-topbar">
-          <span class="mobile-topbar-title">{t('mobile.openMenu')}</span>
-          <button class="mobile-nav-btn" onclick={() => (mobilePane = 'list')}>
-            {t('mobile.backToList')} →
-          </button>
-        </div>
-      {/if}
-      <Sidebar
-        {folders}
-        {tags}
-        {filter}
-        {totalNoteCount}
-        {openTodoCount}
-        {conflictCount}
-        {trashCount}
-        {syncing}
-        {syncStatusText}
-        {t}
-        onSelectFilter={handleSelectFilter}
-        onCreateFolder={handleCreateFolder}
-        onRenameFolder={handleRenameFolder}
-        onDeleteFolder={handleDeleteFolder}
-        onRenameTag={handleRenameTag}
-        onDeleteTag={handleDeleteTag}
-        onSyncNow={handleSyncNow}
-        onOpenSettings={() => (showSettings = true)}
-      />
-    </div>
+<div class={['app-frame', { resizing: resizing !== null }]}>
+  {#if !isMobile}
+    <MenuBar
+      hasActiveNote={activeNote !== null}
+      activeNoteIsTodo={activeNote?.is_todo ?? false}
+      {showSidebar}
+      {showNoteList}
+      {editorMode}
+      {listDensity}
+      theme={settings.theme}
+      {t}
+      onNewNote={() => void handleCreateNote()}
+      onNewTodo={() => void handleCreateTodo()}
+      onNewNotebook={() => void handleCreateFolder(null)}
+      onImportJex={() => void handleQuickImportJex()}
+      onImportJoplinDb={() => void handleQuickImportJoplinDb()}
+      onExportAll={() => void handleQuickExportAll()}
+      onExportNote={() => void handleExportActiveNote()}
+      onSyncNow={() => void handleSyncNow()}
+      onFormat={handleFormatAction}
+      onAttachFile={() => void handlePickAttachment()}
+      onFocusSearch={() => {
+        showNoteList = true;
+        queueMicrotask(() => noteListRef?.focusSearch());
+      }}
+      onToggleSidebar={() => (showSidebar = !showSidebar)}
+      onToggleNoteList={() => (showNoteList = !showNoteList)}
+      onCycleLayout={cycleEditorLayout}
+      onSetEditorMode={handleModeChange}
+      onSetListDensity={(d) => {
+        listDensity = d;
+        saveLayoutPrefs();
+      }}
+      onSetTheme={(th) => void handleSetTheme(th)}
+      onToggleTodo={() => void handleToggleActiveIsTodo()}
+      onOpenShare={async () => {
+        await flushPendingSave();
+        showShare = true;
+      }}
+      onOpenHistory={async () => {
+        await flushPendingSave();
+        showHistory = true;
+      }}
+      onDeleteNote={() => void handleTrashActiveNote()}
+      onOpenSettings={() => (showSettings = true)}
+      onShowShortcuts={() => (infoDialog = 'shortcuts')}
+      onShowAbout={() => (infoDialog = 'about')}
+    />
   {/if}
 
-  {#if !isMobile || mobilePane === 'list'}
-    <div class="pane-wrapper list-wrap">
-      {#if isMobile}
-        <div class="mobile-topbar">
-          <button class="mobile-nav-btn" onclick={() => (mobilePane = 'sidebar')}>
-            ☰ {t('sidebar.notebooks')}
-          </button>
-          <div class="mobile-topbar-actions">
-            <button class="mobile-nav-btn" disabled={syncing} onclick={handleSyncNow}>
-              {syncing ? '…' : '↻'}
-            </button>
-            <button class="mobile-nav-btn" onclick={() => (showSettings = true)}>⚙</button>
-          </div>
-        </div>
-      {/if}
-      <NoteList
-        {notes}
-        {trashedNotes}
-        {isTrashView}
-        {searchHits}
-        {searchQuery}
-        {selectedNoteId}
-        {sort}
-        {t}
-        onSearchChange={handleSearchChange}
-        onSortChange={handleSortChange}
-        onCreateNote={handleCreateNote}
-        onCreateTodo={handleCreateTodo}
-        onSelectNote={selectNote}
-        onToggleTodo={handleToggleTodo}
-        onRestoreNote={handleRestoreNote}
-        onPurgeNote={handlePurgeNote}
-        onEmptyTrash={handleEmptyTrash}
-      />
-    </div>
-  {/if}
-
-  {#if !isMobile || mobilePane === 'editor'}
-    <section class="editor-pane">
-      {#if e2eeStatus.enabled && !e2eeStatus.unlocked}
-        <div class="e2ee-lock-banner">
-          <span>{t('e2ee.lockedBanner')}</span>
-          <div class="unlock-inline">
-            <input
-              type="password"
-              class="unlock-input"
-              bind:value={quickUnlockPass}
-              placeholder={t('e2ee.passphrase')}
-              onkeydown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  void handleQuickUnlock();
-                }
-              }}
-            />
-            <button
-              class="resolve-btn"
-              disabled={quickUnlockBusy || !quickUnlockPass}
-              onclick={() => void handleQuickUnlock()}
-            >
-              {t('e2ee.unlock')}
-            </button>
-          </div>
-        </div>
-      {/if}
-
-      {#if activeNote}
-        {#if activeNote.is_conflict}
-          <div class="conflict-banner">
-            <span>⚠ {t('editor.conflictBanner')}</span>
-            <button class="resolve-btn" onclick={handleResolveConflict}>
-              {t('editor.resolveConflict')}
+  <main class={['shell', { mobile: isMobile }]}>
+    {#if (!isMobile && showSidebar) || (isMobile && mobilePane === 'sidebar')}
+      <div
+        class="pane-wrapper sidebar-wrap"
+        style={!isMobile ? `width: ${sidebarWidth}px` : undefined}
+      >
+        {#if isMobile}
+          <div class="mobile-topbar">
+            <span class="mobile-topbar-title">{t('mobile.openMenu')}</span>
+            <button type="button" class="mobile-nav-btn" onclick={() => (mobilePane = 'list')}>
+              {t('mobile.backToList')} →
             </button>
           </div>
         {/if}
+        <Sidebar
+          {folders}
+          {tags}
+          {filter}
+          {totalNoteCount}
+          {openTodoCount}
+          {conflictCount}
+          {trashCount}
+          {syncing}
+          {syncStatusText}
+          {syncError}
+          {syncDone}
+          {t}
+          onSelectFilter={handleSelectFilter}
+          onCreateFolder={handleCreateFolder}
+          onRenameFolder={handleRenameFolder}
+          onDeleteFolder={handleDeleteFolder}
+          onRenameTag={handleRenameTag}
+          onDeleteTag={handleDeleteTag}
+          onSyncNow={handleSyncNow}
+          onOpenSettings={() => (showSettings = true)}
+        />
+      </div>
 
-        <header class="editor-header">
-          {#if isMobile}
-            <button
-              class="mobile-back-btn"
-              title={t('mobile.backToList')}
-              onclick={async () => {
-                await flushPendingSave();
-                mobilePane = 'list';
-              }}
-            >
-              ←
+      {#if !isMobile}
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+        <div
+          class={['resize-handle', { active: resizing === 'sidebar' }]}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sidebar"
+          onpointerdown={(e) => startResize('sidebar', e)}
+        ></div>
+      {/if}
+    {/if}
+
+    {#if (!isMobile && showNoteList) || (isMobile && mobilePane === 'list')}
+      <div
+        class="pane-wrapper list-wrap"
+        style={!isMobile ? `width: ${noteListWidth}px` : undefined}
+      >
+        {#if isMobile}
+          <div class="mobile-topbar">
+            <button type="button" class="mobile-nav-btn" onclick={() => (mobilePane = 'sidebar')}>
+              <Icon name="sidebar" size={14} /> {t('sidebar.notebooks')}
             </button>
-          {/if}
+            <div class="mobile-topbar-actions">
+              <button
+                type="button"
+                class="mobile-nav-btn"
+                disabled={syncing}
+                onclick={handleSyncNow}
+                aria-label={t('sidebar.sync')}
+              >
+                <Icon name="sync" size={14} />
+              </button>
+              <button
+                type="button"
+                class="mobile-nav-btn"
+                onclick={() => (showSettings = true)}
+                aria-label={t('sidebar.settings')}
+              >
+                <Icon name="settings" size={14} />
+              </button>
+            </div>
+          </div>
+        {/if}
+        <NoteList
+          bind:this={noteListRef}
+          {notes}
+          {trashedNotes}
+          {isTrashView}
+          {searchHits}
+          {searchQuery}
+          {selectedNoteId}
+          {sort}
+          density={listDensity}
+          {t}
+          onSearchChange={handleSearchChange}
+          onSortChange={handleSortChange}
+          onCreateNote={handleCreateNote}
+          onCreateTodo={handleCreateTodo}
+          onSelectNote={selectNote}
+          onToggleTodo={handleToggleTodo}
+          onRestoreNote={handleRestoreNote}
+          onPurgeNote={handlePurgeNote}
+          onEmptyTrash={handleEmptyTrash}
+          onNoteContextMenu={openNoteContextMenu}
+        />
+      </div>
 
-          {#if activeNote.is_todo}
-            <input
-              type="checkbox"
-              class="header-todo-check"
-              checked={activeNote.todo_completed !== null}
-              onchange={() => activeNote && handleToggleTodo(activeNote.id)}
-            />
-          {/if}
+      {#if !isMobile}
+        <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+        <div
+          class={['resize-handle', { active: resizing === 'list' }]}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize note list"
+          onpointerdown={(e) => startResize('list', e)}
+        ></div>
+      {/if}
+    {/if}
 
-          <input
-            type="text"
-            class="title-input"
-            placeholder={t('editor.titlePlaceholder')}
-            value={editTitle}
-            oninput={(e) => handleTitleInput((e.currentTarget as HTMLInputElement).value)}
-          />
+    {#if !isMobile || mobilePane === 'editor'}
+      <section class="editor-pane" aria-label="Note Editor">
+        {#if e2eeStatus.enabled && !e2eeStatus.unlocked}
+          <div class="e2ee-lock-banner">
+            <span class="banner-label">
+              <Icon name="lock" size={14} />
+              <span>{t('e2ee.lockedBanner')}</span>
+            </span>
+            <div class="unlock-inline">
+              <input
+                type="password"
+                class="unlock-input"
+                bind:value={quickUnlockPass}
+                placeholder={t('e2ee.passphrase')}
+                onkeydown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleQuickUnlock();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                class="resolve-btn"
+                disabled={quickUnlockBusy || !quickUnlockPass}
+                onclick={() => void handleQuickUnlock()}
+              >
+                {t('e2ee.unlock')}
+              </button>
+            </div>
+          </div>
+        {/if}
 
-          <div class="editor-controls">
-            {#if !isMobile}
-              <span class="save-indicator">
-                {saving ? t('editor.saving') : t('editor.saved')}
+        {#if activeNote}
+          {#if activeNote.is_conflict}
+            <div class="conflict-banner">
+              <span class="banner-label">
+                <Icon name="conflict" size={14} />
+                <span>{t('editor.conflictBanner')}</span>
               </span>
+              <button type="button" class="resolve-btn" onclick={handleResolveConflict}>
+                {t('editor.resolveConflict')}
+              </button>
+            </div>
+          {/if}
+
+          <!-- Row 1: Authentic Joplin NoteTitleBar + NoteToolbar -->
+          <header class="note-title-bar">
+            {#if isMobile}
+              <button
+                type="button"
+                class="mobile-back-btn"
+                title={t('mobile.backToList')}
+                onclick={async () => {
+                  await flushPendingSave();
+                  mobilePane = 'list';
+                }}
+              >
+                <Icon name="back" size={15} />
+              </button>
             {/if}
 
-            {#if activeNote.is_todo && !isMobile}
+            {#if activeNote.is_todo}
               <input
-                type="date"
-                class="due-input"
-                title={t('editor.todoDue')}
-                value={formatDueInput(activeNote.todo_due)}
-                onchange={(e) => handleDueDateChange((e.currentTarget as HTMLInputElement).value)}
+                type="checkbox"
+                class="header-todo-check"
+                checked={activeNote.todo_completed !== null}
+                onchange={() => activeNote && handleToggleTodo(activeNote.id)}
+                aria-label={t('editor.toggleTodo')}
               />
             {/if}
 
-            <button
-              class={['tool-btn', { active: activeNote.is_todo }]}
-              title={t('editor.toggleTodo')}
-              onclick={handleToggleActiveIsTodo}
-            >
-              ☑
-            </button>
-
-            <button class="tool-btn" title={t('editor.attachFile')} onclick={handlePickAttachment}>
-              📎
-            </button>
-
-            <button
-              class="tool-btn"
-              title={t('editor.history')}
-              onclick={async () => {
-                await flushPendingSave();
-                showHistory = true;
+            <input
+              type="text"
+              class="title-input"
+              placeholder={t('editor.titlePlaceholder')}
+              aria-label="Note title"
+              value={editTitle}
+              oninput={(e) => handleTitleInput((e.currentTarget as HTMLInputElement).value)}
+              onkeydown={(e) => {
+                if (e.key === 'Enter' || e.key === 'ArrowDown') {
+                  e.preventDefault();
+                  editorRef?.focus?.();
+                }
               }}
-            >
-              🕒
-            </button>
+            />
 
-            <button
-              class="tool-btn"
-              title={t('editor.share')}
-              onclick={async () => {
-                await flushPendingSave();
-                showShare = true;
-              }}
-            >
-              🔗
-            </button>
+            <div class="note-title-info-group">
+              {#if !isMobile}
+                <span class="updated-time-label">
+                  {formatFullTimestamp(activeNote.user_updated_time)}
+                </span>
+              {/if}
 
-            {#if !isMobile}
-              <button
-                class="tool-btn"
-                title={t('editor.exportNote')}
-                onclick={handleExportActiveNote}
-              >
-                📤
-              </button>
+              {#if activeNote.is_todo && !isMobile}
+                <input
+                  type="date"
+                  class="due-input"
+                  title={t('editor.todoDue')}
+                  value={formatDueInput(activeNote.todo_due)}
+                  onchange={(e) => handleDueDateChange((e.currentTarget as HTMLInputElement).value)}
+                />
+              {/if}
+
+              <div class="note-toolbar">
+                {#if !isMobile}
+                  <button
+                    type="button"
+                    class={['nt-btn', { active: !showSidebar }]}
+                    title={`${t('menu.toggleSidebar')} (F10)`}
+                    aria-label={t('menu.toggleSidebar')}
+                    onclick={() => (showSidebar = !showSidebar)}
+                  >
+                    <Icon name="sidebar" size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    class={['nt-btn', { active: !showNoteList }]}
+                    title={`${t('menu.toggleNoteList')} (F11)`}
+                    aria-label={t('menu.toggleNoteList')}
+                    onclick={() => (showNoteList = !showNoteList)}
+                  >
+                    <Icon name="list" size={15} />
+                  </button>
+                {/if}
+
+                <button
+                  type="button"
+                  class={['nt-btn', { active: activeNote.is_todo }]}
+                  title={t('editor.toggleTodo')}
+                  aria-label={t('editor.toggleTodo')}
+                  onclick={handleToggleActiveIsTodo}
+                >
+                  <Icon name="todo" size={15} />
+                </button>
+
+                <button
+                  type="button"
+                  class="nt-btn"
+                  title={`${t('menu.toggleEditorLayout')} (Ctrl+L)`}
+                  aria-label={t('menu.toggleEditorLayout')}
+                  onclick={cycleEditorLayout}
+                >
+                  <Icon
+                    name={editorMode === 'preview'
+                      ? 'layout-preview'
+                      : editorMode === 'edit'
+                        ? 'layout-edit'
+                        : 'layout-split'}
+                    size={15}
+                  />
+                </button>
+
+                <button
+                  type="button"
+                  class="nt-btn"
+                  title={t('editor.history')}
+                  aria-label={t('editor.history')}
+                  onclick={async () => {
+                    await flushPendingSave();
+                    showHistory = true;
+                  }}
+                >
+                  <Icon name="history" size={15} />
+                </button>
+
+                <button
+                  type="button"
+                  class="nt-btn"
+                  title={t('editor.share')}
+                  aria-label={t('editor.share')}
+                  onclick={async () => {
+                    await flushPendingSave();
+                    showShare = true;
+                  }}
+                >
+                  <Icon name="share" size={15} />
+                </button>
+
+                {#if !isMobile}
+                  <button
+                    type="button"
+                    class="nt-btn"
+                    title={t('editor.exportNote')}
+                    aria-label={t('editor.exportNote')}
+                    onclick={handleExportActiveNote}
+                  >
+                    <Icon name="export" size={15} />
+                  </button>
+                {/if}
+
+                <button
+                  type="button"
+                  class="nt-btn danger"
+                  title={t('editor.deleteNote')}
+                  aria-label={t('editor.deleteNote')}
+                  onclick={handleTrashActiveNote}
+                >
+                  <Icon name="trash" size={15} />
+                </button>
+              </div>
+            </div>
+          </header>
+
+          <!-- Row 2: Unified Joplin EditorToolbar (Markdown + Rich Text + ToggleEditorsButton) -->
+          <EditorToolbar
+            {isWysiwyg}
+            {canGoBack}
+            {canGoForward}
+            disabled={editorMode === 'preview'}
+            {t}
+            onBack={() => void goHistory(-1)}
+            onForward={() => void goHistory(1)}
+            onFormat={handleFormatAction}
+            onAttachFile={() => void handlePickAttachment()}
+            onToggleWysiwyg={toggleWysiwygMode}
+          />
+
+          <!-- Row 3: Editor / Viewer Workspace -->
+          <div
+            bind:this={workspaceEl}
+            class={['editor-workspace', { split: editorMode === 'split' }]}
+          >
+            {#if editorMode === 'wysiwyg'}
+              <div class="pane-col editor-col">
+                <WysiwygEditor
+                  bind:this={editorRef}
+                  noteId={activeNote.id}
+                  value={editBody}
+                  {rendered}
+                  dropHint={t('editor.dropHint')}
+                  {t}
+                  onChange={handleBodyChange}
+                  onSaveShortcut={() => void flushPendingSave()}
+                  onAttachFiles={handleAttachDroppedOrPastedFiles}
+                />
+              </div>
             {/if}
 
-            <div class="mode-group">
-              <button
-                class={{ active: editorMode === 'edit' }}
-                onclick={() => handleModeChange('edit')}
+            {#if editorMode === 'edit' || editorMode === 'split'}
+              <div
+                class="pane-col editor-col"
+                style={editorMode === 'split' ? `flex: 0 0 ${splitRatio}%` : undefined}
               >
-                {t('editor.mode.edit')}
-              </button>
-              {#if !isMobile}
-                <button
-                  class={{ active: editorMode === 'split' }}
-                  onclick={() => handleModeChange('split')}
-                >
-                  {t('editor.mode.split')}
-                </button>
-              {/if}
-              <button
-                class={{ active: editorMode === 'wysiwyg' }}
-                onclick={() => handleModeChange('wysiwyg')}
-              >
-                {t('editor.mode.wysiwyg')}
-              </button>
-              <button
-                class={{ active: editorMode === 'preview' }}
-                onclick={() => handleModeChange('preview')}
-              >
-                {t('editor.mode.preview')}
-              </button>
+                <CodeMirrorEditor
+                  bind:this={editorRef}
+                  noteId={activeNote.id}
+                  value={editBody}
+                  dropHint={t('editor.dropHint')}
+                  onChange={handleBodyChange}
+                  onSaveShortcut={() => void flushPendingSave()}
+                  onAttachFiles={handleAttachDroppedOrPastedFiles}
+                />
+              </div>
+            {/if}
+
+            {#if editorMode === 'split'}
+              <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+              <div
+                class={['resize-handle', 'split-handle', { active: resizing === 'split' }]}
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize split preview"
+                onpointerdown={(e) => startResize('split', e)}
+              ></div>
+            {/if}
+
+            {#if editorMode === 'preview' || editorMode === 'split'}
+              <div class="pane-col preview-col">
+                <MarkdownPreview
+                  {rendered}
+                  onOpenInternalLink={(id) => void handleInternalLink(id)}
+                />
+              </div>
+            {/if}
+          </div>
+
+          <!-- Row 4: Authentic Joplin Bottom StatusBar + TagBar -->
+          <footer class="editor-status-bar">
+            <div class="tag-bar">
+              <span class="tag-bar-icon" aria-hidden="true">
+                <Icon name="tag" size={14} />
+              </span>
+              {#each activeNoteTags as tag (tag.id)}
+                <span class="tag-pill">
+                  <span>{tag.title}</span>
+                  <button
+                    type="button"
+                    class="pill-x"
+                    onclick={() => handleRemoveTagFromActiveNote(tag.id)}
+                    aria-label="remove tag"
+                  >
+                    <Icon name="close" size={10} />
+                  </button>
+                </span>
+              {/each}
+              <input
+                type="text"
+                list="jot-existing-tags"
+                class="tag-input"
+                placeholder={t('editor.clickToAddTags')}
+                bind:value={newTagInput}
+                onkeydown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleAddTagToActiveNote();
+                  }
+                }}
+              />
+              <datalist id="jot-existing-tags">
+                {#each tags as tag (tag.id)}
+                  <option value={tag.title}></option>
+                {/each}
+              </datalist>
             </div>
 
-          <button
-            class="delete-note-btn"
-            title={t('editor.deleteNote')}
-            onclick={handleTrashActiveNote}
-          >
-            🗑
-          </button>
-        </div>
-      </header>
-
-      <div class="tag-bar">
-        {#each activeNoteTags as tag (tag.id)}
-          <span class="tag-pill">
-            #{tag.title}
-            <button
-              class="pill-x"
-              onclick={() => handleRemoveTagFromActiveNote(tag.id)}
-              aria-label="remove tag"
-            >
-              ×
-            </button>
-          </span>
-        {/each}
-        <input
-          type="text"
-          list="jot-existing-tags"
-          class="tag-input"
-          placeholder={t('editor.tagPlaceholder')}
-          bind:value={newTagInput}
-          onkeydown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault();
-              void handleAddTagToActiveNote();
-            }
-          }}
-        />
-        <datalist id="jot-existing-tags">
-          {#each tags as tag (tag.id)}
-            <option value={tag.title}></option>
-          {/each}
-        </datalist>
-      </div>
-
-      <div class={['editor-workspace', { split: editorMode === 'split' }]}>
-        {#if editorMode === 'wysiwyg'}
-          <div class="pane-col editor-col">
-            <WysiwygEditor
-              bind:this={editorRef}
-              noteId={activeNote.id}
-              value={editBody}
-              {rendered}
-              dropHint={t('editor.dropHint')}
-              {t}
-              onChange={handleBodyChange}
-              onSaveShortcut={() => void flushPendingSave()}
-              onAttachFiles={handleAttachDroppedOrPastedFiles}
-            />
+            <div class="status-meta">
+              <span class="status-chars">{t('editor.wordsChars', { chars: bodyCharCount })}</span>
+              <span class="status-sep">·</span>
+              <span class="save-indicator">
+                {saving ? t('editor.saving') : t('editor.saved')}
+              </span>
+            </div>
+          </footer>
+        {:else}
+          <div class="empty-editor">
+            <div class="empty-topbar">
+              {#if !isMobile && (!showSidebar || !showNoteList)}
+                <button
+                  type="button"
+                  class="nt-btn"
+                  title={t('menu.toggleSidebar')}
+                  onclick={() => (showSidebar = !showSidebar)}
+                >
+                  <Icon name="sidebar" size={15} />
+                </button>
+                <button
+                  type="button"
+                  class="nt-btn"
+                  title={t('menu.toggleNoteList')}
+                  onclick={() => (showNoteList = !showNoteList)}
+                >
+                  <Icon name="list" size={15} />
+                </button>
+              {/if}
+            </div>
+            <div class="empty-center">
+              <p>{t('editor.noNoteSelected')}</p>
+              {#if !isTrashView}
+                <button type="button" class="empty-cta" onclick={handleCreateNote}>
+                  <Icon name="plus" size={13} />
+                  <span>{t('list.newNote')}</span>
+                </button>
+              {/if}
+            </div>
           </div>
         {/if}
+      </section>
+    {/if}
+  </main>
+</div>
 
-        {#if editorMode === 'edit' || editorMode === 'split'}
-          <div class="pane-col editor-col">
-            <CodeMirrorEditor
-              bind:this={editorRef}
-              noteId={activeNote.id}
-              value={editBody}
-              dropHint={t('editor.dropHint')}
-              onChange={handleBodyChange}
-              onSaveShortcut={() => void flushPendingSave()}
-              onAttachFiles={handleAttachDroppedOrPastedFiles}
-            />
-          </div>
-        {/if}
-
-        {#if editorMode === 'preview' || editorMode === 'split'}
-          <div class="pane-col preview-col">
-            <MarkdownPreview {rendered} onOpenInternalLink={(id) => void handleInternalLink(id)} />
-          </div>
-        {/if}
-      </div>
-    {:else}
-      <div class="empty-editor">
-        <p>{t('editor.noNoteSelected')}</p>
-        {#if !isTrashView}
-          <button class="empty-cta" onclick={handleCreateNote}>+ {t('list.newNote')}</button>
-        {/if}
-      </div>
-      {/if}
-    </section>
-  {/if}
-</main>
+<!-- Right-click context menu for Note List items -->
+{#if noteContextMenu}
+  <div
+    class="note-context-menu"
+    role="menu"
+    style="left: {noteContextMenu.x}px; top: {noteContextMenu.y}px"
+  >
+    <button
+      type="button"
+      role="menuitem"
+      onclick={async () => {
+        const target = noteContextMenu?.note;
+        noteContextMenu = null;
+        if (!target) return;
+        await selectNote(target.id);
+        await handleToggleActiveIsTodo();
+      }}
+    >
+      <Icon name="todo" size={13} />
+      <span>{t('editor.toggleTodo')}</span>
+    </button>
+    <button
+      type="button"
+      role="menuitem"
+      onclick={async () => {
+        const target = noteContextMenu?.note;
+        noteContextMenu = null;
+        if (!target) return;
+        await selectNote(target.id);
+        showHistory = true;
+      }}
+    >
+      <Icon name="history" size={13} />
+      <span>{t('editor.history')}</span>
+    </button>
+    <button
+      type="button"
+      role="menuitem"
+      onclick={async () => {
+        const target = noteContextMenu?.note;
+        noteContextMenu = null;
+        if (!target) return;
+        await selectNote(target.id);
+        showShare = true;
+      }}
+    >
+      <Icon name="share" size={13} />
+      <span>{t('editor.share')}</span>
+    </button>
+    <button
+      type="button"
+      role="menuitem"
+      onclick={async () => {
+        const target = noteContextMenu?.note;
+        noteContextMenu = null;
+        if (!target) return;
+        await selectNote(target.id);
+        await handleExportActiveNote();
+      }}
+    >
+      <Icon name="export" size={13} />
+      <span>{t('editor.exportNote')}</span>
+    </button>
+    <div class="ctx-sep" role="separator"></div>
+    <button
+      type="button"
+      role="menuitem"
+      class="danger"
+      onclick={async () => {
+        const target = noteContextMenu?.note;
+        noteContextMenu = null;
+        if (!target) return;
+        await handleTrashNoteById(target.id);
+      }}
+    >
+      <Icon name="trash" size={13} />
+      <span>{t('editor.deleteNote')}</span>
+    </button>
+  </div>
+{/if}
 
 {#if showSettings}
   <SettingsModal
@@ -994,9 +1592,56 @@
   />
 {/if}
 
+{#if infoDialog}
+  <div class="info-backdrop" role="dialog" aria-modal="true">
+    <div class="info-card">
+      <div class="info-header">
+        <h2>{infoDialog === 'shortcuts' ? t('menu.shortcuts') : t('menu.about')}</h2>
+        <button type="button" class="info-close" onclick={() => (infoDialog = null)}>
+          <Icon name="close" size={14} />
+        </button>
+      </div>
+      <div class="info-body">
+        {#if infoDialog === 'shortcuts'}
+          <pre class="shortcuts-list">{t('menu.shortcutsBody')}</pre>
+        {:else}
+          <p>{t('menu.aboutBody')}</p>
+        {/if}
+      </div>
+      <div class="info-footer">
+        <button type="button" class="btn-ok" onclick={() => (infoDialog = null)}>
+          {t('settings.close')}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
 <style>
   .hidden-file-input {
     display: none;
+  }
+
+  .app-frame {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: var(--j-bg-1);
+  }
+
+  .app-frame.resizing {
+    cursor: col-resize;
+    user-select: none;
+  }
+
+  .shell {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    width: 100%;
+    overflow: hidden;
   }
 
   .pane-wrapper {
@@ -1004,6 +1649,7 @@
     flex-direction: column;
     height: 100%;
     flex-shrink: 0;
+    min-width: 0;
   }
 
   .shell.mobile .pane-wrapper {
@@ -1012,13 +1658,37 @@
     min-width: 0;
   }
 
+  /* Crisp 1px divider with wider grab area for dragging pane widths */
+  .resize-handle {
+    width: 1px;
+    background: var(--j-divider);
+    position: relative;
+    flex-shrink: 0;
+    cursor: col-resize;
+    z-index: 10;
+  }
+
+  .resize-handle::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: -3px;
+    right: -3px;
+  }
+
+  .resize-handle:hover,
+  .resize-handle.active {
+    background: var(--j-color-4);
+  }
+
   .mobile-topbar {
     display: flex;
     align-items: center;
     justify-content: space-between;
     padding: 8px 12px;
-    background: var(--bg-sidebar);
-    border-bottom: 1px solid var(--border);
+    background: var(--j-bg-3);
+    border-bottom: 1px solid var(--j-divider);
     flex-shrink: 0;
   }
 
@@ -1034,30 +1704,52 @@
 
   .mobile-nav-btn,
   .mobile-back-btn {
-    padding: 5px 10px;
-    border-radius: 6px;
-    border: 1px solid var(--border);
-    background: var(--bg-app);
-    font-size: 13px;
-    font-weight: 500;
+    padding: 4px 9px;
+    border-radius: 3px;
+    border: 1px solid var(--j-divider);
+    background: var(--j-bg-1);
+    font-size: 12.5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
   }
 
-  .mobile-back-btn {
-    padding: 4px 8px;
-    flex-shrink: 0;
+  .editor-pane {
+    flex: 1;
+    min-width: 0;
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    background: var(--j-bg-1);
   }
 
-  .e2ee-lock-banner {
+  .e2ee-lock-banner,
+  .conflict-banner {
     display: flex;
     align-items: center;
     justify-content: space-between;
     flex-wrap: wrap;
     gap: 10px;
-    padding: 8px 14px;
-    background: var(--bg-active);
-    color: var(--text-primary);
+    padding: 7px 14px;
     font-size: 12.5px;
-    border-bottom: 1px solid var(--border);
+    border-bottom: 1px solid var(--j-divider);
+    flex-shrink: 0;
+  }
+
+  .e2ee-lock-banner {
+    background: var(--j-bg-4-dimmed);
+    color: var(--j-color-1);
+  }
+
+  .conflict-banner {
+    background: var(--j-warn-bg);
+    color: var(--j-warn-text);
+  }
+
+  .banner-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
   }
 
   .unlock-inline {
@@ -1067,186 +1759,125 @@
   }
 
   .unlock-input {
-    padding: 4px 8px;
+    height: 26px;
+    padding: 0 8px;
     width: 190px;
     font-size: 12px;
   }
 
-  .shell {
-    display: flex;
-    width: 100%;
-    height: 100%;
-    overflow: hidden;
-  }
-
-  .editor-pane {
-    flex: 1;
-    min-width: 0;
-    height: 100%;
-    display: flex;
-    flex-direction: column;
-    background: var(--bg-editor);
-  }
-
-  .conflict-banner {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 8px 14px;
-    background: var(--conflict-bg);
-    color: var(--conflict-text);
-    font-size: 13px;
-    border-bottom: 1px solid var(--border);
-  }
-
   .resolve-btn {
-    padding: 4px 10px;
-    border-radius: 6px;
-    background: var(--bg-app);
-    color: var(--text-primary);
-    border: 1px solid var(--border);
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 3px;
+    background: var(--j-bg-4);
+    color: var(--j-color-1);
+    border: 1px solid var(--j-border-4);
     font-size: 12px;
     font-weight: 500;
   }
 
-  .editor-header {
+  /* Row 1: Authentic Joplin NoteTitleBar */
+  .note-title-bar {
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 8px 14px;
-    border-bottom: 1px solid var(--border);
+    min-height: 42px;
+    padding: 3px 10px 3px 14px;
+    background: var(--j-bg-1);
+    flex-shrink: 0;
   }
 
   .header-todo-check {
-    width: 17px;
-    height: 17px;
-    accent-color: var(--accent);
+    width: 16px;
+    height: 16px;
+    margin: 0;
+    accent-color: var(--j-color-4);
     cursor: pointer;
     flex-shrink: 0;
   }
 
   .title-input {
     flex: 1;
-    min-width: 0;
+    min-width: 120px;
     border: none;
     background: transparent;
-    font-size: 17px;
-    font-weight: 600;
+    color: var(--j-color-1);
+    font-size: 18px;
+    font-weight: 700;
     padding: 4px 2px;
+    height: 36px;
   }
 
-  .editor-controls {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-shrink: 0;
-  }
-
-  .save-indicator {
-    font-size: 11.5px;
-    color: var(--text-muted);
-    margin-right: 2px;
-  }
-
-  .due-input {
-    padding: 3px 6px;
-    font-size: 12px;
-  }
-
-  .tool-btn {
-    padding: 4px 7px;
-    border-radius: 6px;
-    font-size: 14px;
-    color: var(--text-secondary);
-  }
-
-  .tool-btn:hover {
-    background: var(--bg-hover);
-    color: var(--text-primary);
-  }
-
-  .tool-btn.active {
-    background: var(--bg-active);
-    color: var(--accent);
-  }
-
-  .mode-group {
-    display: inline-flex;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    overflow: hidden;
-  }
-
-  .mode-group button {
-    padding: 4px 9px;
-    font-size: 12px;
-    color: var(--text-secondary);
-  }
-
-  .mode-group button.active {
-    background: var(--bg-active);
-    color: var(--accent);
-    font-weight: 600;
-  }
-
-  .delete-note-btn {
-    padding: 4px 7px;
-    border-radius: 6px;
-    font-size: 14px;
-    color: var(--text-muted);
-  }
-
-  .delete-note-btn:hover {
-    background: var(--bg-hover);
-    color: var(--danger);
-  }
-
-  .tag-bar {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 6px;
-    padding: 5px 14px;
-    border-bottom: 1px solid var(--border);
-    background: var(--bg-list);
-  }
-
-  .tag-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    padding: 2px 7px;
-    border-radius: 12px;
-    background: var(--bg-active);
-    color: var(--accent);
-    font-size: 11.5px;
+  .title-input::placeholder {
+    color: var(--j-color-faded);
     font-weight: 500;
   }
 
-  .pill-x {
+  .note-title-info-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .updated-time-label {
     font-size: 12px;
-    line-height: 1;
-    color: inherit;
-    opacity: 0.7;
+    color: var(--j-color-faded);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
   }
 
-  .pill-x:hover {
-    opacity: 1;
+  @media (max-width: 1020px) {
+    .updated-time-label {
+      display: none;
+    }
   }
 
-  .tag-input {
-    border: none;
-    background: transparent;
-    font-size: 12px;
-    padding: 2px 4px;
-    min-width: 140px;
-    flex: 1;
+  .due-input {
+    height: 25px;
+    padding: 0 6px;
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
   }
 
+  .note-toolbar {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .nt-btn {
+    width: 26px;
+    height: 26px;
+    border-radius: 3px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--j-color-3);
+    transition: background-color 0.1s ease;
+  }
+
+  .nt-btn:hover {
+    background: var(--j-hover-3);
+    color: var(--j-color-1);
+  }
+
+  .nt-btn.active {
+    background: var(--j-bg-4-dimmed);
+    color: var(--j-color-4);
+  }
+
+  .nt-btn.danger:hover {
+    background: var(--j-danger-bg);
+    color: var(--j-danger);
+  }
+
+  /* Row 3: Editor / Viewer split workspace */
   .editor-workspace {
     flex: 1;
     min-height: 0;
     display: flex;
+    background: var(--j-bg-1);
   }
 
   .pane-col {
@@ -1256,29 +1887,255 @@
     overflow: hidden;
   }
 
-  .editor-workspace.split .editor-col {
-    border-right: 1px solid var(--border);
+  /* Row 4: Authentic Joplin bottom StatusBar & TagBar */
+  .editor-status-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    min-height: 36px;
+    padding: 4px 12px 4px 12px;
+    background: var(--j-bg-1);
+    border-top: 1px solid var(--j-divider);
+    flex-shrink: 0;
+  }
+
+  .tag-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    gap: 6px;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .tag-bar-icon {
+    display: inline-flex;
+    align-items: center;
+    color: var(--j-color-3);
+    margin-right: 2px;
+    flex-shrink: 0;
+  }
+
+  .tag-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 3px 9px;
+    border-radius: 100px;
+    background: var(--j-bg-3);
+    color: var(--j-color-3);
+    font-size: 12px;
+    line-height: 1.2;
+    flex-shrink: 0;
+  }
+
+  .pill-x {
+    width: 14px;
+    height: 14px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: inherit;
+    opacity: 0.6;
+  }
+
+  .pill-x:hover {
+    opacity: 1;
+    background: var(--j-hover-3);
+  }
+
+  .tag-input {
+    border: none;
+    background: transparent;
+    font-size: 12px;
+    color: var(--j-color-1);
+    padding: 2px 4px;
+    min-width: 120px;
+    flex: 1;
+  }
+
+  .tag-input::placeholder {
+    color: var(--j-color-faded);
+  }
+
+  .status-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 11.5px;
+    color: var(--j-color-faded);
+    white-space: nowrap;
+    flex-shrink: 0;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .status-sep {
+    opacity: 0.6;
   }
 
   .empty-editor {
     flex: 1;
     display: flex;
     flex-direction: column;
+    background: var(--j-bg-1);
+  }
+
+  .empty-topbar {
+    padding: 8px 10px;
+    display: flex;
+    gap: 4px;
+  }
+
+  .empty-center {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 14px;
-    color: var(--text-muted);
+    gap: 12px;
+    color: var(--j-color-faded);
   }
 
   .empty-cta {
-    padding: 8px 16px;
-    border-radius: 8px;
-    background: var(--accent);
-    color: #fff;
+    height: 30px;
+    padding: 0 14px;
+    border-radius: 3px;
+    background: var(--j-bg-5);
+    color: var(--j-color-5);
     font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
   }
 
   .empty-cta:hover {
-    background: var(--accent-hover);
+    background: var(--j-bg-5-hover);
+  }
+
+  /* Note list context menu */
+  .note-context-menu {
+    position: fixed;
+    min-width: 180px;
+    padding: 4px 0;
+    background: var(--j-bg-1);
+    border: 1px solid var(--j-divider);
+    border-radius: 4px;
+    box-shadow: var(--shadow-popover);
+    z-index: 80;
+    display: flex;
+    flex-direction: column;
+  }
+
+  .note-context-menu button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    height: 28px;
+    padding: 0 12px;
+    font-size: 12.5px;
+    color: var(--j-color-1);
+    text-align: left;
+  }
+
+  .note-context-menu button:hover {
+    background: var(--j-hover-3);
+  }
+
+  .note-context-menu button.danger {
+    color: var(--j-danger);
+  }
+
+  .ctx-sep {
+    height: 1px;
+    background: var(--j-divider);
+    margin: 4px 0;
+  }
+
+  /* Info / Shortcuts dialog */
+  .info-backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.45);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 120;
+  }
+
+  .info-card {
+    width: 420px;
+    max-width: 92vw;
+    background: var(--j-bg-1);
+    border: 1px solid var(--j-divider);
+    border-radius: 5px;
+    box-shadow: var(--shadow-modal);
+    overflow: hidden;
+  }
+
+  .info-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--j-divider);
+  }
+
+  .info-header h2 {
+    margin: 0;
+    font-size: 15px;
+  }
+
+  .info-close {
+    width: 26px;
+    height: 26px;
+    border-radius: 3px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--j-color-faded);
+  }
+
+  .info-close:hover {
+    background: var(--j-hover-3-dim);
+    color: var(--j-color-1);
+  }
+
+  .info-body {
+    padding: 16px;
+    font-size: 13px;
+    line-height: 1.6;
+  }
+
+  .info-body p {
+    margin: 0;
+  }
+
+  .shortcuts-list {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.8;
+    white-space: pre-wrap;
+  }
+
+  .info-footer {
+    padding: 10px 16px;
+    border-top: 1px solid var(--j-divider);
+    background: var(--j-bg-3);
+    display: flex;
+    justify-content: flex-end;
+  }
+
+  .btn-ok {
+    height: 28px;
+    padding: 0 14px;
+    border-radius: 3px;
+    background: var(--j-bg-5);
+    color: var(--j-color-5);
+    font-size: 12.5px;
+    font-weight: 500;
   }
 </style>

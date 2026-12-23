@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import Icon from './Icon.svelte';
   import * as api from '../api';
   import MarkdownPreview from './MarkdownPreview.svelte';
   import type { RenderedMarkdown, Revision, RevisionSummary } from '../types';
@@ -87,7 +88,7 @@
   <div class="history-card">
     <header class="history-header">
       <div class="title-wrap">
-        <h2>🕒 {t('history.title')}</h2>
+        <h2><Icon name="history" size={16} /> <span>{t('history.title')}</span></h2>
         <span class="subtitle">{noteTitle || t('list.untitled')}</span>
       </div>
       <div class="header-actions">
@@ -168,7 +169,7 @@
     height: 78vh;
     background: var(--bg-app);
     border: 1px solid var(--border);
-    border-radius: 12px;
+    border-radius: 5px;
     box-shadow: var(--shadow-modal);
     display: flex;
     flex-direction: column;
@@ -193,8 +194,11 @@
 
   .history-header h2 {
     margin: 0;
-    font-size: 15.5px;
+    font-size: 15px;
     white-space: nowrap;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
   }
 
   .subtitle {
@@ -360,26 +364,28 @@
   }
 
   .btn-primary {
-    padding: 6px 12px;
-    border-radius: 6px;
-    background: var(--accent);
-    color: #fff;
+    padding: 5px 12px;
+    border-radius: 3px;
+    background: var(--j-bg-5);
+    color: var(--j-color-5);
     font-size: 12.5px;
     font-weight: 500;
   }
 
   .btn-primary:hover:not(:disabled) {
-    background: var(--accent-hover);
+    background: var(--j-bg-5-hover);
   }
 
   .btn-outline {
-    padding: 6px 10px;
-    border-radius: 6px;
-    border: 1px solid var(--border);
+    padding: 5px 10px;
+    border-radius: 3px;
+    border: 1px solid var(--j-border-4);
+    background: var(--j-bg-4);
+    color: var(--j-color-4);
     font-size: 12.5px;
   }
 
   .btn-outline:hover {
-    background: var(--bg-hover);
+    background: var(--j-hover-3-dim);
   }
 </style>

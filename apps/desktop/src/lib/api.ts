@@ -1,5 +1,27 @@
-import { invoke } from '@tauri-apps/api/core';
-import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { invoke as tauriInvoke } from '@tauri-apps/api/core';
+import { listen as tauriListen, type UnlistenFn } from '@tauri-apps/api/event';
+
+function isTauriRuntime(): boolean {
+  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+}
+
+async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (import.meta.env.DEV && !isTauriRuntime()) {
+    const { devInvoke } = await import('./devMock');
+    return devInvoke<T>(cmd, args);
+  }
+  return tauriInvoke<T>(cmd, args);
+}
+
+async function listen<T>(
+  event: string,
+  handler: (e: { payload: T }) => void,
+): Promise<UnlistenFn> {
+  if (import.meta.env.DEV && !isTauriRuntime()) {
+    return () => {};
+  }
+  return tauriListen<T>(event, handler);
+}
 import type {
   AppSettings,
   AuthProvidersResponse,

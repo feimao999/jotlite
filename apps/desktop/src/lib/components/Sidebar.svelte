@@ -1,5 +1,6 @@
 <script lang="ts">
   import FolderNode from './FolderNode.svelte';
+  import Icon from './Icon.svelte';
   import type { FolderSummary, FolderTreeItem, SidebarFilter, TagSummary } from '../types';
 
   interface Props {
@@ -12,6 +13,8 @@
     trashCount: number;
     syncing: boolean;
     syncStatusText: string;
+    syncError?: boolean;
+    syncDone?: boolean;
     t: (key: string, vars?: Record<string, string | number>) => string;
     onSelectFilter: (filter: SidebarFilter) => void;
     onCreateFolder: (parentId: string | null) => void;
@@ -33,6 +36,8 @@
     trashCount,
     syncing,
     syncStatusText,
+    syncError = false,
+    syncDone = false,
     t,
     onSelectFilter,
     onCreateFolder,
@@ -43,6 +48,10 @@
     onSyncNow,
     onOpenSettings,
   }: Props = $props();
+
+  let notebooksExpanded = $state(true);
+  let tagsExpanded = $state(true);
+  let showSyncReport = $state(true);
 
   let selectedFolderId = $derived(filter.kind === 'folder' ? filter.id : null);
 
@@ -63,104 +72,148 @@
   });
 </script>
 
-<aside class="sidebar">
-  <div class="brand">
-    <span class="logo-dot"></span>
-    <span class="brand-name">{t('app.name')}</span>
-  </div>
-
-  <div class="smart-views">
+<aside class="sidebar j-scrollbar-dark" aria-label="Sidebar">
+  <div class="scroll-body">
+    <!-- Joplin top primary navigation -->
     <button
-      class={['nav-btn', { active: filter.kind === 'all' }]}
+      type="button"
+      class={['top-item', { selected: filter.kind === 'all' }]}
       onclick={() => onSelectFilter({ kind: 'all' })}
     >
-      <span>{t('sidebar.allNotes')}</span>
-      <span class="count">{totalNoteCount}</span>
+      <span class="item-icon muted"><Icon name="all-notes" size={14} /></span>
+      <span class="item-title">{t('sidebar.allNotes')}</span>
+      {#if totalNoteCount > 0}
+        <span class="count">{totalNoteCount}</span>
+      {/if}
     </button>
 
     <button
-      class={['nav-btn', { active: filter.kind === 'todos' }]}
+      type="button"
+      class={['top-item', { selected: filter.kind === 'todos' }]}
       onclick={() => onSelectFilter({ kind: 'todos' })}
     >
-      <span>☑ {t('sidebar.todos')}</span>
-      <span class="count">{openTodoCount}</span>
+      <span class="item-icon muted"><Icon name="todo" size={14} /></span>
+      <span class="item-title">{t('sidebar.todos')}</span>
+      {#if openTodoCount > 0}
+        <span class="count">{openTodoCount}</span>
+      {/if}
     </button>
 
-    {#if conflictCount > 0 || filter.kind === 'conflicts'}
+    <!-- NOTEBOOKS collapsible section -->
+    <div class="section-header-row">
       <button
-        class={['nav-btn', 'conflict-nav', { active: filter.kind === 'conflicts' }]}
-        onclick={() => onSelectFilter({ kind: 'conflicts' })}
+        type="button"
+        class="section-toggle"
+        onclick={() => (notebooksExpanded = !notebooksExpanded)}
+        aria-expanded={notebooksExpanded}
       >
-        <span>⚠ {t('sidebar.conflicts')}</span>
-        <span class="count">{conflictCount}</span>
+        <span class="section-chevron">
+          <Icon name={notebooksExpanded ? 'chevron-down' : 'chevron-right'} size={12} />
+        </span>
+        <span class="section-icon"><Icon name="book" size={14} /></span>
+        <span class="section-label">{t('sidebar.notebooks')}</span>
       </button>
-    {/if}
-
-    <button
-      class={['nav-btn', { active: filter.kind === 'trash' }]}
-      onclick={() => onSelectFilter({ kind: 'trash' })}
-    >
-      <span>🗑 {t('sidebar.trash')}</span>
-      <span class="count">{trashCount}</span>
-    </button>
-  </div>
-
-  <div class="scroll-body">
-    <div class="section-header">
-      <span>{t('sidebar.notebooks')}</span>
       <button
-        class="add-btn"
+        type="button"
+        class="header-add-btn"
         title={t('sidebar.newNotebook')}
+        aria-label={t('sidebar.newNotebook')}
         onclick={() => onCreateFolder(null)}
       >
-        +
+        <Icon name="plus" size={14} />
       </button>
     </div>
 
-    <div class="folder-list">
-      {#each tree as node (node.id)}
-        <FolderNode
-          {node}
-          depth={0}
-          {selectedFolderId}
-          {t}
-          onSelect={(id) => onSelectFilter({ kind: 'folder', id })}
-          onCreateSub={(pid) => onCreateFolder(pid)}
-          onRename={onRenameFolder}
-          onDelete={onDeleteFolder}
-        />
-      {/each}
+    {#if notebooksExpanded}
+      <div class="folder-list">
+        {#each tree as node (node.id)}
+          <FolderNode
+            {node}
+            depth={0}
+            {selectedFolderId}
+            {t}
+            onSelect={(id) => onSelectFilter({ kind: 'folder', id })}
+            onCreateSub={(pid) => onCreateFolder(pid)}
+            onRename={onRenameFolder}
+            onDelete={onDeleteFolder}
+          />
+        {/each}
+
+        {#if conflictCount > 0 || filter.kind === 'conflicts'}
+          <button
+            type="button"
+            class={['special-item', 'conflict-item', { selected: filter.kind === 'conflicts' }]}
+            onclick={() => onSelectFilter({ kind: 'conflicts' })}
+          >
+            <span class="item-icon"><Icon name="conflict" size={14} /></span>
+            <span class="item-title">{t('sidebar.conflicts')}</span>
+            <span class="count">{conflictCount}</span>
+          </button>
+        {/if}
+
+        <button
+          type="button"
+          class={['special-item', { selected: filter.kind === 'trash' }]}
+          onclick={() => onSelectFilter({ kind: 'trash' })}
+        >
+          <span class="item-icon"><Icon name="trash" size={14} /></span>
+          <span class="item-title">{t('sidebar.trash')}</span>
+          {#if trashCount > 0}
+            <span class="count">{trashCount}</span>
+          {/if}
+        </button>
+      </div>
+    {/if}
+
+    <!-- TAGS collapsible section -->
+    <div class="section-header-row tags-section">
+      <button
+        type="button"
+        class="section-toggle"
+        onclick={() => (tagsExpanded = !tagsExpanded)}
+        aria-expanded={tagsExpanded}
+      >
+        <span class="section-chevron">
+          <Icon name={tagsExpanded ? 'chevron-down' : 'chevron-right'} size={12} />
+        </span>
+        <span class="section-icon"><Icon name="tag" size={14} /></span>
+        <span class="section-label">{t('sidebar.tags')}</span>
+      </button>
     </div>
 
-    {#if tags.length > 0}
-      <div class="section-header tags-header">
-        <span>{t('sidebar.tags')}</span>
-      </div>
+    {#if tagsExpanded && tags.length > 0}
       <div class="tag-list">
         {#each tags as tag (tag.id)}
-          <div class={['tag-row', { active: filter.kind === 'tag' && filter.id === tag.id }]}>
+          <div class={['tag-row', { selected: filter.kind === 'tag' && filter.id === tag.id }]}>
             <button
+              type="button"
               class="tag-label"
               onclick={() => onSelectFilter({ kind: 'tag', id: tag.id })}
               title={tag.title}
             >
-              <span class="tag-name">#{tag.title}</span>
-              <span class="count">{tag.note_count}</span>
+              <span class="tag-name">{tag.title}</span>
+              {#if tag.note_count > 0}
+                <span class="count">{tag.note_count}</span>
+              {/if}
             </button>
             <div class="tag-actions">
               <button
+                type="button"
                 class="icon-btn"
                 title={t('sidebar.renameTag')}
+                aria-label={t('sidebar.renameTag')}
                 onclick={() => onRenameTag(tag)}
               >
-                ✎
+                <Icon name="edit" size={12} />
               </button>
               <button
+                type="button"
                 class="icon-btn danger"
                 title={t('sidebar.deleteTag')}
+                aria-label={t('sidebar.deleteTag')}
                 onclick={() => onDeleteTag(tag)}
               >
-                ×
+                <Icon name="trash" size={12} />
               </button>
             </div>
           </div>
@@ -169,14 +222,45 @@
     {/if}
   </div>
 
+  <!-- Joplin pinned Synchronise footer -->
   <div class="sidebar-footer">
-    <div class="sync-status" title={syncStatusText}>{syncStatusText}</div>
+    <button
+      type="button"
+      class="sync-report-toggle"
+      onclick={() => (showSyncReport = !showSyncReport)}
+      aria-label={t('sidebar.syncReportToggle')}
+      aria-expanded={showSyncReport}
+      title={t('sidebar.syncReportToggle')}
+    >
+      <Icon name={showSyncReport ? 'chevron-down' : 'chevron-up'} size={13} />
+    </button>
+
+    {#if showSyncReport || syncing || syncError}
+      <div class={['sync-report', { error: syncError }]} title={syncStatusText}>
+        {syncStatusText}
+      </div>
+    {/if}
+
     <div class="footer-actions">
-      <button class="sync-btn" disabled={syncing} onclick={onSyncNow}>
-        {syncing ? t('sidebar.syncing') : t('sidebar.sync')}
+      <button
+        type="button"
+        class={['sync-btn', { syncing, error: syncError }]}
+        disabled={syncing}
+        onclick={onSyncNow}
+      >
+        <span class={['sync-icon', { spin: syncing }]}>
+          <Icon name={syncError ? 'alert' : syncDone && !syncing ? 'check' : 'sync'} size={14} />
+        </span>
+        <span>{syncing ? t('sidebar.syncing') : t('sidebar.sync')}</span>
       </button>
-      <button class="settings-btn" onclick={onOpenSettings}>
-        {t('sidebar.settings')}
+      <button
+        type="button"
+        class="options-icon-btn"
+        title={t('sidebar.options')}
+        aria-label={t('sidebar.options')}
+        onclick={onOpenSettings}
+      >
+        <Icon name="settings" size={15} />
       </button>
     </div>
   </div>
@@ -184,144 +268,195 @@
 
 <style>
   .sidebar {
-    width: 230px;
-    min-width: 195px;
+    width: 100%;
     height: 100%;
-    background: var(--bg-sidebar);
-    border-right: 1px solid var(--border);
+    background: var(--j-bg-2);
+    color: var(--j-color-2);
     display: flex;
     flex-direction: column;
     user-select: none;
-  }
-
-  @media (max-width: 820px) {
-    .sidebar {
-      width: 100%;
-      min-width: 0;
-      border-right: none;
-    }
-  }
-
-  .brand {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    padding: 14px 14px 8px;
-    font-weight: 700;
-    font-size: 15px;
-  }
-
-  .logo-dot {
-    width: 10px;
-    height: 10px;
-    border-radius: 3px;
-    background: var(--accent);
-  }
-
-  .smart-views {
-    display: flex;
-    flex-direction: column;
-    gap: 1px;
-    padding: 2px 6px 6px;
-    border-bottom: 1px solid var(--border);
-  }
-
-  .nav-btn {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    padding: 6px 10px;
-    border-radius: 6px;
-    font-size: 13px;
-    text-align: left;
-  }
-
-  .nav-btn:hover {
-    background: var(--bg-hover);
-  }
-
-  .nav-btn.active {
-    background: var(--bg-active);
-    font-weight: 600;
-  }
-
-  .nav-btn.conflict-nav {
-    color: var(--conflict-text);
-  }
-
-  .count {
-    font-size: 11px;
-    color: var(--text-muted);
+    overflow: hidden;
   }
 
   .scroll-body {
     flex: 1;
+    min-height: 0;
     overflow-y: auto;
-    padding-bottom: 10px;
+    overflow-x: hidden;
+    padding: 8px 0 12px;
   }
 
-  .section-header {
+  .top-item,
+  .special-item {
+    width: 100%;
+    height: 30px;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    padding: 10px 14px 4px;
-    font-size: 11px;
-    font-weight: 600;
-    letter-spacing: 0.04em;
+    gap: 8px;
+    padding: 0 12px;
+    color: var(--j-color-2);
+    text-align: left;
+    transition: background-color 0.1s ease;
+  }
+
+  .top-item {
+    height: 32px;
+  }
+
+  .special-item {
+    padding-left: 30px;
+    color: var(--j-color-2-faded);
+  }
+
+  .special-item.conflict-item {
+    color: var(--j-error-2);
+  }
+
+  .top-item:not(.selected):hover,
+  .special-item:not(.selected):hover {
+    background-color: var(--j-hover-2);
+  }
+
+  .top-item.selected,
+  .special-item.selected {
+    background-color: var(--j-selected-2);
+    color: var(--j-color-2);
+  }
+
+  .item-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .item-icon.muted {
+    color: var(--j-color-2-faded);
+  }
+
+  .top-item.selected .item-icon.muted {
+    color: var(--j-color-2);
+  }
+
+  .item-title {
+    font-size: 13px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .count {
+    font-size: 11.5px;
+    color: var(--j-color-2-faded);
+    font-variant-numeric: tabular-nums;
+    flex-shrink: 0;
+  }
+
+  .section-header-row {
+    display: flex;
+    align-items: center;
+    margin-top: 8px;
+    height: 32px;
+    padding-right: 8px;
+  }
+
+  .section-toggle {
+    flex: 1;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 0 8px 0 10px;
+    color: var(--j-color-2);
     text-transform: uppercase;
-    color: var(--text-muted);
+    letter-spacing: 0.03em;
+    font-size: 12px;
+    font-weight: 700;
+    text-align: left;
+    transition: background-color 0.12s ease;
   }
 
-  .tags-header {
-    margin-top: 6px;
-    border-top: 1px solid var(--border);
-    padding-top: 10px;
+  .section-toggle:hover {
+    background-color: var(--j-hover-2);
   }
 
-  .add-btn {
-    width: 20px;
-    height: 20px;
-    border-radius: 4px;
-    font-size: 15px;
-    line-height: 1;
-    color: var(--text-secondary);
+  .section-chevron {
+    width: 14px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--j-color-2-faded);
   }
 
-  .add-btn:hover {
-    background: var(--bg-hover);
-    color: var(--text-primary);
+  .section-icon {
+    display: inline-flex;
+    align-items: center;
+    color: var(--j-color-2);
+  }
+
+  .section-label {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .header-add-btn {
+    width: 24px;
+    height: 24px;
+    border-radius: 3px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--j-color-2-faded);
+    flex-shrink: 0;
+  }
+
+  .header-add-btn:hover {
+    background: rgba(255, 255, 255, 0.14);
+    color: var(--j-color-2);
+  }
+
+  .tags-section {
+    margin-top: 10px;
   }
 
   .tag-row {
     display: flex;
     align-items: center;
     height: 28px;
-    padding: 0 6px 0 12px;
-    margin: 1px 6px;
-    border-radius: 6px;
+    padding: 0 8px 0 32px;
+    color: var(--j-color-2);
+    transition: background-color 0.1s ease;
   }
 
-  .tag-row:hover {
-    background: var(--bg-hover);
+  .tag-row:not(.selected):hover {
+    background-color: var(--j-hover-2);
   }
 
-  .tag-row.active {
-    background: var(--bg-active);
-    font-weight: 600;
+  .tag-row.selected {
+    background-color: var(--j-selected-2);
   }
 
   .tag-label {
     display: flex;
     align-items: center;
-    justify-content: space-between;
     flex: 1;
     min-width: 0;
+    height: 100%;
     gap: 6px;
     text-align: left;
+    color: var(--j-color-2);
+    opacity: 0.84;
+  }
+
+  .tag-row.selected .tag-label,
+  .tag-row:hover .tag-label {
+    opacity: 1;
   }
 
   .tag-name {
-    font-size: 12.5px;
+    font-size: 13px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -333,77 +468,152 @@
     gap: 2px;
   }
 
-  .tag-row:hover .tag-actions {
+  .tag-row:hover .tag-actions,
+  .tag-row:focus-within .tag-actions {
     display: flex;
   }
 
   .icon-btn {
-    width: 18px;
-    height: 18px;
-    border-radius: 4px;
-    font-size: 12px;
-    color: var(--text-secondary);
+    width: 20px;
+    height: 20px;
+    border-radius: 3px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--j-color-2-faded);
   }
 
   .icon-btn:hover {
-    background: var(--bg-app);
-    color: var(--text-primary);
+    background: rgba(255, 255, 255, 0.14);
+    color: var(--j-color-2);
   }
 
   .icon-btn.danger:hover {
-    color: var(--danger);
+    color: var(--j-error-2);
   }
 
   .sidebar-footer {
-    border-top: 1px solid var(--border);
-    padding: 10px 10px 12px;
+    flex-shrink: 0;
+    padding: 4px 12px 12px;
+    border-top: 1px solid var(--j-border-2);
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 6px;
   }
 
-  .sync-status {
+  .sync-report-toggle {
+    width: 100%;
+    height: 16px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--j-color-2-faded);
+    padding: 0;
+  }
+
+  .sync-report-toggle:hover {
+    color: var(--j-color-2);
+  }
+
+  .sync-report {
     font-size: 11px;
-    color: var(--text-muted);
-    white-space: nowrap;
+    line-height: 1.45;
+    color: var(--j-color-2-faded);
+    word-break: break-word;
+    max-height: 48px;
     overflow: hidden;
     text-overflow: ellipsis;
+    padding: 0 2px;
+  }
+
+  .sync-report.error {
+    color: var(--j-error-2);
   }
 
   .footer-actions {
     display: flex;
+    align-items: center;
     gap: 6px;
   }
 
   .sync-btn {
     flex: 1;
-    padding: 6px 8px;
-    border-radius: 6px;
-    background: var(--accent);
-    color: #ffffff;
-    font-size: 12px;
+    height: 32px;
+    border-radius: 3px;
+    border: 1px solid rgba(255, 255, 255, 0.78);
+    background: transparent;
+    color: var(--j-color-2);
+    font-size: 13px;
     font-weight: 500;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    transition:
+      background-color 0.12s ease,
+      border-color 0.12s ease,
+      color 0.12s ease;
   }
 
   .sync-btn:hover:not(:disabled) {
-    background: var(--accent-hover);
+    background: rgba(255, 255, 255, 0.08);
+    border-color: var(--j-color-2);
+  }
+
+  .sync-btn:active:not(:disabled) {
+    background: rgba(255, 255, 255, 0.14);
   }
 
   .sync-btn:disabled {
-    opacity: 0.65;
-    cursor: default;
+    opacity: 0.7;
   }
 
-  .settings-btn {
-    padding: 6px 10px;
-    border-radius: 6px;
-    border: 1px solid var(--border);
-    font-size: 12px;
-    color: var(--text-secondary);
+  .sync-btn.error {
+    border-color: var(--j-error-2);
+    color: var(--j-error-2);
   }
 
-  .settings-btn:hover {
-    background: var(--bg-hover);
-    color: var(--text-primary);
+  .sync-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .sync-icon.spin {
+    animation: j-spin 1s linear infinite;
+  }
+
+  @keyframes j-spin {
+    to {
+      transform: rotate(360deg);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .sync-icon.spin {
+      animation: none;
+    }
+  }
+
+  .options-icon-btn {
+    width: 32px;
+    height: 32px;
+    flex-shrink: 0;
+    border-radius: 3px;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    color: var(--j-color-2-faded);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    transition:
+      background-color 0.12s ease,
+      color 0.12s ease,
+      border-color 0.12s ease;
+  }
+
+  .options-icon-btn:hover {
+    background: rgba(255, 255, 255, 0.08);
+    border-color: rgba(255, 255, 255, 0.78);
+    color: var(--j-color-2);
   }
 </style>

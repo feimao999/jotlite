@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import Icon from './Icon.svelte';
   import * as api from '../api';
   import type { E2eeStatus, ShareInfo } from '../types';
 
@@ -137,7 +138,7 @@
   }}
 >
   <div class="dialog-header">
-    <h1 id="share-dialog-title">🔗 {t('share.title')}</h1>
+    <h1 id="share-dialog-title"><Icon name="share" size={16} /> <span>{t('share.title')}</span></h1>
     <button
       type="button"
       class="close-btn"
@@ -155,7 +156,7 @@
       <div class="notice warn">{t('share.loginRequired')}</div>
     {:else}
       {#if e2eeStatus.enabled}
-        <div class="notice warn">⚠ {t('share.e2eeWarning')}</div>
+        <div class="notice warn"><Icon name="alert" size={14} /> <span>{t('share.e2eeWarning')}</span></div>
       {/if}
 
       {#if loading}
@@ -247,7 +248,7 @@
     width: 520px;
     max-width: 92vw;
     border: 1px solid var(--border);
-    border-radius: 12px;
+    border-radius: 5px;
     background: var(--bg-app);
     color: var(--text-primary);
     box-shadow: var(--shadow-modal);
@@ -274,7 +275,10 @@
 
   .dialog-header h1 {
     margin: 0;
-    font-size: 16px;
+    font-size: 15px;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
   }
 
   .close-btn {
@@ -311,8 +315,11 @@
   }
 
   .notice.warn {
-    background: rgba(217, 119, 6, 0.14);
-    color: var(--warning);
+    display: flex;
+    align-items: flex-start;
+    gap: 7px;
+    background: var(--j-warn-bg);
+    color: var(--j-warn-text);
   }
 
   .share-url-box {
@@ -388,30 +395,33 @@
   }
 
   .btn-primary {
-    padding: 7px 14px;
-    border-radius: 6px;
-    background: var(--accent);
-    color: #fff;
+    padding: 6px 14px;
+    border-radius: 3px;
+    background: var(--j-bg-5);
+    color: var(--j-color-5);
     font-size: 13px;
     font-weight: 500;
   }
 
   .btn-primary:hover:not(:disabled) {
-    background: var(--accent-hover);
+    background: var(--j-bg-5-hover);
   }
 
   .btn-outline {
-    padding: 7px 12px;
-    border-radius: 6px;
-    border: 1px solid var(--border);
+    padding: 6px 12px;
+    border-radius: 3px;
+    border: 1px solid var(--j-border-4);
+    background: var(--j-bg-4);
+    color: var(--j-color-4);
     font-size: 13px;
   }
 
   .btn-outline:hover {
-    background: var(--bg-hover);
+    background: var(--j-hover-3-dim);
   }
 
   .btn-outline.danger {
-    color: var(--danger);
+    color: var(--j-danger);
+    border-color: var(--j-danger);
   }
 </style>
