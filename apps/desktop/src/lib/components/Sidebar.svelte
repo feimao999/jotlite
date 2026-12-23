@@ -194,6 +194,14 @@
     user-select: none;
   }
 
+  @media (max-width: 820px) {
+    .sidebar {
+      width: 100%;
+      min-width: 0;
+      border-right: none;
+    }
+  }
+
   .brand {
     display: flex;
     align-items: center;

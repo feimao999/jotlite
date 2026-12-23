@@ -51,6 +51,9 @@
   let syncStatusText = $state('');
   let showSettings = $state(false);
   let showHistory = $state(false);
+  let isMobile = $state(false);
+  let mobilePane = $state<'sidebar' | 'list' | 'editor'>('list');
+  let mobileFileInput: HTMLInputElement | undefined = $state();
   let quickUnlockPass = $state('');
   let quickUnlockBusy = $state(false);
   let e2eeStatus = $state<E2eeStatus>({
@@ -142,7 +145,7 @@
     }
   }
 
-  async function selectNote(id: string) {
+  async function selectNote(id: string, openMobileEditor = true) {
     await flushPendingSave();
     selectedNoteId = id;
     const [note, noteTags] = await Promise.all([api.getNote(id), api.getNoteTags(id)]);
@@ -152,6 +155,9 @@
       editTitle = note.title;
       editBody = note.body;
       await updatePreview(note.body);
+      if (isMobile && openMobileEditor) {
+        mobilePane = 'editor';
+      }
     }
   }
 
@@ -219,9 +225,12 @@
     filter = nextFilter;
     searchQuery = '';
     searchHits = null;
+    if (isMobile) {
+      mobilePane = 'list';
+    }
     await refreshAll(false);
-    if (nextFilter.kind !== 'trash' && notes.length > 0) {
-      await selectNote(notes[0].id);
+    if (!isMobile && nextFilter.kind !== 'trash' && notes.length > 0) {
+      await selectNote(notes[0].id, false);
     } else if (notes.length === 0) {
       selectedNoteId = null;
       activeNote = null;
@@ -411,8 +420,26 @@
     return snippets;
   }
 
+  async function handleMobileFilePicked(event: Event) {
+    const input = event.currentTarget as HTMLInputElement;
+    if (!input.files || input.files.length === 0) return;
+    const snippets = await handleAttachDroppedOrPastedFiles(input.files);
+    input.value = '';
+    if (snippets.length > 0) {
+      if (editorRef) {
+        editorRef.insertAtCursor(snippets.join('\n'));
+      } else {
+        handleBodyChange(`${editBody}\n${snippets.join('\n')}`);
+      }
+    }
+  }
+
   async function handlePickAttachment() {
     if (!activeNote) return;
+    if (isMobile && mobileFileInput) {
+      mobileFileInput.click();
+      return;
+    }
     const selected = await open({ multiple: true });
     if (!selected) return;
     const paths = Array.isArray(selected) ? selected : [selected];
@@ -523,6 +550,15 @@
 
   onMount(() => {
     let unlisten: (() => void) | undefined;
+    const mq = window.matchMedia('(max-width: 820px)');
+    const syncMobile = () => {
+      isMobile = mq.matches;
+      if (isMobile && editorMode === 'split') {
+        editorMode = 'edit';
+      }
+    };
+    syncMobile();
+    mq.addEventListener('change', syncMobile);
 
     void (async () => {
       settings = await api.getSettings();
@@ -530,8 +566,8 @@
       syncStatusText = t('sync.status.idle');
 
       await Promise.all([refreshAll(false), refreshE2eeStatus()]);
-      if (notes.length > 0 && !selectedNoteId) {
-        await selectNote(notes[0].id);
+      if (!isMobile && notes.length > 0 && !selectedNoteId) {
+        await selectNote(notes[0].id, false);
       }
 
       unlisten = await api.onSyncProgress((progress) => {
@@ -565,171 +601,233 @@
     })();
 
     return () => {
+      mq.removeEventListener('change', syncMobile);
       unlisten?.();
     };
   });
 </script>
 
-<main class="shell">
-  <Sidebar
-    {folders}
-    {tags}
-    {filter}
-    {totalNoteCount}
-    {openTodoCount}
-    {conflictCount}
-    {trashCount}
-    {syncing}
-    {syncStatusText}
-    {t}
-    onSelectFilter={handleSelectFilter}
-    onCreateFolder={handleCreateFolder}
-    onRenameFolder={handleRenameFolder}
-    onDeleteFolder={handleDeleteFolder}
-    onRenameTag={handleRenameTag}
-    onDeleteTag={handleDeleteTag}
-    onSyncNow={handleSyncNow}
-    onOpenSettings={() => (showSettings = true)}
-  />
+<input
+  type="file"
+  multiple
+  class="hidden-file-input"
+  bind:this={mobileFileInput}
+  onchange={handleMobileFilePicked}
+/>
 
-  <NoteList
-    {notes}
-    {trashedNotes}
-    {isTrashView}
-    {searchHits}
-    {searchQuery}
-    {selectedNoteId}
-    {sort}
-    {t}
-    onSearchChange={handleSearchChange}
-    onSortChange={handleSortChange}
-    onCreateNote={handleCreateNote}
-    onCreateTodo={handleCreateTodo}
-    onSelectNote={selectNote}
-    onToggleTodo={handleToggleTodo}
-    onRestoreNote={handleRestoreNote}
-    onPurgeNote={handlePurgeNote}
-    onEmptyTrash={handleEmptyTrash}
-  />
-
-  <section class="editor-pane">
-    {#if e2eeStatus.enabled && !e2eeStatus.unlocked}
-      <div class="e2ee-lock-banner">
-        <span>{t('e2ee.lockedBanner')}</span>
-        <div class="unlock-inline">
-          <input
-            type="password"
-            class="unlock-input"
-            bind:value={quickUnlockPass}
-            placeholder={t('e2ee.passphrase')}
-            onkeydown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                void handleQuickUnlock();
-              }
-            }}
-          />
-          <button
-            class="resolve-btn"
-            disabled={quickUnlockBusy || !quickUnlockPass}
-            onclick={() => void handleQuickUnlock()}
-          >
-            {t('e2ee.unlock')}
-          </button>
-        </div>
-      </div>
-    {/if}
-
-    {#if activeNote}
-      {#if activeNote.is_conflict}
-        <div class="conflict-banner">
-          <span>⚠ {t('editor.conflictBanner')}</span>
-          <button class="resolve-btn" onclick={handleResolveConflict}>
-            {t('editor.resolveConflict')}
+<main class={['shell', { mobile: isMobile }]}>
+  {#if !isMobile || mobilePane === 'sidebar'}
+    <div class="pane-wrapper sidebar-wrap">
+      {#if isMobile}
+        <div class="mobile-topbar">
+          <span class="mobile-topbar-title">{t('mobile.openMenu')}</span>
+          <button class="mobile-nav-btn" onclick={() => (mobilePane = 'list')}>
+            {t('mobile.backToList')} →
           </button>
         </div>
       {/if}
+      <Sidebar
+        {folders}
+        {tags}
+        {filter}
+        {totalNoteCount}
+        {openTodoCount}
+        {conflictCount}
+        {trashCount}
+        {syncing}
+        {syncStatusText}
+        {t}
+        onSelectFilter={handleSelectFilter}
+        onCreateFolder={handleCreateFolder}
+        onRenameFolder={handleRenameFolder}
+        onDeleteFolder={handleDeleteFolder}
+        onRenameTag={handleRenameTag}
+        onDeleteTag={handleDeleteTag}
+        onSyncNow={handleSyncNow}
+        onOpenSettings={() => (showSettings = true)}
+      />
+    </div>
+  {/if}
 
-      <header class="editor-header">
-        {#if activeNote.is_todo}
-          <input
-            type="checkbox"
-            class="header-todo-check"
-            checked={activeNote.todo_completed !== null}
-            onchange={() => activeNote && handleToggleTodo(activeNote.id)}
-          />
+  {#if !isMobile || mobilePane === 'list'}
+    <div class="pane-wrapper list-wrap">
+      {#if isMobile}
+        <div class="mobile-topbar">
+          <button class="mobile-nav-btn" onclick={() => (mobilePane = 'sidebar')}>
+            ☰ {t('sidebar.notebooks')}
+          </button>
+          <div class="mobile-topbar-actions">
+            <button class="mobile-nav-btn" disabled={syncing} onclick={handleSyncNow}>
+              {syncing ? '…' : '↻'}
+            </button>
+            <button class="mobile-nav-btn" onclick={() => (showSettings = true)}>⚙</button>
+          </div>
+        </div>
+      {/if}
+      <NoteList
+        {notes}
+        {trashedNotes}
+        {isTrashView}
+        {searchHits}
+        {searchQuery}
+        {selectedNoteId}
+        {sort}
+        {t}
+        onSearchChange={handleSearchChange}
+        onSortChange={handleSortChange}
+        onCreateNote={handleCreateNote}
+        onCreateTodo={handleCreateTodo}
+        onSelectNote={selectNote}
+        onToggleTodo={handleToggleTodo}
+        onRestoreNote={handleRestoreNote}
+        onPurgeNote={handlePurgeNote}
+        onEmptyTrash={handleEmptyTrash}
+      />
+    </div>
+  {/if}
+
+  {#if !isMobile || mobilePane === 'editor'}
+    <section class="editor-pane">
+      {#if e2eeStatus.enabled && !e2eeStatus.unlocked}
+        <div class="e2ee-lock-banner">
+          <span>{t('e2ee.lockedBanner')}</span>
+          <div class="unlock-inline">
+            <input
+              type="password"
+              class="unlock-input"
+              bind:value={quickUnlockPass}
+              placeholder={t('e2ee.passphrase')}
+              onkeydown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void handleQuickUnlock();
+                }
+              }}
+            />
+            <button
+              class="resolve-btn"
+              disabled={quickUnlockBusy || !quickUnlockPass}
+              onclick={() => void handleQuickUnlock()}
+            >
+              {t('e2ee.unlock')}
+            </button>
+          </div>
+        </div>
+      {/if}
+
+      {#if activeNote}
+        {#if activeNote.is_conflict}
+          <div class="conflict-banner">
+            <span>⚠ {t('editor.conflictBanner')}</span>
+            <button class="resolve-btn" onclick={handleResolveConflict}>
+              {t('editor.resolveConflict')}
+            </button>
+          </div>
         {/if}
 
-        <input
-          type="text"
-          class="title-input"
-          placeholder={t('editor.titlePlaceholder')}
-          value={editTitle}
-          oninput={(e) => handleTitleInput((e.currentTarget as HTMLInputElement).value)}
-        />
-
-        <div class="editor-controls">
-          <span class="save-indicator">
-            {saving ? t('editor.saving') : t('editor.saved')}
-          </span>
+        <header class="editor-header">
+          {#if isMobile}
+            <button
+              class="mobile-back-btn"
+              title={t('mobile.backToList')}
+              onclick={async () => {
+                await flushPendingSave();
+                mobilePane = 'list';
+              }}
+            >
+              ←
+            </button>
+          {/if}
 
           {#if activeNote.is_todo}
             <input
-              type="date"
-              class="due-input"
-              title={t('editor.todoDue')}
-              value={formatDueInput(activeNote.todo_due)}
-              onchange={(e) => handleDueDateChange((e.currentTarget as HTMLInputElement).value)}
+              type="checkbox"
+              class="header-todo-check"
+              checked={activeNote.todo_completed !== null}
+              onchange={() => activeNote && handleToggleTodo(activeNote.id)}
             />
           {/if}
 
-          <button
-            class={['tool-btn', { active: activeNote.is_todo }]}
-            title={t('editor.toggleTodo')}
-            onclick={handleToggleActiveIsTodo}
-          >
-            ☑
-          </button>
+          <input
+            type="text"
+            class="title-input"
+            placeholder={t('editor.titlePlaceholder')}
+            value={editTitle}
+            oninput={(e) => handleTitleInput((e.currentTarget as HTMLInputElement).value)}
+          />
 
-          <button class="tool-btn" title={t('editor.attachFile')} onclick={handlePickAttachment}>
-            📎
-          </button>
+          <div class="editor-controls">
+            {#if !isMobile}
+              <span class="save-indicator">
+                {saving ? t('editor.saving') : t('editor.saved')}
+              </span>
+            {/if}
 
-          <button
-            class="tool-btn"
-            title={t('editor.history')}
-            onclick={async () => {
-              await flushPendingSave();
-              showHistory = true;
-            }}
-          >
-            🕒
-          </button>
+            {#if activeNote.is_todo && !isMobile}
+              <input
+                type="date"
+                class="due-input"
+                title={t('editor.todoDue')}
+                value={formatDueInput(activeNote.todo_due)}
+                onchange={(e) => handleDueDateChange((e.currentTarget as HTMLInputElement).value)}
+              />
+            {/if}
 
-          <button class="tool-btn" title={t('editor.exportNote')} onclick={handleExportActiveNote}>
-            📤
-          </button>
-
-          <div class="mode-group">
             <button
-              class={{ active: editorMode === 'edit' }}
-              onclick={() => handleModeChange('edit')}
+              class={['tool-btn', { active: activeNote.is_todo }]}
+              title={t('editor.toggleTodo')}
+              onclick={handleToggleActiveIsTodo}
             >
-              {t('editor.mode.edit')}
+              ☑
             </button>
+
+            <button class="tool-btn" title={t('editor.attachFile')} onclick={handlePickAttachment}>
+              📎
+            </button>
+
             <button
-              class={{ active: editorMode === 'split' }}
-              onclick={() => handleModeChange('split')}
+              class="tool-btn"
+              title={t('editor.history')}
+              onclick={async () => {
+                await flushPendingSave();
+                showHistory = true;
+              }}
             >
-              {t('editor.mode.split')}
+              🕒
             </button>
-            <button
-              class={{ active: editorMode === 'preview' }}
-              onclick={() => handleModeChange('preview')}
-            >
-              {t('editor.mode.preview')}
-            </button>
-          </div>
+
+            {#if !isMobile}
+              <button
+                class="tool-btn"
+                title={t('editor.exportNote')}
+                onclick={handleExportActiveNote}
+              >
+                📤
+              </button>
+            {/if}
+
+            <div class="mode-group">
+              <button
+                class={{ active: editorMode === 'edit' }}
+                onclick={() => handleModeChange('edit')}
+              >
+                {t('editor.mode.edit')}
+              </button>
+              {#if !isMobile}
+                <button
+                  class={{ active: editorMode === 'split' }}
+                  onclick={() => handleModeChange('split')}
+                >
+                  {t('editor.mode.split')}
+                </button>
+              {/if}
+              <button
+                class={{ active: editorMode === 'preview' }}
+                onclick={() => handleModeChange('preview')}
+              >
+                {t('editor.mode.preview')}
+              </button>
+            </div>
 
           <button
             class="delete-note-btn"
@@ -802,8 +900,9 @@
           <button class="empty-cta" onclick={handleCreateNote}>+ {t('list.newNote')}</button>
         {/if}
       </div>
-    {/if}
-  </section>
+      {/if}
+    </section>
+  {/if}
 </main>
 
 {#if showSettings}
@@ -839,10 +938,63 @@
 {/if}
 
 <style>
+  .hidden-file-input {
+    display: none;
+  }
+
+  .pane-wrapper {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    flex-shrink: 0;
+  }
+
+  .shell.mobile .pane-wrapper {
+    width: 100%;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .mobile-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 12px;
+    background: var(--bg-sidebar);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  .mobile-topbar-title {
+    font-weight: 600;
+    font-size: 14px;
+  }
+
+  .mobile-topbar-actions {
+    display: flex;
+    gap: 6px;
+  }
+
+  .mobile-nav-btn,
+  .mobile-back-btn {
+    padding: 5px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--bg-app);
+    font-size: 13px;
+    font-weight: 500;
+  }
+
+  .mobile-back-btn {
+    padding: 4px 8px;
+    flex-shrink: 0;
+  }
+
   .e2ee-lock-banner {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
     gap: 10px;
     padding: 8px 14px;
     background: var(--bg-active);

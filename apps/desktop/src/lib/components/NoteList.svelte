@@ -239,6 +239,14 @@
     flex-direction: column;
   }
 
+  @media (max-width: 820px) {
+    .note-list-pane {
+      width: 100%;
+      min-width: 0;
+      border-right: none;
+    }
+  }
+
   .list-toolbar {
     padding: 10px;
     border-bottom: 1px solid var(--border);

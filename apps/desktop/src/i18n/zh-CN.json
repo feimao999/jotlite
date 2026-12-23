@@ -120,5 +120,7 @@
   "e2ee.lockedMsg": "已清除内存密钥并锁定同步",
   "e2ee.rotatedMsg": "主口令已更新（无需重传全部笔记）",
   "e2ee.disabledMsg": "已关闭端到端加密",
-  "e2ee.lockedBanner": "🔒 端到端加密已锁定，请输入主口令以恢复云端同步："
+  "e2ee.lockedBanner": "🔒 端到端加密已锁定，请输入主口令以恢复云端同步：",
+  "mobile.openMenu": "笔记本与标签",
+  "mobile.backToList": "返回列表"
 }

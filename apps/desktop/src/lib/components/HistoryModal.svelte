@@ -245,6 +245,26 @@
     overflow-y: auto;
   }
 
+  @media (max-width: 720px) {
+    .history-card {
+      width: 100vw;
+      max-width: 100vw;
+      height: 92vh;
+      border-radius: 10px 10px 0 0;
+    }
+
+    .history-body {
+      flex-direction: column;
+    }
+
+    .rev-list {
+      width: 100%;
+      max-height: 32%;
+      border-right: none;
+      border-bottom: 1px solid var(--border);
+    }
+  }
+
   .rev-row {
     width: 100%;
     padding: 10px 12px;

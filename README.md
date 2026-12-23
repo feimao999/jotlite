@@ -1,8 +1,8 @@
 # JotLite
 
-低资源占用的跨平台笔记系统（功能思路对标 Joplin），核心与服务端使用 **Rust** 编写，桌面端使用 **Tauri 2 + Svelte 5 + CodeMirror 6**。
+低资源占用的跨平台笔记系统（功能思路对标 Joplin），核心与服务端使用 **Rust** 编写，桌面端与移动端共享同一套 **Tauri 2 + Svelte 5 + CodeMirror 6** 代码库（支持 Windows / Linux / Android）。
 
-## 特性（P1 + P2 + P3）
+## 特性（P1 + P2 + P3 + P4）
 
 - **单文件低占用服务端（`jot-server`）**：Axum + SQLite（WAL）+ 本地文件存储 + Argon2id 账号认证 + 乐观并发增量同步协议（`If-Match` / `rev` + `delta` + `batch` + `/api/blobs` 附件流式传输）；开启 E2EE 后服务端仅存不可读密文。
 - **Rust 客户端核心（`jot-core`）**：
@@ -14,18 +14,22 @@
   - 附件 / 图片管理、标签系统、待办事项（含截止日期与勾选）、回收站（软删除 / 恢复 / 清空）、冲突副本管理与一键恢复
   - **Joplin 迁移与导出**：支持导入 Joplin `.jex` 备份、只读直连迁移 Joplin `database.sqlite` + `resources/`，以及导出嵌套目录结构的 Markdown + `_resources/`
   - 双向增量同步引擎：批量上传、附件二进制流同步、并发拉取（4 并发）、412 冲突自动保留本地副本、带防抖（10s）与退避的自动后台同步
-- **轻量桌面端（`apps/desktop`）**：Tauri 2 + Svelte 5 三栏布局（嵌套笔记本树 / 待办 / 冲突 / 回收站 / 标签 | 虚拟滚动笔记列表 | CodeMirror 6 编辑 / 分栏 / 预览 + 图片粘贴与拖拽上传 + 历史版本弹窗 + E2EE 锁定/解锁条），KaTeX 与 Mermaid 仅在笔记中实际出现时按需懒加载，内置简体中文 / English 双语字典与深浅色主题。
+- **跨平台轻量客户端（`apps/desktop` — Windows / Linux / Android）**：
+  - 桌面端三栏布局（嵌套笔记本树 / 待办 / 冲突 / 回收站 / 标签 | 虚拟滚动笔记列表 | CodeMirror 6 编辑 / 分栏 / 预览 + 图片粘贴与拖拽上传 + 历史版本弹窗 + E2EE 锁定/解锁条）
+  - 移动端自适应单栏导航（`<= 820px` 自动切换笔记本抽屉 / 笔记列表 / 编辑器视图，适配安全区 `safe-area-inset` 与移动端文件/相册上传）
+  - KaTeX 与 Mermaid 仅在笔记中实际出现时按需懒加载，内置简体中文 / English 双语字典与深浅色主题
+  - Linux 原生 `.deb`（~6.5 MB）与 `.AppImage` 打包，Android 基于 Tauri 2 Mobile 复用同一份 `jot-core` 与前端 UI
 
 ## 项目结构
 
 ```text
 jotlite/
 ├─ crates/
-│  ├─ jot-model/       # 共享模型（Note/Folder/Tag/Resource）与 v1 同步协议 DTO
-│  ├─ jot-core/        # SQLite+FTS5 存储、Markdown 渲染、同步引擎
+│  ├─ jot-model/       # 共享模型（Note/Folder/Tag/Resource/Revision）与 v1 同步协议 DTO
+│  ├─ jot-core/        # SQLite+FTS5 存储、E2EE、历史版本、Markdown 渲染、迁移与同步引擎
 │  └─ jot-server/      # Axum 服务端二进制与用户管理 CLI
 ├─ apps/
-│  └─ desktop/         # Tauri 2 + Svelte 5 + CodeMirror 6 桌面应用
+│  └─ desktop/         # Tauri 2 + Svelte 5 + CodeMirror 6 客户端（Windows / Linux / Android）
 ├─ deploy/             # scratch 静态编译 Dockerfile、Traefik+Authentik compose 示例
 └─ docs/               # 同步协议说明（docs/sync-protocol.md）
 ```
@@ -44,7 +48,7 @@ cargo run -p jot-server -- serve
 
 Docker + Traefik + Authentik 部署示例见 [`deploy/docker-compose.example.yml`](deploy/docker-compose.example.yml)。
 
-### 2. 开发 / 构建桌面端
+### 2. 开发 / 打包桌面端（Windows & Linux）
 
 ```bash
 cd apps/desktop
@@ -52,9 +56,28 @@ npm install
 npm run check
 npm run build
 npm run tauri dev
+
+# Linux 打包 .deb / .AppImage（Ubuntu 24.04 打包 AppImage 建议设置 NO_STRIP=true）
+npm run tauri:linux:deb
+NO_STRIP=true npm run tauri:linux:appimage
 ```
 
-### 3. 运行测试
+### 3. 构建 Android APK（Tauri 2 Mobile）
+
+前置条件：JDK 17、Android SDK + NDK（设置 `ANDROID_HOME` 与 `NDK_HOME`），以及 Rust Android 目标：
+
+```bash
+rustup target add aarch64-linux-android
+
+cd apps/desktop
+npm install
+npm run tauri:android:init
+npm run tauri:android:build
+```
+
+产物位于 `apps/desktop/src-tauri/gen/android/app/build/outputs/apk/`。GitHub Actions CI 在每次推送 `main` 时也会自动构建 Linux（`.deb` + `.AppImage`）和 Android（`arm64` APK）产物。
+
+### 4. 运行测试
 
 ```bash
 cargo fmt --all -- --check

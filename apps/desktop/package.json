@@ -8,7 +8,12 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "tauri:linux:deb": "tauri build --bundles deb",
+    "tauri:linux:appimage": "tauri build --bundles appimage",
+    "tauri:android:init": "tauri android init",
+    "tauri:android:dev": "tauri android dev",
+    "tauri:android:build": "tauri android build --apk --target aarch64"
   },
   "dependencies": {
     "@codemirror/commands": "^6.7.1",

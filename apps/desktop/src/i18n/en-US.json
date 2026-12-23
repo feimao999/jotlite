@@ -120,5 +120,7 @@
   "e2ee.lockedMsg": "In-memory keys cleared and sync locked",
   "e2ee.rotatedMsg": "Master passphrase updated",
   "e2ee.disabledMsg": "E2EE disabled",
-  "e2ee.lockedBanner": "🔒 End-to-End Encryption is locked. Enter passphrase to resume sync:"
+  "e2ee.lockedBanner": "🔒 End-to-End Encryption is locked. Enter passphrase to resume sync:",
+  "mobile.openMenu": "Notebooks & Tags",
+  "mobile.backToList": "Back to List"
 }
