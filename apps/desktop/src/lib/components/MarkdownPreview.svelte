@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
+  import * as api from '../api';
   import type { RenderedMarkdown } from '../types';
 
   interface Props {
@@ -10,6 +12,25 @@
 
   let containerEl: HTMLElement | undefined = $state();
   let katexCssLoaded = false;
+  const blobUrlCache = new Map<string, string>();
+
+  onDestroy(() => {
+    for (const url of blobUrlCache.values()) {
+      URL.revokeObjectURL(url);
+    }
+    blobUrlCache.clear();
+  });
+
+  async function resolveResourceUrl(id: string): Promise<string | null> {
+    const cached = blobUrlCache.get(id);
+    if (cached) return cached;
+    const dto = await api.readResourceBlob(id);
+    if (!dto) return null;
+    const blob = new Blob([new Uint8Array(dto.data)], { type: dto.mime });
+    const url = URL.createObjectURL(blob);
+    blobUrlCache.set(id, url);
+    return url;
+  }
 
   $effect(() => {
     const html = rendered.html;
@@ -20,6 +41,19 @@
     containerEl.innerHTML = html;
 
     let cancelled = false;
+
+    // Resolve Joplin/JotLite `jot://<resourceId>` images into Blob URLs.
+    const imgs = containerEl.querySelectorAll<HTMLImageElement>('img[src^="jot://"]');
+    for (const img of imgs) {
+      const src = img.getAttribute('src') ?? '';
+      const resId = src.slice('jot://'.length);
+      if (!resId) continue;
+      void resolveResourceUrl(resId).then((url) => {
+        if (!cancelled && url) {
+          img.src = url;
+        }
+      });
+    }
 
     // Lazy-load KaTeX ONLY when math exists in this note.
     if (hasMath) {
@@ -96,6 +130,7 @@
       onOpenInternalLink(href.slice('jot://'.length));
     }
   }
+
   $effect(() => {
     const el = containerEl;
     if (!el) return;

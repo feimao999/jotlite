@@ -2,15 +2,17 @@
 
 低资源占用的跨平台笔记系统（功能思路对标 Joplin），核心与服务端使用 **Rust** 编写，桌面端使用 **Tauri 2 + Svelte 5 + CodeMirror 6**。
 
-## 特性（P1 MVP）
+## 特性（P1 + P2）
 
-- **单文件低占用服务端（`jot-server`）**：Axum + SQLite（WAL）+ 本地文件存储 + Argon2id 账号认证 + 乐观并发增量同步协议（`If-Match` / `rev` + `delta` + `batch` + `/api/blobs`）。
+- **单文件低占用服务端（`jot-server`）**：Axum + SQLite（WAL）+ 本地文件存储 + Argon2id 账号认证 + 乐观并发增量同步协议（`If-Match` / `rev` + `delta` + `batch` + `/api/blobs` 附件流式传输）。
 - **Rust 客户端核心（`jot-core`）**：
   - 本地 SQLite + FTS5（`trigram` 分词 + 中文 1–2 字短词回退）全文检索
   - 列表只加载标题与摘要，正文按需加载以降低内存占用
-  - Rust 端 `comrak`（GFM）+ `ammonia` HTML 清洗，支持 Joplin `:/resourceId` 内部链接
-  - 双向增量同步引擎：批量上传、并发拉取（4 并发）、412 冲突自动保留本地副本到「冲突」笔记本、带防抖（10s）与退避的自动后台同步
-- **轻量桌面端（`apps/desktop`）**：Tauri 2 + Svelte 5 三栏布局（嵌套笔记本树 | 虚拟滚动笔记列表 | CodeMirror 6 编辑 / 分栏 / 预览），KaTeX 与 Mermaid 仅在笔记中实际出现时按需懒加载，内置简体中文 / English 双语字典与深浅色主题。
+  - Rust 端 `comrak`（GFM）+ `ammonia` HTML 清洗，支持 Joplin `:/resourceId` 内部链接与附件渲染
+  - 附件 / 图片管理、标签系统、待办事项（含截止日期与勾选）、回收站（软删除 / 恢复 / 清空）、冲突副本管理与一键恢复
+  - **Joplin 迁移与导出**：支持导入 Joplin `.jex` 备份、只读直连迁移 Joplin `database.sqlite` + `resources/`，以及导出嵌套目录结构的 Markdown + `_resources/`
+  - 双向增量同步引擎：批量上传、附件二进制流同步、并发拉取（4 并发）、412 冲突自动保留本地副本、带防抖（10s）与退避的自动后台同步
+- **轻量桌面端（`apps/desktop`）**：Tauri 2 + Svelte 5 三栏布局（嵌套笔记本树 / 待办 / 冲突 / 回收站 / 标签 | 虚拟滚动笔记列表 | CodeMirror 6 编辑 / 分栏 / 预览 + 图片粘贴与拖拽上传），KaTeX 与 Mermaid 仅在笔记中实际出现时按需懒加载，内置简体中文 / English 双语字典与深浅色主题。
 
 ## 项目结构
 

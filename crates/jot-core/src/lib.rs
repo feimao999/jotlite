@@ -1,11 +1,16 @@
-//! JotLite client core: local SQLite+FTS5 storage, Markdown rendering, and incremental sync.
+//! JotLite client core: local SQLite+FTS5 storage, Markdown rendering,
+//! incremental sync, Joplin importers (JEX & SQLite), and Markdown export.
 
+pub mod export;
+pub mod import;
 pub mod render;
 pub mod store;
 pub mod sync;
 
 use thiserror::Error;
 
+pub use export::{export_all_markdown, export_note_markdown};
+pub use import::{import_jex, import_joplin_database};
 pub use render::{render_markdown, RenderedMarkdown};
 pub use store::{AppSettings, NoteUpdate, Store, CONFLICTS_FOLDER_TITLE};
 pub use sync::{SyncClient, SyncProgress, SyncReport};

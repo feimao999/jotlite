@@ -348,6 +348,7 @@ pub struct NoteSummary {
     pub updated_time: i64,
     pub user_updated_time: i64,
     pub is_todo: bool,
+    pub todo_due: Option<i64>,
     pub todo_completed: Option<i64>,
     pub is_conflict: bool,
 }
@@ -360,6 +361,45 @@ pub struct FolderSummary {
     pub title: String,
     pub note_count: usize,
     pub updated_time: i64,
+}
+
+/// Lightweight tag summary with attached note count.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagSummary {
+    pub id: JotId,
+    pub title: String,
+    pub note_count: usize,
+    pub updated_time: i64,
+}
+
+/// Summary of a trashed note (for the Trash view).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrashedNoteSummary {
+    pub id: JotId,
+    pub parent_id: Option<JotId>,
+    pub title: String,
+    pub excerpt: String,
+    pub deleted_time: i64,
+    pub updated_time: i64,
+}
+
+/// Summary returned after importing from a Joplin JEX archive or Joplin SQLite database.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportReport {
+    pub folders: usize,
+    pub notes: usize,
+    pub tags: usize,
+    pub note_tags: usize,
+    pub resources: usize,
+    pub skipped_encrypted: usize,
+}
+
+/// Summary returned after exporting notes to Markdown files.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExportReport {
+    pub notes: usize,
+    pub resources: usize,
+    pub output_dir: String,
 }
 
 /// Full-text search match returned by `jot-core`.

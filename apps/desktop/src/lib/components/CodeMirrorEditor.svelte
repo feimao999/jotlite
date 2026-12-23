@@ -11,16 +11,37 @@
   interface Props {
     noteId: string;
     value: string;
+    dropHint: string;
     onChange: (nextValue: string) => void;
     onSaveShortcut: () => void;
+    onAttachFiles: (files: FileList | File[]) => Promise<string[]>;
   }
 
-  let { noteId, value, onChange, onSaveShortcut }: Props = $props();
+  let { noteId, value, dropHint, onChange, onSaveShortcut, onAttachFiles }: Props = $props();
 
   let hostEl: HTMLDivElement | undefined = $state();
   let view: EditorView | undefined;
   let lastNoteId = '';
   let applyingExternal = false;
+  let dragOver = $state(false);
+
+  export function insertAtCursor(snippet: string) {
+    if (!view || !snippet) return;
+    const { from, to } = view.state.selection.main;
+    view.dispatch({
+      changes: { from, to, insert: snippet },
+      selection: { anchor: from + snippet.length },
+    });
+    view.focus();
+  }
+
+  async function processFiles(files: FileList | File[]) {
+    if (!files || files.length === 0) return;
+    const snippets = await onAttachFiles(files);
+    if (snippets.length > 0) {
+      insertAtCursor(snippets.join('\n'));
+    }
+  }
 
   const jotTheme = EditorView.theme({
     '&': {
@@ -85,6 +106,38 @@
           ...defaultKeymap,
           ...historyKeymap,
         ]),
+        EditorView.domEventHandlers({
+          paste(event) {
+            const files = event.clipboardData?.files;
+            if (files && files.length > 0) {
+              event.preventDefault();
+              void processFiles(files);
+              return true;
+            }
+            return false;
+          },
+          dragover(event) {
+            if (event.dataTransfer?.types.includes('Files')) {
+              event.preventDefault();
+              dragOver = true;
+            }
+            return false;
+          },
+          dragleave() {
+            dragOver = false;
+            return false;
+          },
+          drop(event) {
+            dragOver = false;
+            const files = event.dataTransfer?.files;
+            if (files && files.length > 0) {
+              event.preventDefault();
+              void processFiles(files);
+              return true;
+            }
+            return false;
+          },
+        }),
         EditorView.updateListener.of((update) => {
           if (update.docChanged && !applyingExternal) {
             onChange(update.state.doc.toString());
@@ -117,12 +170,43 @@
   });
 </script>
 
-<div class="cm-host" bind:this={hostEl}></div>
+<div class={['cm-wrap', { 'drag-over': dragOver }]}>
+  <div class="cm-host" bind:this={hostEl}></div>
+  {#if dragOver}
+    <div class="drop-overlay">{dropHint}</div>
+  {/if}
+</div>
 
 <style>
+  .cm-wrap {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+  }
+
   .cm-host {
     width: 100%;
     height: 100%;
     overflow: hidden;
+  }
+
+  .cm-wrap.drag-over {
+    outline: 2px dashed var(--accent);
+    outline-offset: -4px;
+  }
+
+  .drop-overlay {
+    position: absolute;
+    inset: 12px;
+    border-radius: 8px;
+    background: rgba(37, 99, 235, 0.12);
+    color: var(--accent);
+    font-weight: 600;
+    font-size: 15px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
   }
 </style>

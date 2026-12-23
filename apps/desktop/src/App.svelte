@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { open, save } from '@tauri-apps/plugin-dialog';
   import Sidebar from './lib/components/Sidebar.svelte';
   import NoteList from './lib/components/NoteList.svelte';
   import CodeMirrorEditor from './lib/components/CodeMirrorEditor.svelte';
@@ -17,15 +18,27 @@
     NoteSummary,
     RenderedMarkdown,
     SearchHit,
+    SidebarFilter,
+    Tag,
+    TagSummary,
+    TrashedNoteSummary,
   } from './lib/types';
 
   let folders = $state<FolderSummary[]>([]);
+  let tags = $state<TagSummary[]>([]);
   let notes = $state<NoteSummary[]>([]);
+  let trashedNotes = $state<TrashedNoteSummary[]>([]);
+  let openTodoCount = $state(0);
+  let conflictCount = $state(0);
+  let trashCount = $state(0);
+
+  let filter = $state<SidebarFilter>({ kind: 'all' });
   let searchQuery = $state('');
   let searchHits = $state<SearchHit[] | null>(null);
-  let selectedFolderId = $state<string | null>(null);
   let selectedNoteId = $state<string | null>(null);
   let activeNote = $state<Note | null>(null);
+  let activeNoteTags = $state<Tag[]>([]);
+  let newTagInput = $state('');
   let editTitle = $state('');
   let editBody = $state('');
   let rendered = $state<RenderedMarkdown>({ html: '', has_math: false, has_mermaid: false });
@@ -35,6 +48,8 @@
   let syncing = $state(false);
   let syncStatusText = $state('');
   let showSettings = $state(false);
+  let editorRef: { insertAtCursor: (s: string) => void } | undefined = $state();
+
   let settings = $state<AppSettings>({
     server_url: '',
     email: '',
@@ -52,27 +67,64 @@
     translate(settings.locale, key, vars);
 
   let totalNoteCount = $derived(folders.reduce((acc, f) => acc + f.note_count, 0));
+  let isTrashView = $derived(filter.kind === 'trash');
 
   function applyTheme(theme: AppSettings['theme']) {
     document.documentElement.dataset.theme = theme;
   }
 
-  async function refreshFoldersAndNotes(preserveSelection = true) {
-    const [nextFolders, nextNotes] = await Promise.all([
-      api.listFolders(),
-      api.listNotes(selectedFolderId, sort, 0, 500),
-    ]);
+  async function loadCurrentList(): Promise<NoteSummary[]> {
+    switch (filter.kind) {
+      case 'all':
+        return api.listNotes(null, sort, 0, 500);
+      case 'folder':
+        return api.listNotes(filter.id, sort, 0, 500);
+      case 'todos':
+        return api.listTodos(true, sort, 0, 500);
+      case 'tag':
+        return api.listNotesByTag(filter.id, sort, 0, 500);
+      case 'conflicts':
+        return api.listConflictNotes(0, 500);
+      case 'trash':
+        trashedNotes = await api.listTrashedNotes(0, 500);
+        return [];
+    }
+  }
+
+  async function refreshAll(preserveSelection = true) {
+    const [nextFolders, nextTags, nextTodos, nextConflicts, nextTrash, nextNotes] =
+      await Promise.all([
+        api.listFolders(),
+        api.listTags(),
+        api.openTodoCount(),
+        api.conflictCount(),
+        api.trashCount(),
+        loadCurrentList(),
+      ]);
+
     folders = nextFolders;
+    tags = nextTags;
+    openTodoCount = nextTodos;
+    conflictCount = nextConflicts;
+    trashCount = nextTrash;
     notes = nextNotes;
+
+    if (isTrashView) {
+      selectedNoteId = null;
+      activeNote = null;
+      activeNoteTags = [];
+      return;
+    }
 
     if (!preserveSelection || (selectedNoteId && !nextNotes.some((n) => n.id === selectedNoteId))) {
       if (nextNotes.length > 0 && !selectedNoteId) {
         await selectNote(nextNotes[0].id);
       } else if (selectedNoteId && !nextNotes.some((n) => n.id === selectedNoteId)) {
         const fetched = await api.getNote(selectedNoteId);
-        if (!fetched) {
+        if (!fetched || fetched.deleted_time !== null) {
           selectedNoteId = null;
           activeNote = null;
+          activeNoteTags = [];
         }
       }
     }
@@ -81,8 +133,9 @@
   async function selectNote(id: string) {
     await flushPendingSave();
     selectedNoteId = id;
-    const note = await api.getNote(id);
+    const [note, noteTags] = await Promise.all([api.getNote(id), api.getNoteTags(id)]);
     activeNote = note;
+    activeNoteTags = noteTags;
     if (note) {
       editTitle = note.title;
       editBody = note.body;
@@ -111,7 +164,7 @@
         body: editBody,
       });
       activeNote = updated;
-      await refreshFoldersAndNotes(true);
+      await refreshAll(true);
     } finally {
       saving = false;
     }
@@ -149,17 +202,18 @@
     }
   }
 
-  async function handleSelectFolder(folderId: string | null) {
+  async function handleSelectFilter(nextFilter: SidebarFilter) {
     await flushPendingSave();
-    selectedFolderId = folderId;
+    filter = nextFilter;
     searchQuery = '';
     searchHits = null;
-    notes = await api.listNotes(folderId, sort, 0, 500);
-    if (notes.length > 0) {
+    await refreshAll(false);
+    if (nextFilter.kind !== 'trash' && notes.length > 0) {
       await selectNote(notes[0].id);
-    } else {
+    } else if (notes.length === 0) {
       selectedNoteId = null;
       activeNote = null;
+      activeNoteTags = [];
     }
   }
 
@@ -167,46 +221,227 @@
     const title = window.prompt(t('sidebar.promptNewNotebook'));
     if (!title || !title.trim()) return;
     const created = await api.createFolder(title.trim(), parentId);
-    await refreshFoldersAndNotes(true);
-    await handleSelectFolder(created.id);
+    await refreshAll(true);
+    await handleSelectFilter({ kind: 'folder', id: created.id });
   }
 
   async function handleRenameFolder(node: FolderTreeItem) {
     const title = window.prompt(t('sidebar.promptRenameNotebook'), node.title);
     if (!title || !title.trim() || title.trim() === node.title) return;
     await api.updateFolder(node.id, title.trim());
-    await refreshFoldersAndNotes(true);
+    await refreshAll(true);
   }
 
   async function handleDeleteFolder(node: FolderTreeItem) {
     if (!window.confirm(t('sidebar.confirmDeleteNotebook', { title: node.title }))) return;
-    await api.deleteFolder(node.id);
-    if (selectedFolderId === node.id) {
-      selectedFolderId = null;
+    await api.trashFolder(node.id);
+    if (filter.kind === 'folder' && filter.id === node.id) {
+      filter = { kind: 'all' };
     }
-    await refreshFoldersAndNotes(false);
+    await refreshAll(false);
+  }
+
+  async function handleRenameTag(tag: TagSummary) {
+    const title = window.prompt(t('sidebar.promptRenameTag'), tag.title);
+    if (!title || !title.trim() || title.trim() === tag.title) return;
+    await api.renameTag(tag.id, title.trim());
+    await refreshAll(true);
+    if (activeNote) {
+      activeNoteTags = await api.getNoteTags(activeNote.id);
+    }
+  }
+
+  async function handleDeleteTag(tag: TagSummary) {
+    if (!window.confirm(t('sidebar.confirmDeleteTag', { title: tag.title }))) return;
+    await api.deleteTag(tag.id);
+    if (filter.kind === 'tag' && filter.id === tag.id) {
+      filter = { kind: 'all' };
+    }
+    await refreshAll(true);
+    if (activeNote) {
+      activeNoteTags = await api.getNoteTags(activeNote.id);
+    }
+  }
+
+  function targetFolderForNewItem(): string | null {
+    if (filter.kind === 'folder') return filter.id;
+    return folders[0]?.id ?? null;
   }
 
   async function handleCreateNote() {
     await flushPendingSave();
-    const targetFolder = selectedFolderId ?? folders[0]?.id ?? null;
-    const created = await api.createNote(targetFolder, '', '');
-    await refreshFoldersAndNotes(true);
+    const created = await api.createNote(targetFolderForNewItem(), '', '');
+    if (filter.kind === 'trash' || filter.kind === 'conflicts' || filter.kind === 'todos') {
+      filter = { kind: 'all' };
+    }
+    await refreshAll(true);
     await selectNote(created.id);
   }
 
-  async function handleDeleteNote() {
+  async function handleCreateTodo() {
+    await flushPendingSave();
+    const created = await api.createTodo(targetFolderForNewItem(), '', '', null);
+    if (filter.kind === 'trash' || filter.kind === 'conflicts') {
+      filter = { kind: 'todos' };
+    }
+    await refreshAll(true);
+    await selectNote(created.id);
+  }
+
+  async function handleToggleTodo(noteId: string) {
+    const updated = await api.toggleTodoCompleted(noteId);
+    if (activeNote?.id === noteId) {
+      activeNote = updated;
+    }
+    await refreshAll(true);
+  }
+
+  async function handleToggleActiveIsTodo() {
+    if (!activeNote) return;
+    await flushPendingSave();
+    const nextIsTodo = !activeNote.is_todo;
+    const updated = await api.saveNote({
+      id: activeNote.id,
+      is_todo: nextIsTodo,
+      todo_completed: nextIsTodo ? activeNote.todo_completed : null,
+      todo_due: nextIsTodo ? activeNote.todo_due : null,
+    });
+    activeNote = updated;
+    await refreshAll(true);
+  }
+
+  async function handleDueDateChange(dateStr: string) {
+    if (!activeNote) return;
+    const dueMs = dateStr ? new Date(`${dateStr}T23:59:59`).getTime() : null;
+    const updated = await api.saveNote({
+      id: activeNote.id,
+      todo_due: dueMs,
+    });
+    activeNote = updated;
+    await refreshAll(true);
+  }
+
+  function formatDueInput(ms: number | null): string {
+    if (!ms) return '';
+    const d = new Date(ms);
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  }
+
+  async function handleTrashActiveNote() {
     if (!activeNote) return;
     if (!window.confirm(t('editor.confirmDeleteNote'))) return;
-    const deletingId = activeNote.id;
+    const targetId = activeNote.id;
     if (saveTimer) {
       clearTimeout(saveTimer);
       saveTimer = undefined;
     }
-    await api.deleteNote(deletingId);
+    await api.trashNote(targetId);
     selectedNoteId = null;
     activeNote = null;
-    await refreshFoldersAndNotes(false);
+    activeNoteTags = [];
+    await refreshAll(false);
+  }
+
+  async function handleRestoreNote(id: string) {
+    await api.restoreNote(id);
+    await refreshAll(false);
+  }
+
+  async function handlePurgeNote(id: string) {
+    if (!window.confirm(t('list.confirmPurge'))) return;
+    await api.purgeNote(id);
+    await refreshAll(false);
+  }
+
+  async function handleEmptyTrash() {
+    if (!window.confirm(t('list.confirmEmptyTrash'))) return;
+    await api.emptyTrash();
+    await refreshAll(false);
+  }
+
+  async function handleResolveConflict() {
+    if (!activeNote) return;
+    const defaultFolder = folders.find((f) => f.title !== '冲突')?.id ?? null;
+    const resolved = await api.resolveConflict(activeNote.id, defaultFolder);
+    activeNote = resolved;
+    editTitle = resolved.title;
+    await refreshAll(true);
+  }
+
+  async function handleAddTagToActiveNote() {
+    const label = newTagInput.trim();
+    if (!activeNote || !label) return;
+    newTagInput = '';
+    await api.addTagToNote(activeNote.id, label);
+    activeNoteTags = await api.getNoteTags(activeNote.id);
+    tags = await api.listTags();
+  }
+
+  async function handleRemoveTagFromActiveNote(tagId: string) {
+    if (!activeNote) return;
+    await api.removeTagFromNote(activeNote.id, tagId);
+    activeNoteTags = await api.getNoteTags(activeNote.id);
+    tags = await api.listTags();
+  }
+
+  async function handleAttachDroppedOrPastedFiles(files: FileList | File[]): Promise<string[]> {
+    const snippets: string[] = [];
+    for (const file of Array.from(files)) {
+      const buf = await file.arrayBuffer();
+      const name = file.name || `pasted-${Date.now()}.png`;
+      const res = await api.attachBytes(name, file.type || '', new Uint8Array(buf));
+      const isImg = res.mime.startsWith('image/');
+      snippets.push(isImg ? `![${res.filename}](:/${res.id})` : `[${res.filename}](:/${res.id})`);
+    }
+    return snippets;
+  }
+
+  async function handlePickAttachment() {
+    if (!activeNote) return;
+    const selected = await open({ multiple: true });
+    if (!selected) return;
+    const paths = Array.isArray(selected) ? selected : [selected];
+    const snippets: string[] = [];
+    for (const p of paths) {
+      if (typeof p !== 'string') continue;
+      const res = await api.attachFilePath(p);
+      const isImg = res.mime.startsWith('image/');
+      snippets.push(isImg ? `![${res.filename}](:/${res.id})` : `[${res.filename}](:/${res.id})`);
+    }
+    if (snippets.length > 0) {
+      if (editorRef) {
+        editorRef.insertAtCursor(snippets.join('\n'));
+      } else {
+        handleBodyChange(`${editBody}\n${snippets.join('\n')}`);
+      }
+    }
+  }
+
+  async function handleExportActiveNote() {
+    if (!activeNote) return;
+    await flushPendingSave();
+    const dir = await open({ directory: true, multiple: false });
+    if (!dir || typeof dir !== 'string') return;
+    const report = await api.exportNoteMd(activeNote.id, dir);
+    syncStatusText = t('editor.exported', { dir: report.output_dir });
+  }
+
+  async function handleInternalLink(id: string) {
+    const targetNote = await api.getNote(id);
+    if (targetNote && targetNote.deleted_time === null) {
+      await selectNote(id);
+      return;
+    }
+    // Otherwise check if it's an attachment resource and offer native save dialog.
+    const blob = await api.readResourceBlob(id);
+    if (!blob) return;
+    const savePath = await save({ defaultPath: blob.filename });
+    if (savePath) {
+      await api.saveResourceAs(id, savePath);
+    }
   }
 
   function handleSearchChange(query: string) {
@@ -223,7 +458,7 @@
 
   async function handleSortChange(nextSort: NoteSort) {
     sort = nextSort;
-    notes = await api.listNotes(selectedFolderId, sort, 0, 500);
+    notes = await loadCurrentList();
   }
 
   async function handleSyncNow() {
@@ -237,13 +472,14 @@
         pulled: report.pulled,
         conflicts: report.conflicts,
       });
-      await refreshFoldersAndNotes(true);
+      await refreshAll(true);
       if (selectedNoteId) {
         const refreshed = await api.getNote(selectedNoteId);
-        if (refreshed) {
+        if (refreshed && refreshed.deleted_time === null) {
           activeNote = refreshed;
           editTitle = refreshed.title;
           editBody = refreshed.body;
+          activeNoteTags = await api.getNoteTags(refreshed.id);
           await updatePreview(refreshed.body);
         }
       }
@@ -262,7 +498,7 @@
       applyTheme(settings.theme);
       syncStatusText = t('sync.status.idle');
 
-      await refreshFoldersAndNotes(false);
+      await refreshAll(false);
       if (notes.length > 0 && !selectedNoteId) {
         await selectNote(notes[0].id);
       }
@@ -286,7 +522,7 @@
               pulled: progress.report.pulled,
               conflicts: progress.report.conflicts,
             });
-            void refreshFoldersAndNotes(true);
+            void refreshAll(true);
             break;
           case 'failed':
             syncing = false;
@@ -305,21 +541,29 @@
 <main class="shell">
   <Sidebar
     {folders}
-    {selectedFolderId}
+    {tags}
+    {filter}
     {totalNoteCount}
+    {openTodoCount}
+    {conflictCount}
+    {trashCount}
     {syncing}
     {syncStatusText}
     {t}
-    onSelectFolder={handleSelectFolder}
+    onSelectFilter={handleSelectFilter}
     onCreateFolder={handleCreateFolder}
     onRenameFolder={handleRenameFolder}
     onDeleteFolder={handleDeleteFolder}
+    onRenameTag={handleRenameTag}
+    onDeleteTag={handleDeleteTag}
     onSyncNow={handleSyncNow}
     onOpenSettings={() => (showSettings = true)}
   />
 
   <NoteList
     {notes}
+    {trashedNotes}
+    {isTrashView}
     {searchHits}
     {searchQuery}
     {selectedNoteId}
@@ -328,12 +572,35 @@
     onSearchChange={handleSearchChange}
     onSortChange={handleSortChange}
     onCreateNote={handleCreateNote}
+    onCreateTodo={handleCreateTodo}
     onSelectNote={selectNote}
+    onToggleTodo={handleToggleTodo}
+    onRestoreNote={handleRestoreNote}
+    onPurgeNote={handlePurgeNote}
+    onEmptyTrash={handleEmptyTrash}
   />
 
   <section class="editor-pane">
     {#if activeNote}
+      {#if activeNote.is_conflict}
+        <div class="conflict-banner">
+          <span>⚠ {t('editor.conflictBanner')}</span>
+          <button class="resolve-btn" onclick={handleResolveConflict}>
+            {t('editor.resolveConflict')}
+          </button>
+        </div>
+      {/if}
+
       <header class="editor-header">
+        {#if activeNote.is_todo}
+          <input
+            type="checkbox"
+            class="header-todo-check"
+            checked={activeNote.todo_completed !== null}
+            onchange={() => activeNote && handleToggleTodo(activeNote.id)}
+          />
+        {/if}
+
         <input
           type="text"
           class="title-input"
@@ -346,6 +613,32 @@
           <span class="save-indicator">
             {saving ? t('editor.saving') : t('editor.saved')}
           </span>
+
+          {#if activeNote.is_todo}
+            <input
+              type="date"
+              class="due-input"
+              title={t('editor.todoDue')}
+              value={formatDueInput(activeNote.todo_due)}
+              onchange={(e) => handleDueDateChange((e.currentTarget as HTMLInputElement).value)}
+            />
+          {/if}
+
+          <button
+            class={['tool-btn', { active: activeNote.is_todo }]}
+            title={t('editor.toggleTodo')}
+            onclick={handleToggleActiveIsTodo}
+          >
+            ☑
+          </button>
+
+          <button class="tool-btn" title={t('editor.attachFile')} onclick={handlePickAttachment}>
+            📎
+          </button>
+
+          <button class="tool-btn" title={t('editor.exportNote')} onclick={handleExportActiveNote}>
+            📤
+          </button>
 
           <div class="mode-group">
             <button
@@ -368,34 +661,76 @@
             </button>
           </div>
 
-          <button class="delete-note-btn" title={t('editor.deleteNote')} onclick={handleDeleteNote}>
+          <button
+            class="delete-note-btn"
+            title={t('editor.deleteNote')}
+            onclick={handleTrashActiveNote}
+          >
             🗑
           </button>
         </div>
       </header>
 
+      <div class="tag-bar">
+        {#each activeNoteTags as tag (tag.id)}
+          <span class="tag-pill">
+            #{tag.title}
+            <button
+              class="pill-x"
+              onclick={() => handleRemoveTagFromActiveNote(tag.id)}
+              aria-label="remove tag"
+            >
+              ×
+            </button>
+          </span>
+        {/each}
+        <input
+          type="text"
+          list="jot-existing-tags"
+          class="tag-input"
+          placeholder={t('editor.tagPlaceholder')}
+          bind:value={newTagInput}
+          onkeydown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              void handleAddTagToActiveNote();
+            }
+          }}
+        />
+        <datalist id="jot-existing-tags">
+          {#each tags as tag (tag.id)}
+            <option value={tag.title}></option>
+          {/each}
+        </datalist>
+      </div>
+
       <div class={['editor-workspace', { split: editorMode === 'split' }]}>
         {#if editorMode === 'edit' || editorMode === 'split'}
           <div class="pane-col editor-col">
             <CodeMirrorEditor
+              bind:this={editorRef}
               noteId={activeNote.id}
               value={editBody}
+              dropHint={t('editor.dropHint')}
               onChange={handleBodyChange}
               onSaveShortcut={() => void flushPendingSave()}
+              onAttachFiles={handleAttachDroppedOrPastedFiles}
             />
           </div>
         {/if}
 
         {#if editorMode === 'preview' || editorMode === 'split'}
           <div class="pane-col preview-col">
-            <MarkdownPreview {rendered} onOpenInternalLink={(id) => void selectNote(id)} />
+            <MarkdownPreview {rendered} onOpenInternalLink={(id) => void handleInternalLink(id)} />
           </div>
         {/if}
       </div>
     {:else}
       <div class="empty-editor">
         <p>{t('editor.noNoteSelected')}</p>
-        <button class="empty-cta" onclick={handleCreateNote}>+ {t('list.newNote')}</button>
+        {#if !isTrashView}
+          <button class="empty-cta" onclick={handleCreateNote}>+ {t('list.newNote')}</button>
+        {/if}
       </div>
     {/if}
   </section>
@@ -411,6 +746,7 @@
       applyTheme(next.theme);
     }}
     onLoginCompleted={() => void handleSyncNow()}
+    onDataChanged={() => void refreshAll(false)}
   />
 {/if}
 
@@ -431,12 +767,41 @@
     background: var(--bg-editor);
   }
 
+  .conflict-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 14px;
+    background: var(--conflict-bg);
+    color: var(--conflict-text);
+    font-size: 13px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .resolve-btn {
+    padding: 4px 10px;
+    border-radius: 6px;
+    background: var(--bg-app);
+    color: var(--text-primary);
+    border: 1px solid var(--border);
+    font-size: 12px;
+    font-weight: 500;
+  }
+
   .editor-header {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     padding: 8px 14px;
     border-bottom: 1px solid var(--border);
+  }
+
+  .header-todo-check {
+    width: 17px;
+    height: 17px;
+    accent-color: var(--accent);
+    cursor: pointer;
+    flex-shrink: 0;
   }
 
   .title-input {
@@ -452,13 +817,36 @@
   .editor-controls {
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 6px;
     flex-shrink: 0;
   }
 
   .save-indicator {
     font-size: 11.5px;
     color: var(--text-muted);
+    margin-right: 2px;
+  }
+
+  .due-input {
+    padding: 3px 6px;
+    font-size: 12px;
+  }
+
+  .tool-btn {
+    padding: 4px 7px;
+    border-radius: 6px;
+    font-size: 14px;
+    color: var(--text-secondary);
+  }
+
+  .tool-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-primary);
+  }
+
+  .tool-btn.active {
+    background: var(--bg-active);
+    color: var(--accent);
   }
 
   .mode-group {
@@ -469,7 +857,7 @@
   }
 
   .mode-group button {
-    padding: 4px 10px;
+    padding: 4px 9px;
     font-size: 12px;
     color: var(--text-secondary);
   }
@@ -490,6 +878,48 @@
   .delete-note-btn:hover {
     background: var(--bg-hover);
     color: var(--danger);
+  }
+
+  .tag-bar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 5px 14px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-list);
+  }
+
+  .tag-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 12px;
+    background: var(--bg-active);
+    color: var(--accent);
+    font-size: 11.5px;
+    font-weight: 500;
+  }
+
+  .pill-x {
+    font-size: 12px;
+    line-height: 1;
+    color: inherit;
+    opacity: 0.7;
+  }
+
+  .pill-x:hover {
+    opacity: 1;
+  }
+
+  .tag-input {
+    border: none;
+    background: transparent;
+    font-size: 12px;
+    padding: 2px 4px;
+    min-width: 140px;
+    flex: 1;
   }
 
   .editor-workspace {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { open } from '@tauri-apps/plugin-dialog';
   import * as api from '../api';
   import type { AppSettings } from '../types';
 
@@ -8,9 +9,11 @@
     onClose: () => void;
     onSettingsUpdated: (next: AppSettings) => void;
     onLoginCompleted: () => void;
+    onDataChanged: () => void;
   }
 
-  let { settings, t, onClose, onSettingsUpdated, onLoginCompleted }: Props = $props();
+  let { settings, t, onClose, onSettingsUpdated, onLoginCompleted, onDataChanged }: Props =
+    $props();
 
   let serverUrl = $state('');
   let email = $state('');
@@ -87,6 +90,84 @@
       busy = false;
     }
   }
+
+  async function handleImportJex() {
+    const selected = await open({
+      multiple: false,
+      filters: [{ name: 'Joplin Export (.jex)', extensions: ['jex'] }],
+    });
+    if (!selected || typeof selected !== 'string') return;
+    busy = true;
+    feedback = '';
+    isError = false;
+    try {
+      const rep = await api.importJex(selected);
+      feedback = t('settings.importResult', {
+        folders: rep.folders,
+        notes: rep.notes,
+        tags: rep.tags,
+        resources: rep.resources,
+        skipped: rep.skipped_encrypted,
+      });
+      onDataChanged();
+    } catch (err) {
+      isError = true;
+      feedback = String(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleImportJoplinDb() {
+    const selected = await open({
+      multiple: false,
+      filters: [{ name: 'Joplin SQLite (database.sqlite)', extensions: ['sqlite', 'db'] }],
+    });
+    if (!selected || typeof selected !== 'string') return;
+    busy = true;
+    feedback = '';
+    isError = false;
+    try {
+      const rep = await api.importJoplinDb(selected);
+      feedback = t('settings.importResult', {
+        folders: rep.folders,
+        notes: rep.notes,
+        tags: rep.tags,
+        resources: rep.resources,
+        skipped: rep.skipped_encrypted,
+      });
+      onDataChanged();
+    } catch (err) {
+      isError = true;
+      feedback = String(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleExportMarkdown() {
+    const selected = await open({
+      directory: true,
+      multiple: false,
+    });
+    if (!selected || typeof selected !== 'string') return;
+    busy = true;
+    feedback = '';
+    isError = false;
+    try {
+      const rep = await api.exportAllMd(selected, null);
+      feedback = t('settings.exportResult', {
+        notes: rep.notes,
+        resources: rep.resources,
+        dir: rep.output_dir,
+      });
+    } catch (err) {
+      isError = true;
+      feedback = String(err);
+    } finally {
+      busy = false;
+    }
+  }
 </script>
 
 <div class="modal-backdrop" role="dialog" aria-modal="true">
@@ -148,6 +229,21 @@
       </section>
 
       <section class="group">
+        <h3>{t('settings.dataSection')}</h3>
+        <div class="data-actions">
+          <button class="btn-outline" disabled={busy} onclick={handleImportJex}>
+            📦 {t('settings.importJex')}
+          </button>
+          <button class="btn-outline" disabled={busy} onclick={handleImportJoplinDb}>
+            🗄 {t('settings.importJoplinDb')}
+          </button>
+          <button class="btn-outline" disabled={busy} onclick={handleExportMarkdown}>
+            📤 {t('settings.exportMarkdown')}
+          </button>
+        </div>
+      </section>
+
+      <section class="group">
         <h3>{t('settings.appearanceSection')}</h3>
 
         <label class="field">
@@ -194,7 +290,7 @@
   }
 
   .modal-card {
-    width: 480px;
+    width: 500px;
     max-width: 92vw;
     max-height: 88vh;
     background: var(--bg-app);
@@ -252,6 +348,16 @@
     text-transform: uppercase;
     letter-spacing: 0.04em;
     color: var(--text-muted);
+  }
+
+  .data-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .data-actions button {
+    text-align: left;
   }
 
   .field {

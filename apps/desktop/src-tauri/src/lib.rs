@@ -1,14 +1,18 @@
 //! Tauri 2 command bridge and background sync scheduler delegating all logic to `jot-core`.
 
+use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use jot_core::{
-    render_markdown, AppSettings, NoteUpdate, RenderedMarkdown, Store, SyncClient, SyncProgress,
-    SyncReport,
+    export_all_markdown, export_note_markdown, import_jex, import_joplin_database, render_markdown,
+    AppSettings, NoteUpdate, RenderedMarkdown, Store, SyncClient, SyncProgress, SyncReport,
 };
-use jot_model::{Folder, FolderSummary, JotId, Note, NoteSort, NoteSummary, SearchHit};
+use jot_model::{
+    ExportReport, Folder, FolderSummary, ImportReport, JotId, Note, NoteSort, NoteSummary,
+    Resource, SearchHit, Tag, TagSummary, TrashedNoteSummary,
+};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
@@ -33,6 +37,10 @@ fn parse_opt_id(raw: Option<String>) -> Result<Option<JotId>, String> {
         _ => Ok(None),
     }
 }
+
+// ============================================================================
+// Folders
+// ============================================================================
 
 #[tauri::command]
 fn list_folders(state: State<'_, DesktopState>) -> Result<Vec<FolderSummary>, String> {
@@ -83,6 +91,18 @@ fn delete_folder(state: State<'_, DesktopState>, id: String) -> Result<(), Strin
 }
 
 #[tauri::command]
+fn trash_folder(state: State<'_, DesktopState>, id: String) -> Result<(), String> {
+    let fid = parse_id(&id)?;
+    state.store.trash_folder(fid).map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(())
+}
+
+// ============================================================================
+// Notes & Todos
+// ============================================================================
+
+#[tauri::command]
 fn list_notes(
     state: State<'_, DesktopState>,
     folder_id: Option<String>,
@@ -97,7 +117,7 @@ fn list_notes(
             fid,
             sort.unwrap_or_default(),
             offset.unwrap_or(0),
-            limit.unwrap_or(200),
+            limit.unwrap_or(500),
         )
         .map_err(|e| e.to_string())
 }
@@ -122,6 +142,58 @@ fn create_note(
         .map_err(|e| e.to_string())?;
     state.edit_notify.notify_one();
     Ok(note)
+}
+
+#[tauri::command]
+fn create_todo(
+    state: State<'_, DesktopState>,
+    parent_id: Option<String>,
+    title: String,
+    body: String,
+    todo_due: Option<i64>,
+) -> Result<Note, String> {
+    let pid = parse_opt_id(parent_id)?;
+    let note = state
+        .store
+        .create_todo(pid, title, body, todo_due)
+        .map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(note)
+}
+
+#[tauri::command]
+fn toggle_todo_completed(state: State<'_, DesktopState>, id: String) -> Result<Note, String> {
+    let nid = parse_id(&id)?;
+    let note = state
+        .store
+        .toggle_todo_completed(nid)
+        .map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(note)
+}
+
+#[tauri::command]
+fn list_todos(
+    state: State<'_, DesktopState>,
+    include_completed: Option<bool>,
+    sort: Option<NoteSort>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+) -> Result<Vec<NoteSummary>, String> {
+    state
+        .store
+        .list_todos(
+            include_completed.unwrap_or(true),
+            sort.unwrap_or_default(),
+            offset.unwrap_or(0),
+            limit.unwrap_or(500),
+        )
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_todo_count(state: State<'_, DesktopState>) -> Result<usize, String> {
+    state.store.open_todo_count().map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Deserialize)]
@@ -167,6 +239,304 @@ fn delete_note(state: State<'_, DesktopState>, id: String) -> Result<(), String>
     state.edit_notify.notify_one();
     Ok(())
 }
+
+// ============================================================================
+// Trash & Conflicts
+// ============================================================================
+
+#[tauri::command]
+fn trash_note(state: State<'_, DesktopState>, id: String) -> Result<(), String> {
+    let nid = parse_id(&id)?;
+    state.store.trash_note(nid).map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(())
+}
+
+#[tauri::command]
+fn restore_note(state: State<'_, DesktopState>, id: String) -> Result<Note, String> {
+    let nid = parse_id(&id)?;
+    let note = state.store.restore_note(nid).map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(note)
+}
+
+#[tauri::command]
+fn purge_note(state: State<'_, DesktopState>, id: String) -> Result<(), String> {
+    let nid = parse_id(&id)?;
+    state.store.purge_note(nid).map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(())
+}
+
+#[tauri::command]
+fn empty_trash(state: State<'_, DesktopState>) -> Result<usize, String> {
+    let purged = state.store.empty_trash().map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(purged)
+}
+
+#[tauri::command]
+fn list_trashed_notes(
+    state: State<'_, DesktopState>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+) -> Result<Vec<TrashedNoteSummary>, String> {
+    state
+        .store
+        .list_trashed_notes(offset.unwrap_or(0), limit.unwrap_or(500))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn trash_count(state: State<'_, DesktopState>) -> Result<usize, String> {
+    state.store.trash_count().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn list_conflict_notes(
+    state: State<'_, DesktopState>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+) -> Result<Vec<NoteSummary>, String> {
+    state
+        .store
+        .list_conflict_notes(offset.unwrap_or(0), limit.unwrap_or(500))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn conflict_count(state: State<'_, DesktopState>) -> Result<usize, String> {
+    state.store.conflict_count().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn resolve_conflict(
+    state: State<'_, DesktopState>,
+    id: String,
+    target_folder_id: Option<String>,
+) -> Result<Note, String> {
+    let nid = parse_id(&id)?;
+    let target = parse_opt_id(target_folder_id)?;
+    let note = state
+        .store
+        .resolve_conflict(nid, target)
+        .map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(note)
+}
+
+// ============================================================================
+// Tags
+// ============================================================================
+
+#[tauri::command]
+fn list_tags(state: State<'_, DesktopState>) -> Result<Vec<TagSummary>, String> {
+    state.store.list_tags().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn rename_tag(state: State<'_, DesktopState>, id: String, title: String) -> Result<Tag, String> {
+    let tid = parse_id(&id)?;
+    let tag = state
+        .store
+        .rename_tag(tid, title)
+        .map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(tag)
+}
+
+#[tauri::command]
+fn delete_tag(state: State<'_, DesktopState>, id: String) -> Result<(), String> {
+    let tid = parse_id(&id)?;
+    state.store.delete_tag(tid).map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(())
+}
+
+#[tauri::command]
+fn get_note_tags(state: State<'_, DesktopState>, note_id: String) -> Result<Vec<Tag>, String> {
+    let nid = parse_id(&note_id)?;
+    state.store.get_note_tags(nid).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn add_tag_to_note(
+    state: State<'_, DesktopState>,
+    note_id: String,
+    tag_title: String,
+) -> Result<Tag, String> {
+    let nid = parse_id(&note_id)?;
+    let tag = state
+        .store
+        .add_tag_to_note(nid, &tag_title)
+        .map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(tag)
+}
+
+#[tauri::command]
+fn remove_tag_from_note(
+    state: State<'_, DesktopState>,
+    note_id: String,
+    tag_id: String,
+) -> Result<(), String> {
+    let nid = parse_id(&note_id)?;
+    let tid = parse_id(&tag_id)?;
+    state
+        .store
+        .remove_tag_from_note(nid, tid)
+        .map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(())
+}
+
+#[tauri::command]
+fn list_notes_by_tag(
+    state: State<'_, DesktopState>,
+    tag_id: String,
+    sort: Option<NoteSort>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+) -> Result<Vec<NoteSummary>, String> {
+    let tid = parse_id(&tag_id)?;
+    state
+        .store
+        .list_notes_by_tag(
+            tid,
+            sort.unwrap_or_default(),
+            offset.unwrap_or(0),
+            limit.unwrap_or(500),
+        )
+        .map_err(|e| e.to_string())
+}
+
+// ============================================================================
+// Resources (Attachments / Images)
+// ============================================================================
+
+#[tauri::command]
+fn attach_bytes(
+    state: State<'_, DesktopState>,
+    filename: String,
+    mime: String,
+    data: Vec<u8>,
+) -> Result<Resource, String> {
+    let res = state
+        .store
+        .create_resource(&filename, &mime, &data)
+        .map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(res)
+}
+
+#[tauri::command]
+fn attach_file_path(state: State<'_, DesktopState>, path: String) -> Result<Resource, String> {
+    let p = Path::new(&path);
+    let data = std::fs::read(p).map_err(|e| format!("failed to read {}: {e}", p.display()))?;
+    let filename = p
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("attachment")
+        .to_string();
+    let res = state
+        .store
+        .create_resource(&filename, "", &data)
+        .map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(res)
+}
+
+#[derive(Debug, Serialize)]
+struct ResourceBlobDto {
+    id: JotId,
+    filename: String,
+    mime: String,
+    data: Vec<u8>,
+}
+
+#[tauri::command]
+fn read_resource_blob(
+    state: State<'_, DesktopState>,
+    id: String,
+) -> Result<Option<ResourceBlobDto>, String> {
+    let rid = parse_id(&id)?;
+    match state
+        .store
+        .read_resource_blob(rid)
+        .map_err(|e| e.to_string())?
+    {
+        Some((res, data)) => Ok(Some(ResourceBlobDto {
+            id: res.id,
+            filename: res.filename,
+            mime: res.mime,
+            data,
+        })),
+        None => Ok(None),
+    }
+}
+
+#[tauri::command]
+fn save_resource_as(
+    state: State<'_, DesktopState>,
+    id: String,
+    target_path: String,
+) -> Result<(), String> {
+    let rid = parse_id(&id)?;
+    let Some((_, data)) = state
+        .store
+        .read_resource_blob(rid)
+        .map_err(|e| e.to_string())?
+    else {
+        return Err("attachment blob not found".to_string());
+    };
+    std::fs::write(&target_path, data).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+// ============================================================================
+// Import / Export (Joplin JEX, Joplin SQLite DB, Markdown Export)
+// ============================================================================
+
+#[tauri::command]
+fn import_jex_cmd(state: State<'_, DesktopState>, path: String) -> Result<ImportReport, String> {
+    let report = import_jex(&state.store, &path).map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(report)
+}
+
+#[tauri::command]
+fn import_joplin_db_cmd(
+    state: State<'_, DesktopState>,
+    path: String,
+) -> Result<ImportReport, String> {
+    let report = import_joplin_database(&state.store, &path).map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(report)
+}
+
+#[tauri::command]
+fn export_note_md_cmd(
+    state: State<'_, DesktopState>,
+    note_id: String,
+    output_dir: String,
+) -> Result<ExportReport, String> {
+    let nid = parse_id(&note_id)?;
+    export_note_markdown(&state.store, nid, &output_dir).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn export_all_md_cmd(
+    state: State<'_, DesktopState>,
+    output_dir: String,
+    folder_id: Option<String>,
+) -> Result<ExportReport, String> {
+    let fid = parse_opt_id(folder_id)?;
+    export_all_markdown(&state.store, &output_dir, fid).map_err(|e| e.to_string())
+}
+
+// ============================================================================
+// Search, Render, Settings, Auth & Sync
+// ============================================================================
 
 #[tauri::command]
 fn search(
@@ -319,7 +689,6 @@ fn spawn_background_sync(
             };
 
             if triggered_by_edit {
-                // Debounce rapid edits for 10 seconds before pushing.
                 loop {
                     tokio::select! {
                         _ = tokio::time::sleep(Duration::from_secs(EDIT_SYNC_DEBOUNCE_SECS)) => break,
@@ -365,13 +734,16 @@ fn seed_welcome_if_empty(store: &Store) {
 JotLite 是一款面向低资源占用设计的开源笔记工具：
 
 - **Rust 核心**：SQLite + FTS5 全文检索（支持中文短词与长词）
-- **增量同步**：基于游标与 `If-Match` 乐观并发的轻量同步引擎
+- **附件与图片**：支持剪贴板粘贴、拖拽上传与自动增量同步
+- **标签、待办、回收站与冲突处理**：对标 Joplin 日常工作流
+- **无缝迁移**：在「设置」里支持直接导入 Joplin `.jex` 备份或只读迁移 Joplin `database.sqlite`，以及导出 Markdown
 - **按需渲染**：KaTeX 公式与 Mermaid 图表仅在笔记中出现时加载
 
 ## 快速试一试
 
 - [x] 支持 GFM 任务列表与表格
-- [ ] 点击左下角「设置」配置 `jot-server` 同步地址
+- [ ] 直接在编辑器里粘贴或拖入一张图片试试
+- [ ] 点击左下角「设置」配置 `jot-server` 同步地址或迁移 Joplin 笔记
 
 ### 公式示例
 
@@ -403,6 +775,7 @@ pub fn run() {
         .init();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -439,11 +812,40 @@ pub fn run() {
             create_folder,
             update_folder,
             delete_folder,
+            trash_folder,
             list_notes,
             get_note,
             create_note,
+            create_todo,
+            toggle_todo_completed,
+            list_todos,
+            open_todo_count,
             save_note,
             delete_note,
+            trash_note,
+            restore_note,
+            purge_note,
+            empty_trash,
+            list_trashed_notes,
+            trash_count,
+            list_conflict_notes,
+            conflict_count,
+            resolve_conflict,
+            list_tags,
+            rename_tag,
+            delete_tag,
+            get_note_tags,
+            add_tag_to_note,
+            remove_tag_from_note,
+            list_notes_by_tag,
+            attach_bytes,
+            attach_file_path,
+            read_resource_blob,
+            save_resource_as,
+            import_jex_cmd,
+            import_joplin_db_cmd,
+            export_note_md_cmd,
+            export_all_md_cmd,
             search,
             render_markdown_cmd,
             get_settings,

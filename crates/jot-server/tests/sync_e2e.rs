@@ -333,3 +333,65 @@ async fn paginated_delta_sync_over_200_items() {
     assert_eq!(pull_report.pulled, 216);
     assert_eq!(store_b.all_note_ids().unwrap().len(), 215);
 }
+
+#[tokio::test]
+async fn dual_client_sync_resources_tags_todos_and_trash() {
+    let srv = spawn_test_server().await;
+    srv.store
+        .create_user("p2@example.com", "p2-pass-123")
+        .unwrap();
+    let sess_a = SyncClient::login(&srv.base_url, "p2@example.com", "p2-pass-123")
+        .await
+        .unwrap();
+    let sess_b = SyncClient::login(&srv.base_url, "p2@example.com", "p2-pass-123")
+        .await
+        .unwrap();
+
+    let client_a = SyncClient::new(&srv.base_url, &sess_a.token).unwrap();
+    let client_b = SyncClient::new(&srv.base_url, &sess_b.token).unwrap();
+
+    let store_a = Store::open_in_memory().unwrap();
+    let store_b = Store::open_in_memory().unwrap();
+
+    let folder = store_a.create_folder("附件与标签", None).unwrap();
+    let img_bytes = b"\x89PNG\r\n\x1a\nSYNC_IMAGE_BYTES_12345".to_vec();
+    let res = store_a
+        .create_resource("pic.png", "image/png", &img_bytes)
+        .unwrap();
+    let todo = store_a
+        .create_todo(
+            Some(folder.id),
+            "上传截图",
+            format!("![pic](:/{})", res.id),
+            Some(1_850_000_000_000),
+        )
+        .unwrap();
+    store_a.add_tag_to_note(todo.id, "P2验收").unwrap();
+
+    client_a.sync_once(&store_a, |_| {}).await.unwrap();
+    client_b.sync_once(&store_b, |_| {}).await.unwrap();
+
+    // Client B should have the todo, tag, and exact binary blob bytes!
+    let b_note = store_b.get_note(todo.id).unwrap().unwrap();
+    assert!(b_note.is_todo);
+    assert_eq!(b_note.todo_due, Some(1_850_000_000_000));
+
+    let b_tags = store_b.get_note_tags(todo.id).unwrap();
+    assert_eq!(b_tags.len(), 1);
+    assert_eq!(b_tags[0].title, "P2验收");
+
+    let (b_res, b_blob) = store_b.read_resource_blob(res.id).unwrap().unwrap();
+    assert_eq!(b_res.filename, "pic.png");
+    assert_eq!(b_blob, img_bytes);
+
+    // Client B moves note to Trash -> sync -> Client A sees it in Trash!
+    store_b.trash_note(todo.id).unwrap();
+    client_b.sync_once(&store_b, |_| {}).await.unwrap();
+    client_a.sync_once(&store_a, |_| {}).await.unwrap();
+
+    assert_eq!(store_a.trash_count().unwrap(), 1);
+    assert!(store_a
+        .list_notes(Some(folder.id), NoteSort::UpdatedDesc, 0, 20)
+        .unwrap()
+        .is_empty());
+}

@@ -7,6 +7,14 @@ export type NoteSort =
 
 export type EditorMode = 'edit' | 'split' | 'preview';
 
+export type SidebarFilter =
+  | { kind: 'all' }
+  | { kind: 'folder'; id: string }
+  | { kind: 'todos' }
+  | { kind: 'tag'; id: string }
+  | { kind: 'conflicts' }
+  | { kind: 'trash' };
+
 export interface FolderSummary {
   id: string;
   parent_id: string | null;
@@ -19,6 +27,36 @@ export interface FolderTreeItem extends FolderSummary {
   children: FolderTreeItem[];
 }
 
+export interface TagSummary {
+  id: string;
+  title: string;
+  note_count: number;
+  updated_time: number;
+}
+
+export interface Tag {
+  id: string;
+  title: string;
+  created_time: number;
+  updated_time: number;
+}
+
+export interface Resource {
+  id: string;
+  title: string;
+  mime: string;
+  filename: string;
+  file_extension: string;
+  size: number;
+}
+
+export interface ResourceBlobDto {
+  id: string;
+  filename: string;
+  mime: string;
+  data: number[];
+}
+
 export interface NoteSummary {
   id: string;
   parent_id: string | null;
@@ -27,8 +65,18 @@ export interface NoteSummary {
   updated_time: number;
   user_updated_time: number;
   is_todo: boolean;
+  todo_due: number | null;
   todo_completed: number | null;
   is_conflict: boolean;
+}
+
+export interface TrashedNoteSummary {
+  id: string;
+  parent_id: string | null;
+  title: string;
+  excerpt: string;
+  deleted_time: number;
+  updated_time: number;
 }
 
 export interface Note {
@@ -45,6 +93,7 @@ export interface Note {
   todo_completed: number | null;
   is_conflict: boolean;
   conflict_original_id: string | null;
+  deleted_time: number | null;
 }
 
 export interface SearchHit {
@@ -60,6 +109,21 @@ export interface RenderedMarkdown {
   html: string;
   has_math: boolean;
   has_mermaid: boolean;
+}
+
+export interface ImportReport {
+  folders: number;
+  notes: number;
+  tags: number;
+  note_tags: number;
+  resources: number;
+  skipped_encrypted: number;
+}
+
+export interface ExportReport {
+  notes: number;
+  resources: number;
+  output_dir: string;
 }
 
 export interface AppSettings {

@@ -177,6 +177,73 @@ impl SyncClient {
         Ok(Some(self.parse_json_response(resp).await?))
     }
 
+    pub async fn put_blob(&self, id: JotId, data: Vec<u8>) -> CoreResult<()> {
+        let resp = self
+            .http
+            .put(format!("{}/api/blobs/{}", self.base_url, id.to_hex()))
+            .header("X-API-AUTH", &self.token)
+            .body(data)
+            .send()
+            .await
+            .map_err(|e| CoreError::Sync(format!("PUT /api/blobs/{id} failed: {e}")))?;
+
+        if resp.status() == StatusCode::UNAUTHORIZED {
+            return Err(CoreError::Unauthorized);
+        }
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(CoreError::Sync(format!(
+                "PUT /api/blobs/{id} failed ({status}): {body}"
+            )));
+        }
+        Ok(())
+    }
+
+    pub async fn get_blob(&self, id: JotId) -> CoreResult<Option<Vec<u8>>> {
+        let resp = self
+            .http
+            .get(format!("{}/api/blobs/{}", self.base_url, id.to_hex()))
+            .header("X-API-AUTH", &self.token)
+            .send()
+            .await
+            .map_err(|e| CoreError::Sync(format!("GET /api/blobs/{id} failed: {e}")))?;
+
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if resp.status() == StatusCode::UNAUTHORIZED {
+            return Err(CoreError::Unauthorized);
+        }
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(CoreError::Sync(format!(
+                "GET /api/blobs/{id} failed ({status}): {body}"
+            )));
+        }
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| CoreError::Sync(format!("failed reading blob bytes for {id}: {e}")))?;
+        Ok(Some(bytes.to_vec()))
+    }
+
+    pub async fn delete_blob(&self, id: JotId) -> CoreResult<()> {
+        let resp = self
+            .http
+            .delete(format!("{}/api/blobs/{}", self.base_url, id.to_hex()))
+            .header("X-API-AUTH", &self.token)
+            .send()
+            .await
+            .map_err(|e| CoreError::Sync(format!("DELETE /api/blobs/{id} failed: {e}")))?;
+
+        if resp.status() == StatusCode::UNAUTHORIZED {
+            return Err(CoreError::Unauthorized);
+        }
+        Ok(())
+    }
+
     async fn parse_json_response<T: for<'de> Deserialize<'de>>(
         &self,
         resp: reqwest::Response,
@@ -195,8 +262,10 @@ impl SyncClient {
     }
 
     /// Executes one full bidirectional sync cycle:
-    /// 1. Push dirty local items via `/api/batch` (resolving 412 conflicts into the "冲突" folder)
+    /// 1. Push dirty local items via `/api/batch` (uploading binary blobs first for resources,
+    ///    and resolving 412 conflicts into the "冲突" folder)
     /// 2. Pull incremental remote changes via `/api/items/delta` + concurrent `GET /api/items/{id}`
+    ///    (plus `GET /api/blobs/{id}` for resources)
     /// 3. Apply each page atomically into SQLite and persist the new cursor
     pub async fn sync_once<F>(&self, store: &Store, mut on_progress: F) -> CoreResult<SyncReport>
     where
@@ -234,6 +303,12 @@ impl SyncClient {
                             expected_rev: if item.rev > 0 { Some(item.rev) } else { None },
                         });
                     } else if let Some(envelope) = item.envelope.clone() {
+                        // Upload resource binary blob before committing resource metadata.
+                        if item.item_type == ItemType::Resource {
+                            if let Some(bytes) = store.read_raw_blob(item.item_id)? {
+                                self.put_blob(item.item_id, bytes).await?;
+                            }
+                        }
                         ops.push(BatchOp::Put {
                             id: item.item_id,
                             expected_rev: Some(item.rev),
@@ -251,6 +326,9 @@ impl SyncClient {
                     match result {
                         BatchItemResult::Ok { id, rev, .. } => {
                             if let Some(&(item_type, was_delete)) = meta_by_id.get(&id) {
+                                if was_delete && item_type == ItemType::Resource {
+                                    let _ = self.delete_blob(id).await;
+                                }
                                 store.mark_synced(id, item_type, rev, was_delete)?;
                                 report.pushed += 1;
                             }
@@ -258,6 +336,9 @@ impl SyncClient {
                         BatchItemResult::NotFound { id } => {
                             if let Some(&(item_type, was_delete)) = meta_by_id.get(&id) {
                                 if was_delete {
+                                    if item_type == ItemType::Resource {
+                                        let _ = self.delete_blob(id).await;
+                                    }
                                     store.mark_synced(id, item_type, 0, true)?;
                                 }
                             }
@@ -354,20 +435,42 @@ impl SyncClient {
                 }
             }
 
-            // Download changed items concurrently (up to 4 in flight).
-            let fetched_items: Vec<CoreResult<(DeltaChange, Option<GetItemResponse>)>> =
+            struct FetchedRemoteItem {
+                change: DeltaChange,
+                item: Option<GetItemResponse>,
+                blob: Option<Vec<u8>>,
+            }
+
+            // Download changed items (and attachment blobs for resources) concurrently (up to 4 in flight).
+            let fetched_items: Vec<CoreResult<FetchedRemoteItem>> =
                 stream::iter(to_fetch.into_iter().map(|change| async move {
-                    let res = self.get_item(change.id).await?;
-                    Ok((change, res))
+                    let item = self.get_item(change.id).await?;
+                    let blob = if let Some(ref it) = item {
+                        if it.item_type == ItemType::Resource {
+                            self.get_blob(it.id).await?
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
+                    Ok(FetchedRemoteItem { change, item, blob })
                 }))
                 .buffer_unordered(FETCH_CONCURRENCY)
                 .collect()
                 .await;
 
             for res in fetched_items {
-                let (change, maybe_item) = res?;
+                let FetchedRemoteItem {
+                    change,
+                    item: maybe_item,
+                    blob: maybe_blob,
+                } = res?;
                 match maybe_item {
                     Some(item) => {
+                        if let Some(blob_bytes) = maybe_blob {
+                            store.write_resource_blob(item.id, &blob_bytes)?;
+                        }
                         remote_changes.push(RemoteChange::Upsert {
                             id: item.id,
                             item_type: item.item_type,

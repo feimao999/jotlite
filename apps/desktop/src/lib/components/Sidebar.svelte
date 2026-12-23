@@ -1,36 +1,50 @@
 <script lang="ts">
   import FolderNode from './FolderNode.svelte';
-  import type { FolderSummary, FolderTreeItem } from '../types';
+  import type { FolderSummary, FolderTreeItem, SidebarFilter, TagSummary } from '../types';
 
   interface Props {
     folders: FolderSummary[];
-    selectedFolderId: string | null;
+    tags: TagSummary[];
+    filter: SidebarFilter;
     totalNoteCount: number;
+    openTodoCount: number;
+    conflictCount: number;
+    trashCount: number;
     syncing: boolean;
     syncStatusText: string;
     t: (key: string, vars?: Record<string, string | number>) => string;
-    onSelectFolder: (id: string | null) => void;
+    onSelectFilter: (filter: SidebarFilter) => void;
     onCreateFolder: (parentId: string | null) => void;
     onRenameFolder: (node: FolderTreeItem) => void;
     onDeleteFolder: (node: FolderTreeItem) => void;
+    onRenameTag: (tag: TagSummary) => void;
+    onDeleteTag: (tag: TagSummary) => void;
     onSyncNow: () => void;
     onOpenSettings: () => void;
   }
 
   let {
     folders,
-    selectedFolderId,
+    tags,
+    filter,
     totalNoteCount,
+    openTodoCount,
+    conflictCount,
+    trashCount,
     syncing,
     syncStatusText,
     t,
-    onSelectFolder,
+    onSelectFilter,
     onCreateFolder,
     onRenameFolder,
     onDeleteFolder,
+    onRenameTag,
+    onDeleteTag,
     onSyncNow,
     onOpenSettings,
   }: Props = $props();
+
+  let selectedFolderId = $derived(filter.kind === 'folder' ? filter.id : null);
 
   let tree = $derived.by(() => {
     const byId = new Map<string, FolderTreeItem>();
@@ -55,38 +69,104 @@
     <span class="brand-name">{t('app.name')}</span>
   </div>
 
-  <button
-    class={['all-notes-btn', { active: selectedFolderId === null }]}
-    onclick={() => onSelectFolder(null)}
-  >
-    <span>{t('sidebar.allNotes')}</span>
-    <span class="count">{totalNoteCount}</span>
-  </button>
-
-  <div class="section-header">
-    <span>{t('sidebar.notebooks')}</span>
+  <div class="smart-views">
     <button
-      class="add-btn"
-      title={t('sidebar.newNotebook')}
-      onclick={() => onCreateFolder(null)}
+      class={['nav-btn', { active: filter.kind === 'all' }]}
+      onclick={() => onSelectFilter({ kind: 'all' })}
     >
-      +
+      <span>{t('sidebar.allNotes')}</span>
+      <span class="count">{totalNoteCount}</span>
+    </button>
+
+    <button
+      class={['nav-btn', { active: filter.kind === 'todos' }]}
+      onclick={() => onSelectFilter({ kind: 'todos' })}
+    >
+      <span>☑ {t('sidebar.todos')}</span>
+      <span class="count">{openTodoCount}</span>
+    </button>
+
+    {#if conflictCount > 0 || filter.kind === 'conflicts'}
+      <button
+        class={['nav-btn', 'conflict-nav', { active: filter.kind === 'conflicts' }]}
+        onclick={() => onSelectFilter({ kind: 'conflicts' })}
+      >
+        <span>⚠ {t('sidebar.conflicts')}</span>
+        <span class="count">{conflictCount}</span>
+      </button>
+    {/if}
+
+    <button
+      class={['nav-btn', { active: filter.kind === 'trash' }]}
+      onclick={() => onSelectFilter({ kind: 'trash' })}
+    >
+      <span>🗑 {t('sidebar.trash')}</span>
+      <span class="count">{trashCount}</span>
     </button>
   </div>
 
-  <div class="folder-scroll">
-    {#each tree as node (node.id)}
-      <FolderNode
-        {node}
-        depth={0}
-        {selectedFolderId}
-        {t}
-        onSelect={(id) => onSelectFolder(id)}
-        onCreateSub={(pid) => onCreateFolder(pid)}
-        onRename={onRenameFolder}
-        onDelete={onDeleteFolder}
-      />
-    {/each}
+  <div class="scroll-body">
+    <div class="section-header">
+      <span>{t('sidebar.notebooks')}</span>
+      <button
+        class="add-btn"
+        title={t('sidebar.newNotebook')}
+        onclick={() => onCreateFolder(null)}
+      >
+        +
+      </button>
+    </div>
+
+    <div class="folder-list">
+      {#each tree as node (node.id)}
+        <FolderNode
+          {node}
+          depth={0}
+          {selectedFolderId}
+          {t}
+          onSelect={(id) => onSelectFilter({ kind: 'folder', id })}
+          onCreateSub={(pid) => onCreateFolder(pid)}
+          onRename={onRenameFolder}
+          onDelete={onDeleteFolder}
+        />
+      {/each}
+    </div>
+
+    {#if tags.length > 0}
+      <div class="section-header tags-header">
+        <span>{t('sidebar.tags')}</span>
+      </div>
+      <div class="tag-list">
+        {#each tags as tag (tag.id)}
+          <div class={['tag-row', { active: filter.kind === 'tag' && filter.id === tag.id }]}>
+            <button
+              class="tag-label"
+              onclick={() => onSelectFilter({ kind: 'tag', id: tag.id })}
+              title={tag.title}
+            >
+              <span class="tag-name">#{tag.title}</span>
+              <span class="count">{tag.note_count}</span>
+            </button>
+            <div class="tag-actions">
+              <button
+                class="icon-btn"
+                title={t('sidebar.renameTag')}
+                onclick={() => onRenameTag(tag)}
+              >
+                ✎
+              </button>
+              <button
+                class="icon-btn danger"
+                title={t('sidebar.deleteTag')}
+                onclick={() => onDeleteTag(tag)}
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        {/each}
+      </div>
+    {/if}
   </div>
 
   <div class="sidebar-footer">
@@ -104,8 +184,8 @@
 
 <style>
   .sidebar {
-    width: 225px;
-    min-width: 190px;
+    width: 230px;
+    min-width: 195px;
     height: 100%;
     background: var(--bg-sidebar);
     border-right: 1px solid var(--border);
@@ -118,7 +198,7 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 14px 14px 10px;
+    padding: 14px 14px 8px;
     font-weight: 700;
     font-size: 15px;
   }
@@ -130,24 +210,35 @@
     background: var(--accent);
   }
 
-  .all-notes-btn {
+  .smart-views {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    padding: 2px 6px 6px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .nav-btn {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin: 2px 6px 8px;
-    padding: 7px 12px;
+    padding: 6px 10px;
     border-radius: 6px;
     font-size: 13px;
     text-align: left;
   }
 
-  .all-notes-btn:hover {
+  .nav-btn:hover {
     background: var(--bg-hover);
   }
 
-  .all-notes-btn.active {
+  .nav-btn.active {
     background: var(--bg-active);
     font-weight: 600;
+  }
+
+  .nav-btn.conflict-nav {
+    color: var(--conflict-text);
   }
 
   .count {
@@ -155,16 +246,28 @@
     color: var(--text-muted);
   }
 
+  .scroll-body {
+    flex: 1;
+    overflow-y: auto;
+    padding-bottom: 10px;
+  }
+
   .section-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 6px 14px 4px;
+    padding: 10px 14px 4px;
     font-size: 11px;
     font-weight: 600;
     letter-spacing: 0.04em;
     text-transform: uppercase;
     color: var(--text-muted);
+  }
+
+  .tags-header {
+    margin-top: 6px;
+    border-top: 1px solid var(--border);
+    padding-top: 10px;
   }
 
   .add-btn {
@@ -181,10 +284,66 @@
     color: var(--text-primary);
   }
 
-  .folder-scroll {
+  .tag-row {
+    display: flex;
+    align-items: center;
+    height: 28px;
+    padding: 0 6px 0 12px;
+    margin: 1px 6px;
+    border-radius: 6px;
+  }
+
+  .tag-row:hover {
+    background: var(--bg-hover);
+  }
+
+  .tag-row.active {
+    background: var(--bg-active);
+    font-weight: 600;
+  }
+
+  .tag-label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
     flex: 1;
-    overflow-y: auto;
-    padding-bottom: 8px;
+    min-width: 0;
+    gap: 6px;
+    text-align: left;
+  }
+
+  .tag-name {
+    font-size: 12.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .tag-actions {
+    display: none;
+    align-items: center;
+    gap: 2px;
+  }
+
+  .tag-row:hover .tag-actions {
+    display: flex;
+  }
+
+  .icon-btn {
+    width: 18px;
+    height: 18px;
+    border-radius: 4px;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .icon-btn:hover {
+    background: var(--bg-app);
+    color: var(--text-primary);
+  }
+
+  .icon-btn.danger:hover {
+    color: var(--danger);
   }
 
   .sidebar-footer {

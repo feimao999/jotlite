@@ -1,7 +1,10 @@
 //! Local SQLite + FTS5 storage layer for JotLite.
 
+mod p2;
+pub(crate) use p2::guess_mime_from_ext;
+
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Mutex;
 
@@ -99,40 +102,60 @@ pub enum RemoteChange {
     },
 }
 
-/// Thread-safe local SQLite store.
+/// Thread-safe local SQLite store with disk-backed (or in-memory) attachment blob storage.
 pub struct Store {
     conn: Mutex<Connection>,
+    resources_dir: Option<PathBuf>,
+    mem_blobs: Mutex<HashMap<JotId, Vec<u8>>>,
 }
 
 impl Store {
-    /// Opens or creates a persistent SQLite database at `path`.
+    /// Opens or creates a persistent SQLite database at `path`, storing resource blobs
+    /// in a sibling `resources/` directory.
     pub fn open(path: impl AsRef<Path>) -> CoreResult<Self> {
-        if let Some(parent) = path.as_ref().parent() {
+        let p = path.as_ref();
+        let res_dir = p
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+            .join("resources");
+        Self::open_with_resources_dir(p, res_dir)
+    }
+
+    /// Opens or creates a persistent SQLite database with an explicit resource blob directory.
+    pub fn open_with_resources_dir(
+        db_path: impl AsRef<Path>,
+        resources_dir: impl AsRef<Path>,
+    ) -> CoreResult<Self> {
+        if let Some(parent) = db_path.as_ref().parent() {
             if !parent.as_os_str().is_empty() {
                 std::fs::create_dir_all(parent)?;
             }
         }
-        let conn = Connection::open(path)?;
-        Self::init(conn)
+        std::fs::create_dir_all(resources_dir.as_ref())?;
+        let conn = Connection::open(db_path)?;
+        Self::init(conn, Some(resources_dir.as_ref().to_path_buf()))
     }
 
-    /// Opens an ephemeral in-memory SQLite database (ideal for tests).
+    /// Opens an ephemeral in-memory SQLite database (with in-memory blob storage for tests).
     pub fn open_in_memory() -> CoreResult<Self> {
         let conn = Connection::open_in_memory()?;
-        Self::init(conn)
+        Self::init(conn, None)
     }
 
-    fn init(conn: Connection) -> CoreResult<Self> {
+    fn init(conn: Connection, resources_dir: Option<PathBuf>) -> CoreResult<Self> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "busy_timeout", 5000)?;
         conn.execute_batch(SCHEMA_SQL)?;
         Ok(Self {
             conn: Mutex::new(conn),
+            resources_dir,
+            mem_blobs: Mutex::new(HashMap::new()),
         })
     }
 
-    fn lock(&self) -> CoreResult<std::sync::MutexGuard<'_, Connection>> {
+    pub(super) fn lock(&self) -> CoreResult<std::sync::MutexGuard<'_, Connection>> {
         self.conn
             .lock()
             .map_err(|_| CoreError::Internal("database mutex poisoned".to_string()))
@@ -384,13 +407,7 @@ impl Store {
         limit: usize,
     ) -> CoreResult<Vec<NoteSummary>> {
         let conn = self.lock()?;
-        let order_clause = match sort {
-            NoteSort::UpdatedDesc => "user_updated_time DESC, updated_time DESC",
-            NoteSort::UpdatedAsc => "user_updated_time ASC, updated_time ASC",
-            NoteSort::CreatedDesc => "user_created_time DESC, created_time DESC",
-            NoteSort::TitleAsc => "title COLLATE NOCASE ASC",
-            NoteSort::TitleDesc => "title COLLATE NOCASE DESC",
-        };
+        let order_clause = note_sort_clause(sort);
 
         let limit_i64 = limit.min(1000) as i64;
         let offset_i64 = offset as i64;
@@ -399,7 +416,7 @@ impl Store {
         if let Some(fid) = folder_id {
             let sql = format!(
                 "SELECT id, parent_id, title, substr(body, 1, 300), updated_time, user_updated_time,
-                        is_todo, todo_completed, is_conflict
+                        is_todo, todo_due, todo_completed, is_conflict
                  FROM notes
                  WHERE parent_id = ?1 AND deleted_time IS NULL
                  ORDER BY {order_clause}
@@ -413,7 +430,7 @@ impl Store {
         } else {
             let sql = format!(
                 "SELECT id, parent_id, title, substr(body, 1, 300), updated_time, user_updated_time,
-                        is_todo, todo_completed, is_conflict
+                        is_todo, todo_due, todo_completed, is_conflict
                  FROM notes
                  WHERE deleted_time IS NULL
                  ORDER BY {order_clause}
@@ -716,6 +733,7 @@ impl Store {
         let mut applied = 0usize;
         let mut deleted = 0usize;
 
+        let mut deleted_resources = Vec::new();
         for change in changes {
             match change {
                 RemoteChange::Upsert {
@@ -741,6 +759,9 @@ impl Store {
                          ON CONFLICT(item_id) DO UPDATE SET rev = excluded.rev, dirty = 0, deleted_locally = 1",
                         params![id.to_hex(), item_type.as_u8(), rev],
                     )?;
+                    if *item_type == ItemType::Resource {
+                        deleted_resources.push(*id);
+                    }
                     deleted += 1;
                 }
             }
@@ -751,6 +772,10 @@ impl Store {
         }
 
         tx.commit()?;
+        drop(conn);
+        for rid in deleted_resources {
+            self.remove_local_blob(rid);
+        }
         Ok((applied, deleted))
     }
 
@@ -810,11 +835,21 @@ impl Store {
 // Internal SQL helpers
 // ============================================================================
 
-fn parse_id(s: &str) -> CoreResult<JotId> {
+pub(super) fn note_sort_clause(sort: NoteSort) -> &'static str {
+    match sort {
+        NoteSort::UpdatedDesc => "user_updated_time DESC, updated_time DESC",
+        NoteSort::UpdatedAsc => "user_updated_time ASC, updated_time ASC",
+        NoteSort::CreatedDesc => "user_created_time DESC, created_time DESC",
+        NoteSort::TitleAsc => "title COLLATE NOCASE ASC",
+        NoteSort::TitleDesc => "title COLLATE NOCASE DESC",
+    }
+}
+
+pub(super) fn parse_id(s: &str) -> CoreResult<JotId> {
     JotId::from_str(s).map_err(CoreError::Model)
 }
 
-fn parse_opt_id(opt: Option<String>) -> CoreResult<Option<JotId>> {
+pub(super) fn parse_opt_id(opt: Option<String>) -> CoreResult<Option<JotId>> {
     match opt {
         Some(s) if !s.is_empty() => Ok(Some(parse_id(&s)?)),
         _ => Ok(None),
@@ -839,7 +874,7 @@ fn set_kv_tx(conn: &Connection, key: &str, value: &str) -> CoreResult<()> {
     Ok(())
 }
 
-fn mark_dirty_tx(
+pub(super) fn mark_dirty_tx(
     tx: &Transaction<'_>,
     id: JotId,
     item_type: ItemType,
@@ -854,7 +889,11 @@ fn mark_dirty_tx(
     Ok(())
 }
 
-fn mark_deleted_tx(tx: &Transaction<'_>, id: JotId, item_type: ItemType) -> CoreResult<()> {
+pub(super) fn mark_deleted_tx(
+    tx: &Transaction<'_>,
+    id: JotId,
+    item_type: ItemType,
+) -> CoreResult<()> {
     let existing_rev: Option<i64> = tx
         .query_row(
             "SELECT rev FROM sync_state WHERE item_id = ?1",
@@ -879,7 +918,7 @@ fn mark_deleted_tx(tx: &Transaction<'_>, id: JotId, item_type: ItemType) -> Core
     Ok(())
 }
 
-fn upsert_folder_tx(tx: &Transaction<'_>, f: &Folder) -> CoreResult<()> {
+pub(super) fn upsert_folder_tx(tx: &Transaction<'_>, f: &Folder) -> CoreResult<()> {
     tx.execute(
         "INSERT INTO folders(
             id, parent_id, title, created_time, updated_time,
@@ -911,7 +950,7 @@ fn upsert_folder_tx(tx: &Transaction<'_>, f: &Folder) -> CoreResult<()> {
     Ok(())
 }
 
-fn get_folder_tx(conn: &Connection, id: JotId) -> CoreResult<Option<Folder>> {
+pub(super) fn get_folder_tx(conn: &Connection, id: JotId) -> CoreResult<Option<Folder>> {
     let row = conn
         .query_row(
             "SELECT id, parent_id, title, created_time, updated_time,
@@ -963,7 +1002,7 @@ fn get_folder_tx(conn: &Connection, id: JotId) -> CoreResult<Option<Folder>> {
     }
 }
 
-fn upsert_note_tx(tx: &Transaction<'_>, n: &Note) -> CoreResult<()> {
+pub(super) fn upsert_note_tx(tx: &Transaction<'_>, n: &Note) -> CoreResult<()> {
     tx.execute(
         "INSERT INTO notes(
             id, parent_id, title, body, created_time, updated_time,
@@ -1028,7 +1067,7 @@ fn upsert_note_tx(tx: &Transaction<'_>, n: &Note) -> CoreResult<()> {
     Ok(())
 }
 
-fn get_note_tx(conn: &Connection, id: JotId) -> CoreResult<Option<Note>> {
+pub(super) fn get_note_tx(conn: &Connection, id: JotId) -> CoreResult<Option<Note>> {
     let row = conn
         .query_row(
             "SELECT id, parent_id, title, body, created_time, updated_time,
@@ -1375,7 +1414,7 @@ fn delete_entity_tx(tx: &Transaction<'_>, id: JotId, item_type: ItemType) -> Cor
     Ok(())
 }
 
-fn map_summary(row: &Row<'_>) -> rusqlite::Result<CoreResult<NoteSummary>> {
+pub(super) fn map_summary(row: &Row<'_>) -> rusqlite::Result<CoreResult<NoteSummary>> {
     let id_str: String = row.get(0)?;
     let parent_str: Option<String> = row.get(1)?;
     let title: String = row.get(2)?;
@@ -1383,8 +1422,9 @@ fn map_summary(row: &Row<'_>) -> rusqlite::Result<CoreResult<NoteSummary>> {
     let updated_time: i64 = row.get(4)?;
     let user_updated_time: i64 = row.get(5)?;
     let is_todo: bool = row.get::<_, i64>(6)? != 0;
-    let todo_completed: Option<i64> = row.get(7)?;
-    let is_conflict: bool = row.get::<_, i64>(8)? != 0;
+    let todo_due: Option<i64> = row.get(7)?;
+    let todo_completed: Option<i64> = row.get(8)?;
+    let is_conflict: bool = row.get::<_, i64>(9)? != 0;
 
     Ok((|| {
         Ok(NoteSummary {
@@ -1395,13 +1435,14 @@ fn map_summary(row: &Row<'_>) -> rusqlite::Result<CoreResult<NoteSummary>> {
             updated_time,
             user_updated_time,
             is_todo,
+            todo_due,
             todo_completed,
             is_conflict,
         })
     })())
 }
 
-fn make_excerpt(raw: &str, max_chars: usize) -> String {
+pub(super) fn make_excerpt(raw: &str, max_chars: usize) -> String {
     let cleaned = raw
         .lines()
         .map(|l| {
