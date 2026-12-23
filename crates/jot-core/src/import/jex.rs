@@ -51,10 +51,19 @@ pub fn import_jex(store: &Store, jex_path: impl AsRef<Path>) -> CoreResult<Impor
         }
     }
 
+    import_parsed_joplin_items(store, &raw_items, &blobs, "JEX archive")
+}
+
+pub(crate) fn import_parsed_joplin_items(
+    store: &Store,
+    raw_items: &[ParsedJoplinItem],
+    blobs: &HashMap<JotId, Vec<u8>>,
+    source_label: &str,
+) -> CoreResult<ImportReport> {
     let mut report = ImportReport::default();
 
     // Pass 1: Folders first so parent hierarchy exists cleanly.
-    for item in &raw_items {
+    for item in raw_items {
         if item.type_code != 2 {
             continue;
         }
@@ -69,7 +78,7 @@ pub fn import_jex(store: &Store, jex_path: impl AsRef<Path>) -> CoreResult<Impor
     }
 
     // Pass 2: Tags.
-    for item in &raw_items {
+    for item in raw_items {
         if item.type_code != 5 {
             continue;
         }
@@ -84,7 +93,7 @@ pub fn import_jex(store: &Store, jex_path: impl AsRef<Path>) -> CoreResult<Impor
     }
 
     // Pass 3: Resources + binary blobs.
-    for item in &raw_items {
+    for item in raw_items {
         if item.type_code != 4 {
             continue;
         }
@@ -104,7 +113,7 @@ pub fn import_jex(store: &Store, jex_path: impl AsRef<Path>) -> CoreResult<Impor
     }
 
     // Pass 4: Notes.
-    for item in &raw_items {
+    for item in raw_items {
         if item.type_code != 1 {
             continue;
         }
@@ -119,7 +128,7 @@ pub fn import_jex(store: &Store, jex_path: impl AsRef<Path>) -> CoreResult<Impor
     }
 
     // Pass 5: NoteTags.
-    for item in &raw_items {
+    for item in raw_items {
         if item.type_code != 6 {
             continue;
         }
@@ -139,16 +148,16 @@ pub fn import_jex(store: &Store, jex_path: impl AsRef<Path>) -> CoreResult<Impor
         && report.resources == 0
         && report.skipped_encrypted == 0
     {
-        return Err(CoreError::InvalidInput(
-            "JEX archive did not contain any recognizable Joplin items".to_string(),
-        ));
+        return Err(CoreError::InvalidInput(format!(
+            "{source_label} did not contain any recognizable Joplin items"
+        )));
     }
 
     Ok(report)
 }
 
 #[derive(Debug)]
-struct ParsedJoplinItem {
+pub(crate) struct ParsedJoplinItem {
     title: String,
     body: String,
     props: HashMap<String, String>,
@@ -207,7 +216,7 @@ impl ParsedJoplinItem {
 }
 
 /// Parses Joplin's raw text serialization format (title/body + trailing `key: value` metadata block).
-fn parse_joplin_raw_item(raw: &str) -> Option<ParsedJoplinItem> {
+pub(crate) fn parse_joplin_raw_item(raw: &str) -> Option<ParsedJoplinItem> {
     let normalized = raw.replace("\r\n", "\n");
     let lines: Vec<&str> = normalized.lines().collect();
     if lines.is_empty() {

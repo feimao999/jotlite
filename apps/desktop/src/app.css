@@ -88,14 +88,62 @@
   --shadow-modal: 0 12px 32px rgba(0, 0, 0, 0.24);
   --shadow-popover: 0 4px 16px rgba(0, 0, 0, 0.16);
 
-  /* Typography */
+  /* Typography & Dynamic Editor Preferences */
   --font-sans: 'Segoe UI', 'Roboto', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC',
     'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: 'Cascadia Mono', 'JetBrains Mono', 'Consolas', 'Fira Code', monospace;
+  --viewer-font-family: var(--font-sans);
+  --editor-font-mono: var(--font-mono);
+  --editor-font-size: 14px;
+  --editor-max-width: none;
+  --scrollbar-size-px: 7px;
+}
+
+:root[data-scrollbar='compact'] {
+  --scrollbar-size-px: 5px;
+}
+
+:root[data-scrollbar='wide'] {
+  --scrollbar-size-px: 12px;
 }
 
 :root[data-theme='light'] {
   color-scheme: light;
+}
+
+/* Official Joplin Solarized Light theme */
+:root[data-theme='solarized-light'] {
+  color-scheme: light;
+  --j-bg-1: #fdf6e3;
+  --j-bg-1-odd: #eee8d5;
+  --j-color-1: #586e75;
+  --j-color-faded: #839496;
+  --j-divider: #e0d9c5;
+  --j-selected-1: #eee8d5;
+  --j-url: #268bd2;
+  --j-bg-2: #002b36;
+  --j-color-2: #eee8d5;
+  --j-color-2-faded: rgba(238, 232, 213, 0.56);
+  --j-selected-2: #6c71c4;
+  --j-hover-2: rgba(108, 113, 196, 0.35);
+  --j-bg-3: #f5eedc;
+  --j-hover-3: #e7dfc9;
+  --j-hover-3-dim: rgba(231, 223, 201, 0.55);
+  --j-active-3: rgba(231, 223, 201, 0.85);
+  --j-color-3: #657b83;
+  --j-bg-4: #fdf6e3;
+  --j-color-4: #268bd2;
+  --j-bg-4-dimmed: #e5eef5;
+  --j-bg-5: #268bd2;
+  --j-bg-5-hover: #1d75b5;
+  --j-bg-5-active: #165e92;
+  --j-header-bg: #eee8d5;
+  --j-raised-bg: #eee8d5;
+  --j-raised-color: #073642;
+  --j-code-bg: #f3ecda;
+  --j-code-border: #dfd8c4;
+  --j-table-bg: #f4edd9;
+  --j-focus-outline: #268bd2;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -222,6 +270,256 @@
   --shadow-popover: 0 6px 20px rgba(0, 0, 0, 0.45);
 }
 
+/* Official Joplin Dracula theme */
+:root[data-theme='dracula'] {
+  color-scheme: dark;
+  --j-bg-1: #282a36;
+  --j-bg-1-odd: #21222c;
+  --j-color-1: #f8f8f2;
+  --j-color-faded: #9da5c6;
+  --j-divider: #44475a;
+  --j-selected-1: #44475a;
+  --j-url: #8be9fd;
+  --j-shadow: rgba(0, 0, 0, 0.5);
+  --j-bg-2: #21222c;
+  --j-color-2: #bd93f9;
+  --j-color-2-faded: rgba(189, 147, 249, 0.6);
+  --j-color-2-hover: #f8f8f2;
+  --j-selected-2: #44475a;
+  --j-hover-2: rgba(68, 71, 90, 0.55);
+  --j-border-2: rgba(189, 147, 249, 0.2);
+  --j-bg-3: #2f3241;
+  --j-hover-3: #44475a;
+  --j-hover-3-dim: rgba(68, 71, 90, 0.55);
+  --j-active-3: rgba(68, 71, 90, 0.85);
+  --j-color-3: #e2e4f0;
+  --j-bg-4: #282a36;
+  --j-color-4: #bd93f9;
+  --j-bg-4-dimmed: #393452;
+  --j-border-4: rgba(189, 147, 249, 0.35);
+  --j-bg-5: #bd93f9;
+  --j-bg-5-hover: #caa6ff;
+  --j-bg-5-active: #a774f0;
+  --j-color-5: #191a21;
+  --j-header-bg: #21222c;
+  --j-raised-bg: #44475a;
+  --j-raised-color: #f8f8f2;
+  --j-danger: #ff5555;
+  --j-danger-bg: rgba(255, 85, 85, 0.16);
+  --j-warn-bg: #6b4623;
+  --j-warn-text: #ffb86c;
+  --j-success: #50fa7b;
+  --j-code-bg: #1e2029;
+  --j-code-border: #44475a;
+  --j-table-bg: #242632;
+  --j-selection: rgba(189, 147, 249, 0.32);
+  --j-focus-outline: #bd93f9;
+  --scrollbar-thumb: rgba(248, 248, 242, 0.28);
+  --scrollbar-thumb-hover: rgba(248, 248, 242, 0.48);
+  --shadow-modal: 0 16px 40px rgba(0, 0, 0, 0.6);
+  --shadow-popover: 0 6px 20px rgba(0, 0, 0, 0.5);
+}
+
+/* Official Joplin Solarized Dark theme */
+:root[data-theme='solarized-dark'] {
+  color-scheme: dark;
+  --j-bg-1: #002b36;
+  --j-bg-1-odd: #073642;
+  --j-color-1: #93a1a1;
+  --j-color-faded: #657b83;
+  --j-divider: #264d59;
+  --j-selected-1: #073642;
+  --j-url: #268bd2;
+  --j-shadow: rgba(0, 0, 0, 0.5);
+  --j-bg-2: #073642;
+  --j-color-2: #eee8d5;
+  --j-color-2-faded: rgba(238, 232, 213, 0.55);
+  --j-color-2-hover: #fdf6e3;
+  --j-selected-2: #586e75;
+  --j-hover-2: rgba(88, 110, 117, 0.45);
+  --j-border-2: rgba(238, 232, 213, 0.14);
+  --j-bg-3: #012732;
+  --j-hover-3: #0b414f;
+  --j-hover-3-dim: rgba(11, 65, 79, 0.6);
+  --j-active-3: rgba(11, 65, 79, 0.9);
+  --j-color-3: #93a1a1;
+  --j-bg-4: #073642;
+  --j-color-4: #2aa198;
+  --j-bg-4-dimmed: #0d454c;
+  --j-border-4: rgba(147, 161, 161, 0.3);
+  --j-bg-5: #268bd2;
+  --j-bg-5-hover: #359be2;
+  --j-bg-5-active: #1e74b1;
+  --j-color-5: #fdf6e3;
+  --j-header-bg: #073642;
+  --j-raised-bg: #073642;
+  --j-raised-color: #eee8d5;
+  --j-danger: #dc322f;
+  --j-danger-bg: rgba(220, 50, 47, 0.16);
+  --j-warn-bg: #5a4500;
+  --j-warn-text: #b58900;
+  --j-success: #859900;
+  --j-code-bg: #073642;
+  --j-code-border: #264d59;
+  --j-table-bg: #04313c;
+  --j-selection: rgba(38, 139, 210, 0.35);
+  --j-focus-outline: #2aa198;
+  --scrollbar-thumb: rgba(147, 161, 161, 0.3);
+  --scrollbar-thumb-hover: rgba(147, 161, 161, 0.5);
+  --shadow-modal: 0 16px 40px rgba(0, 0, 0, 0.6);
+  --shadow-popover: 0 6px 20px rgba(0, 0, 0, 0.5);
+}
+
+/* Official Joplin Nord theme */
+:root[data-theme='nord'] {
+  color-scheme: dark;
+  --j-bg-1: #2e3440;
+  --j-bg-1-odd: #3b4252;
+  --j-color-1: #e5e9f0;
+  --j-color-faded: #9aa7bd;
+  --j-divider: #4c566a;
+  --j-selected-1: #434c5e;
+  --j-url: #88c0d0;
+  --j-shadow: rgba(0, 0, 0, 0.45);
+  --j-bg-2: #262b36;
+  --j-color-2: #eceff4;
+  --j-color-2-faded: rgba(236, 239, 244, 0.56);
+  --j-color-2-hover: #88c0d0;
+  --j-selected-2: #4c566a;
+  --j-hover-2: rgba(76, 86, 106, 0.5);
+  --j-border-2: rgba(216, 222, 233, 0.12);
+  --j-bg-3: #353c4a;
+  --j-hover-3: #4c566a;
+  --j-hover-3-dim: rgba(76, 86, 106, 0.55);
+  --j-active-3: rgba(76, 86, 106, 0.85);
+  --j-color-3: #d8dee9;
+  --j-bg-4: #2e3440;
+  --j-color-4: #88c0d0;
+  --j-bg-4-dimmed: #3b4c5e;
+  --j-border-4: rgba(216, 222, 233, 0.25);
+  --j-bg-5: #5e81ac;
+  --j-bg-5-hover: #6d92be;
+  --j-bg-5-active: #4c6c94;
+  --j-color-5: #eceff4;
+  --j-header-bg: #292e39;
+  --j-raised-bg: #434c5e;
+  --j-raised-color: #eceff4;
+  --j-danger: #bf616a;
+  --j-danger-bg: rgba(191, 97, 106, 0.18);
+  --j-warn-bg: #6b5324;
+  --j-warn-text: #ebcb8b;
+  --j-success: #a3be8c;
+  --j-code-bg: #272c36;
+  --j-code-border: #434c5e;
+  --j-table-bg: #323846;
+  --j-selection: rgba(136, 192, 208, 0.28);
+  --j-focus-outline: #88c0d0;
+  --scrollbar-thumb: rgba(216, 222, 233, 0.28);
+  --scrollbar-thumb-hover: rgba(216, 222, 233, 0.48);
+  --shadow-modal: 0 16px 40px rgba(0, 0, 0, 0.55);
+  --shadow-popover: 0 6px 20px rgba(0, 0, 0, 0.45);
+}
+
+/* Official Joplin Aritim Dark theme */
+:root[data-theme='aritim-dark'] {
+  color-scheme: dark;
+  --j-bg-1: #10151a;
+  --j-bg-1-odd: #141a21;
+  --j-color-1: #d3dae3;
+  --j-color-faded: #8293a6;
+  --j-divider: #1f2933;
+  --j-selected-1: #2b5278;
+  --j-url: #5a95c5;
+  --j-shadow: rgba(0, 0, 0, 0.55);
+  --j-bg-2: #141a21;
+  --j-color-2: #d3dae3;
+  --j-color-2-faded: rgba(211, 218, 227, 0.55);
+  --j-color-2-hover: #ffffff;
+  --j-selected-2: #2b5278;
+  --j-hover-2: rgba(43, 82, 120, 0.45);
+  --j-border-2: rgba(211, 218, 227, 0.1);
+  --j-bg-3: #141a21;
+  --j-hover-3: #22384f;
+  --j-hover-3-dim: rgba(43, 82, 120, 0.35);
+  --j-active-3: rgba(43, 82, 120, 0.65);
+  --j-color-3: #b7c4d4;
+  --j-bg-4: #10151a;
+  --j-color-4: #5a95c5;
+  --j-bg-4-dimmed: #1b2e42;
+  --j-border-4: rgba(211, 218, 227, 0.22);
+  --j-bg-5: #2b5278;
+  --j-bg-5-hover: #356492;
+  --j-bg-5-active: #224261;
+  --j-color-5: #ffffff;
+  --j-header-bg: #0c1014;
+  --j-raised-bg: #1c2530;
+  --j-raised-color: #d3dae3;
+  --j-danger: #e06c75;
+  --j-danger-bg: rgba(224, 108, 117, 0.16);
+  --j-warn-bg: #4a2608;
+  --j-warn-text: #f0b27a;
+  --j-success: #7bc275;
+  --j-code-bg: #151c24;
+  --j-code-border: #222e3b;
+  --j-table-bg: #131920;
+  --j-selection: rgba(90, 149, 197, 0.32);
+  --j-focus-outline: #5a95c5;
+  --scrollbar-thumb: rgba(211, 218, 227, 0.25);
+  --scrollbar-thumb-hover: rgba(211, 218, 227, 0.45);
+  --shadow-modal: 0 16px 40px rgba(0, 0, 0, 0.65);
+  --shadow-popover: 0 6px 20px rgba(0, 0, 0, 0.55);
+}
+
+/* Official Joplin OLED Dark theme */
+:root[data-theme='oled-dark'] {
+  color-scheme: dark;
+  --j-bg-1: #000000;
+  --j-bg-1-odd: #0a0a0c;
+  --j-color-1: #dddddd;
+  --j-color-faded: #9499a3;
+  --j-divider: #2e343d;
+  --j-selected-1: #1f242c;
+  --j-url: #a6a6ff;
+  --j-shadow: rgba(0, 0, 0, 0.75);
+  --j-bg-2: #000000;
+  --j-color-2: #ffffff;
+  --j-color-2-faded: rgba(255, 255, 255, 0.52);
+  --j-color-2-hover: #ffffff;
+  --j-selected-2: #0f2051;
+  --j-hover-2: rgba(15, 32, 81, 0.65);
+  --j-border-2: rgba(255, 255, 255, 0.14);
+  --j-bg-3: #0b0c0e;
+  --j-hover-3: #1c2230;
+  --j-hover-3-dim: rgba(28, 34, 48, 0.7);
+  --j-active-3: rgba(28, 34, 48, 0.95);
+  --j-color-3: #cccccc;
+  --j-bg-4: #000000;
+  --j-color-4: #788bc3;
+  --j-bg-4-dimmed: #0f2051;
+  --j-border-4: rgba(221, 221, 221, 0.28);
+  --j-bg-5: #2d5be5;
+  --j-bg-5-hover: #3c6af0;
+  --j-bg-5-active: #234bc0;
+  --j-color-5: #ffffff;
+  --j-header-bg: #090a0c;
+  --j-raised-bg: #0f2051;
+  --j-raised-color: #d6e0ff;
+  --j-danger: #f07777;
+  --j-danger-bg: rgba(240, 119, 119, 0.16);
+  --j-warn-bg: #0f2051;
+  --j-warn-text: #ffcb81;
+  --j-success: #72b972;
+  --j-code-bg: #141517;
+  --j-code-border: #383838;
+  --j-table-bg: #09090b;
+  --j-selection: rgba(0, 174, 255, 0.3);
+  --j-focus-outline: #788bc3;
+  --scrollbar-thumb: rgba(221, 221, 221, 0.3);
+  --scrollbar-thumb-hover: rgba(221, 221, 221, 0.5);
+  --shadow-modal: 0 16px 40px rgba(0, 0, 0, 0.85);
+  --shadow-popover: 0 6px 20px rgba(0, 0, 0, 0.75);
+}
+
 * {
   box-sizing: border-box;
 }
@@ -270,8 +568,8 @@ body,
   }
 
   ::-webkit-scrollbar {
-    width: 7px;
-    height: 7px;
+    width: var(--scrollbar-size-px);
+    height: var(--scrollbar-size-px);
   }
 
   ::-webkit-scrollbar-corner {
@@ -342,12 +640,13 @@ select:focus {
 
 /* Joplin Markdown Viewer typography */
 .markdown-body {
-  font-family: var(--font-sans);
+  font-family: var(--viewer-font-family, var(--font-sans));
   font-size: 15px;
   line-height: 1.65;
   color: var(--j-color-1);
   word-wrap: break-word;
-  max-width: 82ch;
+  max-width: var(--editor-max-width, 82ch);
+  margin-inline: auto;
 }
 
 .markdown-body > *:first-child {
@@ -563,4 +862,86 @@ mark {
   margin: 0;
   color: var(--j-color-faded);
   font-style: italic;
+}
+
+.markdown-body .jot-note-link-icon {
+  display: inline-block;
+  margin-right: 3px;
+  font-size: 0.85em;
+  opacity: 0.75;
+}
+
+.markdown-body audio,
+.markdown-body video {
+  display: block;
+  max-width: 100%;
+  margin: 0.75em 0;
+  border-radius: 4px;
+}
+
+.markdown-body .jot-pdf-embed {
+  width: 100%;
+  height: 480px;
+  border: 1px solid var(--j-divider);
+  border-radius: 4px;
+  margin: 0.75em 0;
+}
+
+/* Clean PDF / Print output (hides app chrome, prints active note only) */
+@media print {
+  html,
+  body,
+  #app {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+
+  .menubar,
+  .sidebar-wrap,
+  .notelist-wrap,
+  .pane-resizer,
+  .mobile-bar,
+  .editor-toolbar,
+  .tag-bar,
+  .editor-statusbar,
+  .note-header-actions,
+  .cm-editor-wrap,
+  .split-resizer,
+  dialog {
+    display: none !important;
+  }
+
+  .app-shell,
+  .workspace,
+  .editor-pane,
+  .editor-body,
+  .preview-pane,
+  .wysiwyg-pane {
+    display: block !important;
+    width: 100% !important;
+    height: auto !important;
+    overflow: visible !important;
+    position: static !important;
+    border: none !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  .title-input {
+    font-size: 22pt !important;
+    font-weight: 700 !important;
+    color: #000000 !important;
+    border: none !important;
+    padding: 0 0 12px !important;
+    margin-bottom: 12px !important;
+    border-bottom: 1px solid #cccccc !important;
+  }
+
+  .markdown-body {
+    max-width: none !important;
+    color: #111111 !important;
+    font-size: 11pt !important;
+  }
 }

@@ -1,6 +1,6 @@
 //! JotLite client core: local SQLite+FTS5 storage, Markdown rendering,
-//! Argon2id+AES-256-GCM E2EE, note revision history, incremental sync,
-//! Joplin importers (JEX & SQLite), and Markdown export.
+//! Argon2id+AES-256-GCM E2EE, note revision history, incremental sync (JotLite Server & WebDAV),
+//! and full Joplin-compatible importers & exporters.
 
 pub mod crypto;
 pub mod export;
@@ -11,11 +11,23 @@ pub mod sync;
 
 use thiserror::Error;
 
-pub use export::{export_all_markdown, export_note_markdown};
-pub use import::{import_jex, import_joplin_database};
-pub use render::{render_markdown, RenderedMarkdown};
-pub use store::{AppSettings, NoteUpdate, Store, CONFLICTS_FOLDER_TITLE};
-pub use sync::{SyncClient, SyncProgress, SyncReport};
+pub use export::{
+    export_all_markdown, export_all_markdown_frontmatter, export_html_dir, export_html_file,
+    export_jex, export_note_markdown, export_note_markdown_frontmatter, export_raw_dir,
+    ExportScope,
+};
+pub use import::{
+    import_enex, import_html, import_jex, import_joplin_database, import_markdown,
+    import_markdown_frontmatter, import_obsidian_vault, import_raw_dir, import_txt,
+};
+pub use render::{
+    render_markdown, render_markdown_with_options, MarkdownRenderOptions, RenderedMarkdown,
+};
+pub use store::{
+    AppSettings, NoteUpdate, ResourceNoteRef, ResourceUsage, Store, SyncDiagnostics,
+    CONFLICTS_FOLDER_TITLE,
+};
+pub use sync::{NetOptions, SyncClient, SyncProgress, SyncReport, WebDavSyncClient};
 
 pub type CoreResult<T> = Result<T, CoreError>;
 

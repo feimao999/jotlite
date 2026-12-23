@@ -1,7 +1,13 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { EditorState } from '@codemirror/state';
-  import { EditorView, keymap, placeholder as cmPlaceholder } from '@codemirror/view';
+  import { Compartment, EditorState } from '@codemirror/state';
+  import {
+    EditorView,
+    highlightActiveLine,
+    keymap,
+    lineNumbers,
+    placeholder as cmPlaceholder,
+  } from '@codemirror/view';
   import {
     defaultKeymap,
     history,
@@ -15,19 +21,70 @@
   import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
   import { tags } from '@lezer/highlight';
   import Icon from './Icon.svelte';
+  import { formatDateTime } from '../dateFormat';
   import type { EditorFormatAction } from './EditorToolbar.svelte';
 
   interface Props {
     noteId: string;
     value: string;
     dropHint: string;
+    autoMatchingBraces?: boolean;
+    highlightLine?: boolean;
+    wordWrap?: boolean;
+    showLineNumbers?: boolean;
+    spellcheck?: boolean;
+    dateFormat?: string;
+    timeFormat?: string;
     t: (key: string, vars?: Record<string, string | number>) => string;
     onChange: (nextValue: string) => void;
     onSaveShortcut: () => void;
     onAttachFiles: (files: FileList | File[]) => Promise<string[]>;
   }
 
-  let { noteId, value, dropHint, t, onChange, onSaveShortcut, onAttachFiles }: Props = $props();
+  let {
+    noteId,
+    value,
+    dropHint,
+    autoMatchingBraces = true,
+    highlightLine = true,
+    wordWrap = true,
+    showLineNumbers = false,
+    spellcheck = false,
+    dateFormat = 'YYYY-MM-DD',
+    timeFormat = 'HH:mm',
+    t,
+    onChange,
+    onSaveShortcut,
+    onAttachFiles,
+  }: Props = $props();
+
+  const wrapComp = new Compartment();
+  const activeLineComp = new Compartment();
+  const lineNumComp = new Compartment();
+  const braceComp = new Compartment();
+  const spellComp = new Compartment();
+
+  const BRACE_PAIRS: Record<string, string> = {
+    '(': ')',
+    '[': ']',
+    '{': '}',
+    '"': '"',
+    "'": "'",
+    '`': '`',
+  };
+
+  function makeAutoPairExtension() {
+    return EditorView.inputHandler.of((edView, from, to, text) => {
+      if (text.length !== 1 || !BRACE_PAIRS[text]) return false;
+      const close = BRACE_PAIRS[text];
+      const selected = edView.state.sliceDoc(from, to);
+      edView.dispatch({
+        changes: { from, to, insert: `${text}${selected}${close}` },
+        selection: { anchor: from + 1, head: from + 1 + selected.length },
+      });
+      return true;
+    });
+  }
 
   let hostEl: HTMLDivElement | undefined = $state();
   let view: EditorView | undefined;
@@ -375,10 +432,7 @@
         insertAtCursor('\n[toc]\n\n');
         return;
       case 'dateTime': {
-        const d = new Date();
-        const pad = (n: number) => String(n).padStart(2, '0');
-        const formatted = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-        insertAtCursor(formatted);
+        insertAtCursor(formatDateTime(Date.now(), dateFormat, timeFormat));
         return;
       }
     }
@@ -397,16 +451,18 @@
       height: '100%',
       backgroundColor: 'var(--j-bg-1)',
       color: 'var(--j-color-1)',
-      fontSize: '14px',
+      fontSize: 'var(--editor-font-size, 14px)',
     },
     '.cm-scroller': {
-      fontFamily: 'var(--font-mono)',
+      fontFamily: 'var(--editor-font-mono, var(--font-mono))',
       lineHeight: '1.65',
       padding: '14px 18px 40px',
       overflow: 'auto',
     },
     '.cm-content': {
       caretColor: 'var(--j-color-4)',
+      maxWidth: 'var(--editor-max-width, none)',
+      marginInline: 'auto',
     },
     '.cm-cursor': {
       borderLeftColor: 'var(--j-color-4)',
@@ -418,7 +474,12 @@
       outline: 'none',
     },
     '.cm-activeLine': {
-      backgroundColor: 'transparent',
+      backgroundColor: 'var(--j-hover-3-dim)',
+    },
+    '.cm-gutters': {
+      backgroundColor: 'var(--j-bg-3)',
+      color: 'var(--j-color-faded)',
+      borderRight: '1px solid var(--j-divider)',
     },
   });
 
@@ -441,7 +502,15 @@
       doc: value,
       extensions: [
         history(),
-        EditorView.lineWrapping,
+        wrapComp.of(wordWrap ? EditorView.lineWrapping : []),
+        activeLineComp.of(highlightLine ? highlightActiveLine() : []),
+        lineNumComp.of(showLineNumbers ? lineNumbers() : []),
+        braceComp.of(autoMatchingBraces ? makeAutoPairExtension() : []),
+        spellComp.of(
+          EditorView.contentAttributes.of({
+            spellcheck: spellcheck ? 'true' : 'false',
+          }),
+        ),
         markdown({ codeLanguages: languages }),
         syntaxHighlighting(mdHighlight),
         jotTheme,
@@ -550,6 +619,26 @@
       view?.destroy();
       view = undefined;
     };
+  });
+
+  $effect(() => {
+    const w = wordWrap;
+    const h = highlightLine;
+    const ln = showLineNumbers;
+    const b = autoMatchingBraces;
+    const sp = spellcheck;
+    if (!view) return;
+    view.dispatch({
+      effects: [
+        wrapComp.reconfigure(w ? EditorView.lineWrapping : []),
+        activeLineComp.reconfigure(h ? highlightActiveLine() : []),
+        lineNumComp.reconfigure(ln ? lineNumbers() : []),
+        braceComp.reconfigure(b ? makeAutoPairExtension() : []),
+        spellComp.reconfigure(
+          EditorView.contentAttributes.of({ spellcheck: sp ? 'true' : 'false' }),
+        ),
+      ],
+    });
   });
 
   $effect(() => {

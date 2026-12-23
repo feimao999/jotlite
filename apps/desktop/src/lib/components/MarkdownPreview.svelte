@@ -5,10 +5,17 @@
 
   interface Props {
     rendered: RenderedMarkdown;
+    mediaPlayer?: boolean;
+    showNoteLinkIcon?: boolean;
     onOpenInternalLink: (id: string) => void;
   }
 
-  let { rendered, onOpenInternalLink }: Props = $props();
+  let {
+    rendered,
+    mediaPlayer = true,
+    showNoteLinkIcon = true,
+    onOpenInternalLink,
+  }: Props = $props();
 
   let containerEl: HTMLElement | undefined = $state();
   let katexCssLoaded = false;
@@ -32,10 +39,24 @@
     return url;
   }
 
+  async function resolveResourceMeta(id: string): Promise<{ url: string; mime: string; filename: string } | null> {
+    const dto = await api.readResourceBlob(id);
+    if (!dto) return null;
+    let url = blobUrlCache.get(id);
+    if (!url) {
+      const blob = new Blob([new Uint8Array(dto.data)], { type: dto.mime });
+      url = URL.createObjectURL(blob);
+      blobUrlCache.set(id, url);
+    }
+    return { url, mime: dto.mime || '', filename: dto.filename || id };
+  }
+
   $effect(() => {
     const html = rendered.html;
     const hasMath = rendered.has_math;
     const hasMermaid = rendered.has_mermaid;
+    const enableMedia = mediaPlayer;
+    const enableNoteIcon = showNoteLinkIcon;
     if (!containerEl) return;
 
     containerEl.innerHTML = html;
@@ -53,6 +74,61 @@
           img.src = url;
         }
       });
+    }
+
+    // Resolve internal `jot://` links: inline audio/video/PDF players or optional note link icon.
+    const links = containerEl.querySelectorAll<HTMLAnchorElement>('a[href^="jot://"]');
+    for (const a of links) {
+      const href = a.getAttribute('href') ?? '';
+      const rawTarget = href.slice('jot://'.length);
+      const resId = rawTarget.split('#')[0];
+      if (!resId) continue;
+
+      if (enableMedia) {
+        void resolveResourceMeta(resId).then((meta) => {
+          if (cancelled || !a.isConnected) return;
+          if (meta) {
+            if (meta.mime.startsWith('audio/')) {
+              const audio = document.createElement('audio');
+              audio.controls = true;
+              audio.src = meta.url;
+              audio.title = meta.filename;
+              a.replaceWith(audio);
+              return;
+            }
+            if (meta.mime.startsWith('video/')) {
+              const video = document.createElement('video');
+              video.controls = true;
+              video.src = meta.url;
+              video.title = meta.filename;
+              a.replaceWith(video);
+              return;
+            }
+            if (meta.mime === 'application/pdf') {
+              const wrap = document.createElement('div');
+              const iframe = document.createElement('iframe');
+              iframe.className = 'jot-pdf-embed';
+              iframe.src = meta.url;
+              iframe.title = meta.filename;
+              wrap.append(iframe);
+              a.after(wrap);
+              return;
+            }
+          } else if (enableNoteIcon && !a.querySelector('.jot-note-link-icon')) {
+            const badge = document.createElement('span');
+            badge.className = 'jot-note-link-icon';
+            badge.setAttribute('aria-hidden', 'true');
+            badge.textContent = '📄';
+            a.prepend(badge);
+          }
+        });
+      } else if (enableNoteIcon && !a.querySelector('.jot-note-link-icon')) {
+        const badge = document.createElement('span');
+        badge.className = 'jot-note-link-icon';
+        badge.setAttribute('aria-hidden', 'true');
+        badge.textContent = '📄';
+        a.prepend(badge);
+      }
     }
 
     // Lazy-load KaTeX ONLY when math exists in this note.
@@ -84,10 +160,11 @@
         const mermaidMod = await import('mermaid');
         if (cancelled || !containerEl) return;
         const mermaid = mermaidMod.default;
+        const currentTheme = document.documentElement.dataset.theme ?? 'light';
         const isDark =
-          document.documentElement.dataset.theme === 'dark' ||
-          (document.documentElement.dataset.theme === 'system' &&
-            window.matchMedia('(prefers-color-scheme: dark)').matches);
+          currentTheme !== 'light' &&
+          currentTheme !== 'solarized-light' &&
+          (currentTheme !== 'system' || window.matchMedia('(prefers-color-scheme: dark)').matches);
 
         mermaid.initialize({
           startOnLoad: false,

@@ -592,6 +592,13 @@ pub(super) fn maybe_record_note_revision_tx(
     if old_note.title.is_empty() && old_note.body.is_empty() {
         return Ok(());
     }
+    if let Some(raw_settings) = get_kv_tx(tx, super::KV_SETTINGS)? {
+        if let Ok(settings) = serde_json::from_str::<super::AppSettings>(&raw_settings) {
+            if !settings.revision_enabled {
+                return Ok(());
+            }
+        }
+    }
 
     let interval_ms = get_kv_tx(tx, KV_REVISION_INTERVAL_MS)?
         .and_then(|s| s.parse::<i64>().ok())

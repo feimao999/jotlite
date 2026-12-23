@@ -20,30 +20,103 @@ pub struct RenderedMarkdown {
     pub has_mermaid: bool,
 }
 
-/// Renders Markdown to sanitized HTML and reports whether KaTeX or Mermaid is needed.
+/// Configurable Joplin-compatible Markdown rendering switches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarkdownRenderOptions {
+    #[serde(default)]
+    pub softbreaks: bool,
+    #[serde(default)]
+    pub typographer: bool,
+    #[serde(default = "default_true")]
+    pub linkify: bool,
+    #[serde(default = "default_true")]
+    pub katex: bool,
+    #[serde(default = "default_true")]
+    pub mermaid: bool,
+    #[serde(default = "default_true")]
+    pub mark: bool,
+    #[serde(default = "default_true")]
+    pub insert: bool,
+    #[serde(default = "default_true")]
+    pub sub: bool,
+    #[serde(default = "default_true")]
+    pub sup: bool,
+    #[serde(default = "default_true")]
+    pub footnote: bool,
+    #[serde(default = "default_true")]
+    pub toc: bool,
+    #[serde(default = "default_true")]
+    pub deflist: bool,
+    #[serde(default)]
+    pub emoji: bool,
+    #[serde(default = "default_true")]
+    pub media_player: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl Default for MarkdownRenderOptions {
+    fn default() -> Self {
+        Self {
+            softbreaks: false,
+            typographer: false,
+            linkify: true,
+            katex: true,
+            mermaid: true,
+            mark: true,
+            insert: true,
+            sub: true,
+            sup: true,
+            footnote: true,
+            toc: true,
+            deflist: true,
+            emoji: false,
+            media_player: true,
+        }
+    }
+}
+
+/// Renders Markdown to sanitized HTML using default options.
 pub fn render_markdown(markdown: &str) -> RenderedMarkdown {
+    render_markdown_with_options(markdown, &MarkdownRenderOptions::default())
+}
+
+/// Renders Markdown to sanitized HTML honoring user Markdown plugin switches.
+pub fn render_markdown_with_options(
+    markdown: &str,
+    opts: &MarkdownRenderOptions,
+) -> RenderedMarkdown {
     let mut options = Options::default();
     options.extension.strikethrough = true;
     options.extension.tagfilter = true;
     options.extension.table = true;
-    options.extension.autolink = true;
+    options.extension.autolink = opts.linkify;
     options.extension.tasklist = true;
-    options.extension.superscript = true;
-    options.extension.footnotes = true;
-    options.extension.math_dollars = true;
-    options.extension.math_code = true;
+    options.extension.superscript = opts.sup;
+    options.extension.footnotes = opts.footnote;
+    options.extension.description_lists = opts.deflist;
+    options.extension.math_dollars = opts.katex;
+    options.extension.math_code = opts.katex;
+    options.parse.smart = opts.typographer;
+    options.render.hardbreaks = opts.softbreaks;
     options.render.unsafe_ = false;
 
     // Rewrite Joplin-style internal links `:/<32-hex>` to `jot://<32-hex>` prior to HTML parsing
-    // and protect single-tilde subscripts `~sub~` from GFM's 1-tilde strikethrough rule.
+    // and optionally protect single-tilde subscripts `~sub~` from GFM's 1-tilde strikethrough rule.
     let rewritten = rewrite_joplin_links(markdown);
-    let protected = protect_single_tilde_subscripts(&rewritten);
-    let raw_html = markdown_to_html(&protected, &options);
+    let prepared = if opts.sub {
+        protect_single_tilde_subscripts(&rewritten)
+    } else {
+        rewritten
+    };
+    let raw_html = markdown_to_html(&prepared, &options);
 
-    let has_math = raw_html.contains("data-math-style=");
-    let has_mermaid = raw_html.contains("language-mermaid");
+    let has_math = opts.katex && raw_html.contains("data-math-style=");
+    let has_mermaid = opts.mermaid && raw_html.contains("language-mermaid");
 
-    let enhanced = apply_joplin_html_extensions(&raw_html);
+    let enhanced = apply_joplin_html_extensions(&raw_html, opts);
     let sanitized = sanitize_html(&enhanced);
     RenderedMarkdown {
         html: sanitized,
@@ -262,15 +335,110 @@ fn protect_single_tilde_subscripts(input: &str) -> String {
     out
 }
 
-/// Applies `==highlight==`, `++underline++`, and protected `~subscript~` to plain HTML text segments.
-fn transform_inline_markers(text: &str) -> String {
-    let s1 = replace_delimited(text, "==", "<mark>", "</mark>", false);
-    let s2 = replace_delimited(&s1, "++", "<ins>", "</ins>", false);
-    if s2.contains(SUB_OPEN_SENTINEL) {
-        s2.replace(SUB_OPEN_SENTINEL, "<sub>")
-            .replace(SUB_CLOSE_SENTINEL, "</sub>")
-    } else {
-        s2
+/// Applies `==highlight==`, `++underline++`, protected `~subscript~`, and `:emoji:` to plain HTML text segments.
+fn transform_inline_markers(text: &str, opts: &MarkdownRenderOptions) -> String {
+    let mut current = text.to_string();
+    if opts.mark {
+        current = replace_delimited(&current, "==", "<mark>", "</mark>", false);
+    }
+    if opts.insert {
+        current = replace_delimited(&current, "++", "<ins>", "</ins>", false);
+    }
+    if opts.sub && current.contains(SUB_OPEN_SENTINEL) {
+        current = current
+            .replace(SUB_OPEN_SENTINEL, "<sub>")
+            .replace(SUB_CLOSE_SENTINEL, "</sub>");
+    }
+    if opts.emoji && current.contains(':') {
+        current = replace_emoji_shortcodes(&current);
+    }
+    current
+}
+
+fn replace_emoji_shortcodes(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b':' {
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric()
+                    || bytes[end] == b'_'
+                    || bytes[end] == b'+'
+                    || bytes[end] == b'-')
+            {
+                end += 1;
+            }
+            if end > start && end < bytes.len() && bytes[end] == b':' {
+                if let Some(emoji) = lookup_emoji(&input[start..end]) {
+                    out.push_str(emoji);
+                    i = end + 1;
+                    continue;
+                }
+            }
+        }
+        let ch = input[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn lookup_emoji(code: &str) -> Option<&'static str> {
+    match code {
+        "smile" | "grinning" => Some("😄"),
+        "grin" => Some("😁"),
+        "joy" => Some("😂"),
+        "wink" => Some("😉"),
+        "blush" => Some("😊"),
+        "heart_eyes" => Some("😍"),
+        "thinking" => Some("🤔"),
+        "sunglasses" => Some("😎"),
+        "cry" => Some("😢"),
+        "sob" => Some("😭"),
+        "angry" => Some("😠"),
+        "thumbsup" | "+1" => Some("👍"),
+        "thumbsdown" | "-1" => Some("👎"),
+        "clap" => Some("👏"),
+        "pray" => Some("🙏"),
+        "ok_hand" => Some("👌"),
+        "muscle" => Some("💪"),
+        "fire" => Some("🔥"),
+        "star" => Some("⭐"),
+        "sparkles" => Some("✨"),
+        "rocket" => Some("🚀"),
+        "tada" => Some("🎉"),
+        "heart" => Some("❤️"),
+        "broken_heart" => Some("💔"),
+        "warning" => Some("⚠️"),
+        "bulb" => Some("💡"),
+        "memo" | "note" => Some("📝"),
+        "book" => Some("📖"),
+        "bookmark" => Some("🔖"),
+        "pushpin" => Some("📌"),
+        "link" => Some("🔗"),
+        "lock" => Some("🔒"),
+        "key" => Some("🔑"),
+        "white_check_mark" | "check" => Some("✅"),
+        "x" | "cross_mark" => Some("❌"),
+        "question" => Some("❓"),
+        "exclamation" => Some("❗"),
+        "bug" => Some("🐛"),
+        "wrench" => Some("🔧"),
+        "hammer" => Some("🔨"),
+        "gear" => Some("⚙️"),
+        "calendar" => Some("📅"),
+        "clock" | "alarm_clock" => Some("⏰"),
+        "hourglass" => Some("⏳"),
+        "coffee" => Some("☕"),
+        "sunny" => Some("☀️"),
+        "cloud" => Some("☁️"),
+        "zap" => Some("⚡"),
+        "eyes" => Some("👀"),
+        "100" => Some("💯"),
+        _ => None,
     }
 }
 
@@ -349,8 +517,8 @@ fn replace_delimited(
     out
 }
 
-/// Injects heading IDs, transforms inline `==`/`++`/`~` outside code/math, and expands `[toc]`.
-fn apply_joplin_html_extensions(html: &str) -> String {
+/// Injects heading IDs, transforms inline markers outside code/math, and expands `[toc]`.
+fn apply_joplin_html_extensions(html: &str, opts: &MarkdownRenderOptions) -> String {
     // Pass 1: Walk tags and text nodes, transforming inline markers outside code/pre/math.
     let mut transformed = String::with_capacity(html.len() + 64);
     let mut skip_depth: usize = 0;
@@ -400,7 +568,7 @@ fn apply_joplin_html_extensions(html: &str) -> String {
             .unwrap_or(bytes.len());
         let text = &html[i..next_tag];
         if skip_depth == 0 {
-            transformed.push_str(&transform_inline_markers(text));
+            transformed.push_str(&transform_inline_markers(text, opts));
         } else {
             transformed.push_str(text);
         }
@@ -465,7 +633,7 @@ fn apply_joplin_html_extensions(html: &str) -> String {
     }
 
     // Pass 3: Replace `<p>[toc]</p>` / `<p>[[toc]]</p>` (case-insensitive) with generated TOC.
-    if !with_ids.to_ascii_lowercase().contains("toc]") {
+    if !opts.toc || !with_ids.to_ascii_lowercase().contains("toc]") {
         return with_ids;
     }
 
@@ -525,7 +693,8 @@ fn sanitize_html(html: &str) -> String {
 
     // Allow GFM tasklist checkboxes, footnote/math spans, Joplin extensions, and TOC nav.
     let extra_tags: HashSet<&str> = [
-        "input", "section", "span", "div", "mark", "ins", "u", "sub", "sup", "nav",
+        "input", "section", "span", "div", "mark", "ins", "u", "sub", "sup", "nav", "dl", "dt",
+        "dd",
     ]
     .into_iter()
     .collect();
@@ -620,5 +789,26 @@ mod tests {
         assert!(rendered.html.contains("class=\"table-of-contents\""));
         assert!(rendered.html.contains("href=\"#heading-概览\""));
         assert!(rendered.html.contains("href=\"#heading-子章节\""));
+    }
+
+    #[test]
+    fn honors_markdown_render_option_toggles() {
+        let opts = MarkdownRenderOptions {
+            softbreaks: true,
+            typographer: true,
+            emoji: true,
+            mark: false,
+            toc: false,
+            katex: false,
+            ..Default::default()
+        };
+
+        let md = "[toc]\n\n第一行\n第二行 -- :rocket: ==不渲染== $x^2$\n";
+        let rendered = render_markdown_with_options(md, &opts);
+        assert!(rendered.html.contains("<br"));
+        assert!(rendered.html.contains("🚀"));
+        assert!(!rendered.html.contains("<mark>"));
+        assert!(!rendered.html.contains("table-of-contents"));
+        assert!(!rendered.has_math);
     }
 }

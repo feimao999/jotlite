@@ -2,9 +2,11 @@
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod clipper;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod desktop_sys;
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,8 +14,13 @@ use std::time::Duration;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use jot_core::{
-    export_all_markdown, export_note_markdown, import_jex, import_joplin_database, render_markdown,
-    AppSettings, NoteUpdate, RenderedMarkdown, Store, SyncClient, SyncProgress, SyncReport,
+    export_all_markdown, export_all_markdown_frontmatter, export_html_dir, export_html_file,
+    export_jex, export_note_markdown, export_note_markdown_frontmatter, export_raw_dir,
+    import_enex, import_html, import_jex, import_joplin_database, import_markdown,
+    import_markdown_frontmatter, import_obsidian_vault, import_raw_dir, import_txt,
+    render_markdown_with_options, AppSettings, ExportScope, NetOptions, NoteUpdate,
+    RenderedMarkdown, ResourceUsage, Store, SyncClient, SyncDiagnostics, SyncProgress, SyncReport,
+    WebDavSyncClient,
 };
 use jot_model::{
     extract_joplin_link_ids, AuthProvidersResponse, CreateShareRequest, E2eeStatus, ExportReport,
@@ -44,6 +51,7 @@ use clipper::{ClipperController, ClipperStatus};
 
 struct DesktopState {
     store: Arc<Store>,
+    data_dir: PathBuf,
     sync_lock: Arc<AsyncMutex<()>>,
     edit_notify: Arc<Notify>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -578,6 +586,395 @@ fn export_all_md_cmd(
     export_all_markdown(&state.store, &output_dir, fid).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn import_raw_dir_cmd(
+    state: State<'_, DesktopState>,
+    path: String,
+) -> Result<ImportReport, String> {
+    let report = import_raw_dir(&state.store, &path).map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(report)
+}
+
+#[tauri::command]
+fn import_markdown_cmd(
+    state: State<'_, DesktopState>,
+    path: String,
+    folder_id: Option<String>,
+) -> Result<ImportReport, String> {
+    let fid = parse_opt_id(folder_id)?;
+    let report = import_markdown(&state.store, &path, fid).map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(report)
+}
+
+#[tauri::command]
+fn import_markdown_frontmatter_cmd(
+    state: State<'_, DesktopState>,
+    path: String,
+    folder_id: Option<String>,
+) -> Result<ImportReport, String> {
+    let fid = parse_opt_id(folder_id)?;
+    let report =
+        import_markdown_frontmatter(&state.store, &path, fid).map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(report)
+}
+
+#[tauri::command]
+fn import_obsidian_vault_cmd(
+    state: State<'_, DesktopState>,
+    path: String,
+    folder_id: Option<String>,
+) -> Result<ImportReport, String> {
+    let fid = parse_opt_id(folder_id)?;
+    let report = import_obsidian_vault(&state.store, &path, fid).map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(report)
+}
+
+#[tauri::command]
+fn import_enex_cmd(
+    state: State<'_, DesktopState>,
+    path: String,
+    folder_id: Option<String>,
+    as_html: bool,
+) -> Result<ImportReport, String> {
+    let fid = parse_opt_id(folder_id)?;
+    let report = import_enex(&state.store, &path, fid, as_html).map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(report)
+}
+
+#[tauri::command]
+fn import_html_cmd(
+    state: State<'_, DesktopState>,
+    path: String,
+    folder_id: Option<String>,
+) -> Result<ImportReport, String> {
+    let fid = parse_opt_id(folder_id)?;
+    let report = import_html(&state.store, &path, fid).map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(report)
+}
+
+#[tauri::command]
+fn import_txt_cmd(
+    state: State<'_, DesktopState>,
+    path: String,
+    folder_id: Option<String>,
+) -> Result<ImportReport, String> {
+    let fid = parse_opt_id(folder_id)?;
+    let report = import_txt(&state.store, &path, fid).map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(report)
+}
+
+fn parse_export_scope(
+    folder_id: Option<String>,
+    note_id: Option<String>,
+) -> Result<ExportScope, String> {
+    if let Some(nid) = parse_opt_id(note_id)? {
+        return Ok(ExportScope::Note(nid));
+    }
+    if let Some(fid) = parse_opt_id(folder_id)? {
+        return Ok(ExportScope::Folder(fid));
+    }
+    Ok(ExportScope::All)
+}
+
+fn read_userstyle_css(data_dir: &Path) -> String {
+    std::fs::read_to_string(data_dir.join("userstyle.css")).unwrap_or_default()
+}
+
+#[tauri::command]
+fn export_jex_cmd(
+    state: State<'_, DesktopState>,
+    dest_file: String,
+    folder_id: Option<String>,
+    note_id: Option<String>,
+) -> Result<ExportReport, String> {
+    let scope = parse_export_scope(folder_id, note_id)?;
+    export_jex(&state.store, &dest_file, scope).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn export_raw_dir_cmd(
+    state: State<'_, DesktopState>,
+    output_dir: String,
+    folder_id: Option<String>,
+    note_id: Option<String>,
+) -> Result<ExportReport, String> {
+    let scope = parse_export_scope(folder_id, note_id)?;
+    export_raw_dir(&state.store, &output_dir, scope).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn export_note_md_frontmatter_cmd(
+    state: State<'_, DesktopState>,
+    note_id: String,
+    output_dir: String,
+) -> Result<ExportReport, String> {
+    let nid = parse_id(&note_id)?;
+    export_note_markdown_frontmatter(&state.store, nid, &output_dir).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn export_all_md_frontmatter_cmd(
+    state: State<'_, DesktopState>,
+    output_dir: String,
+    folder_id: Option<String>,
+) -> Result<ExportReport, String> {
+    let fid = parse_opt_id(folder_id)?;
+    export_all_markdown_frontmatter(&state.store, &output_dir, fid).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn export_html_file_cmd(
+    state: State<'_, DesktopState>,
+    note_id: String,
+    dest_file: String,
+) -> Result<ExportReport, String> {
+    let nid = parse_id(&note_id)?;
+    let settings = state.store.get_settings().unwrap_or_default();
+    let custom_css = read_userstyle_css(&state.data_dir);
+    export_html_file(
+        &state.store,
+        nid,
+        &dest_file,
+        &settings.markdown,
+        &custom_css,
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn export_html_dir_cmd(
+    state: State<'_, DesktopState>,
+    output_dir: String,
+    folder_id: Option<String>,
+    note_id: Option<String>,
+) -> Result<ExportReport, String> {
+    let scope = parse_export_scope(folder_id, note_id)?;
+    let settings = state.store.get_settings().unwrap_or_default();
+    let custom_css = read_userstyle_css(&state.data_dir);
+    export_html_dir(
+        &state.store,
+        &output_dir,
+        scope,
+        &settings.markdown,
+        &custom_css,
+    )
+    .map_err(|e| e.to_string())
+}
+
+// ============================================================================
+// Tools: Attachments Manager, Diagnostics, Custom CSS, Maintenance
+// ============================================================================
+
+#[tauri::command]
+fn list_resources_with_usage(state: State<'_, DesktopState>) -> Result<Vec<ResourceUsage>, String> {
+    state
+        .store
+        .list_resources_with_usage()
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_resource_cmd(state: State<'_, DesktopState>, id: String) -> Result<(), String> {
+    let rid = parse_id(&id)?;
+    state
+        .store
+        .delete_resource(rid)
+        .map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct SyncDiagnosticsDto {
+    #[serde(flatten)]
+    inner: SyncDiagnostics,
+    data_dir: String,
+    db_size_bytes: u64,
+}
+
+#[tauri::command]
+fn get_sync_diagnostics(state: State<'_, DesktopState>) -> Result<SyncDiagnosticsDto, String> {
+    let inner = state.store.sync_diagnostics().map_err(|e| e.to_string())?;
+    let db_size_bytes = std::fs::metadata(state.data_dir.join("jotlite.db"))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    Ok(SyncDiagnosticsDto {
+        inner,
+        data_dir: state.data_dir.to_string_lossy().to_string(),
+        db_size_bytes,
+    })
+}
+
+#[tauri::command]
+fn get_app_data_dir(state: State<'_, DesktopState>) -> String {
+    state.data_dir.to_string_lossy().to_string()
+}
+
+#[tauri::command]
+fn open_app_data_dir(state: State<'_, DesktopState>) -> Result<(), String> {
+    open_path_in_os(&state.data_dir)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CustomCssBundle {
+    userchrome: String,
+    userstyle: String,
+}
+
+#[tauri::command]
+fn get_custom_css(state: State<'_, DesktopState>) -> Result<CustomCssBundle, String> {
+    let userchrome =
+        std::fs::read_to_string(state.data_dir.join("userchrome.css")).unwrap_or_default();
+    let userstyle =
+        std::fs::read_to_string(state.data_dir.join("userstyle.css")).unwrap_or_default();
+    Ok(CustomCssBundle {
+        userchrome,
+        userstyle,
+    })
+}
+
+#[tauri::command]
+fn save_custom_css(
+    state: State<'_, DesktopState>,
+    kind: String,
+    content: String,
+) -> Result<(), String> {
+    let filename = match kind.as_str() {
+        "userchrome" => "userchrome.css",
+        "userstyle" => "userstyle.css",
+        _ => return Err("未知的自定义样式类型".to_string()),
+    };
+    std::fs::create_dir_all(&state.data_dir).map_err(|e| e.to_string())?;
+    std::fs::write(state.data_dir.join(filename), content.as_bytes()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn open_custom_css_external(
+    state: State<'_, DesktopState>,
+    kind: String,
+) -> Result<String, String> {
+    let filename = match kind.as_str() {
+        "userchrome" => "userchrome.css",
+        "userstyle" => "userstyle.css",
+        _ => return Err("未知的自定义样式类型".to_string()),
+    };
+    std::fs::create_dir_all(&state.data_dir).map_err(|e| e.to_string())?;
+    let target = state.data_dir.join(filename);
+    if !target.exists() {
+        let header = if kind == "userchrome" {
+            "/* JotLite custom UI styles (userchrome.css) */\n"
+        } else {
+            "/* JotLite custom rendered Markdown styles (userstyle.css) */\n"
+        };
+        std::fs::write(&target, header).map_err(|e| e.to_string())?;
+    }
+    open_path_in_os(&target)?;
+    Ok(target.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn prune_revisions_now(state: State<'_, DesktopState>, days: u64) -> Result<usize, String> {
+    state
+        .store
+        .prune_revisions(days, 200)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn prune_trash_now(state: State<'_, DesktopState>, days: u64) -> Result<usize, String> {
+    state.store.prune_trash(days).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn check_sync_config(settings: AppSettings) -> Result<String, String> {
+    let net = NetOptions::from_settings(&settings);
+    match settings.effective_sync_target() {
+        "webdav" => {
+            let client = WebDavSyncClient::new(
+                &settings.webdav_url,
+                &settings.webdav_username,
+                &settings.webdav_password,
+                net,
+            )
+            .map_err(|e| e.to_string())?;
+            client.check_config().await.map_err(|e| e.to_string())
+        }
+        "jot_server" => {
+            if settings.server_url.trim().is_empty() || settings.auth_token.trim().is_empty() {
+                return Err("请先填写服务器地址并登录账号".to_string());
+            }
+            let client =
+                SyncClient::with_net_options(&settings.server_url, &settings.auth_token, net)
+                    .map_err(|e| e.to_string())?;
+            client.check_config().await.map_err(|e| e.to_string())
+        }
+        _ => Err("当前同步目标已设为“无”".to_string()),
+    }
+}
+
+#[tauri::command]
+async fn requeue_all_for_upload(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<SyncReport, String> {
+    state
+        .store
+        .requeue_all_for_upload()
+        .map_err(|e| e.to_string())?;
+    run_sync_once(&app, &state.store, &state.sync_lock).await
+}
+
+#[tauri::command]
+async fn clear_local_data_for_resync(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+) -> Result<SyncReport, String> {
+    state
+        .store
+        .clear_local_data_for_resync()
+        .map_err(|e| e.to_string())?;
+    run_sync_once(&app, &state.store, &state.sync_lock).await
+}
+
+fn open_path_in_os(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", &path.to_string_lossy()])
+            .spawn()
+            .map_err(|e| format!("无法打开路径: {e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(path)
+            .spawn()
+            .map_err(|e| format!("无法打开路径: {e}"))?;
+        Ok(())
+    }
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(path)
+            .spawn()
+            .map_err(|e| format!("无法打开路径: {e}"))?;
+        Ok(())
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = path;
+        Err("仅桌面端支持打开本地路径".to_string())
+    }
+}
+
 // ============================================================================
 // Note Revision History (P3)
 // ============================================================================
@@ -703,8 +1100,9 @@ fn search(
 }
 
 #[tauri::command]
-fn render_markdown_cmd(markdown: String) -> RenderedMarkdown {
-    render_markdown(&markdown)
+fn render_markdown_cmd(state: State<'_, DesktopState>, markdown: String) -> RenderedMarkdown {
+    let settings = state.store.get_settings().unwrap_or_default();
+    render_markdown_with_options(&markdown, &settings.markdown)
 }
 
 #[tauri::command]
@@ -731,6 +1129,10 @@ async fn set_settings(
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
+        desktop_sys::configure_tray(&app, settings.show_tray_icon);
+        if let Err(err) = desktop_sys::apply_global_hotkey(&app, &settings.global_hotkey) {
+            warn!(error = %err, "failed to apply global hotkey");
+        }
         let _ = state
             .clipper
             .reconfigure(
@@ -896,8 +1298,11 @@ async fn open_in_external_editor(
         let custom_editor = settings.external_editor_path.trim().to_string();
 
         if !custom_editor.is_empty() {
-            std::process::Command::new(&custom_editor)
-                .arg(&file_path)
+            let mut cmd = std::process::Command::new(&custom_editor);
+            for arg in settings.external_editor_args.split_whitespace() {
+                cmd.arg(arg);
+            }
+            cmd.arg(&file_path)
                 .spawn()
                 .map_err(|e| format!("无法启动外部编辑器 ({custom_editor}): {e}"))?;
         } else {
@@ -1152,19 +1557,43 @@ async fn run_sync_once(
 ) -> Result<SyncReport, String> {
     let _guard = sync_lock.lock().await;
     let settings = store.get_settings().map_err(|e| e.to_string())?;
-    if settings.server_url.trim().is_empty() || settings.auth_token.trim().is_empty() {
-        return Err("尚未配置同步服务器或登录账号".to_string());
-    }
-
-    let client =
-        SyncClient::new(&settings.server_url, &settings.auth_token).map_err(|e| e.to_string())?;
+    let net = NetOptions::from_settings(&settings);
+    let target = settings.effective_sync_target().to_string();
 
     let app_clone = app.clone();
-    let result = client
-        .sync_once(store, move |progress| {
-            let _ = app_clone.emit("sync-progress", &progress);
-        })
-        .await;
+    let result = match target.as_str() {
+        "webdav" => {
+            if settings.webdav_url.trim().is_empty() {
+                return Err("尚未配置 WebDAV 地址".to_string());
+            }
+            let client = WebDavSyncClient::new(
+                &settings.webdav_url,
+                &settings.webdav_username,
+                &settings.webdav_password,
+                net,
+            )
+            .map_err(|e| e.to_string())?;
+            client
+                .sync(store, move |progress| {
+                    let _ = app_clone.emit("sync-progress", &progress);
+                })
+                .await
+        }
+        "jot_server" => {
+            if settings.server_url.trim().is_empty() || settings.auth_token.trim().is_empty() {
+                return Err("尚未配置同步服务器或登录账号".to_string());
+            }
+            let client =
+                SyncClient::with_net_options(&settings.server_url, &settings.auth_token, net)
+                    .map_err(|e| e.to_string())?;
+            client
+                .sync_once(store, move |progress| {
+                    let _ = app_clone.emit("sync-progress", &progress);
+                })
+                .await
+        }
+        _ => return Err("当前未启用同步目标（请在“选项 → 同步”中配置）".to_string()),
+    };
 
     match result {
         Ok(report) => Ok(report),
@@ -1193,8 +1622,17 @@ fn spawn_background_sync(
         loop {
             let interval_secs = store
                 .get_settings()
-                .map(|s| s.sync_interval_secs.max(30))
+                .map(|s| s.sync_interval_secs)
                 .unwrap_or(300);
+
+            if interval_secs == 0 {
+                // Auto-sync disabled; wait for edit notification or check again later.
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(60)) => continue,
+                    _ = edit_notify.notified() => continue,
+                }
+            }
+            let interval_secs = interval_secs.max(30);
 
             let wait_secs = if consecutive_failures == 0 {
                 interval_secs
@@ -1219,7 +1657,13 @@ fn spawn_background_sync(
 
             let configured = store
                 .get_settings()
-                .map(|s| !s.server_url.trim().is_empty() && !s.auth_token.trim().is_empty())
+                .map(|s| match s.effective_sync_target() {
+                    "webdav" => !s.webdav_url.trim().is_empty(),
+                    "jot_server" => {
+                        !s.server_url.trim().is_empty() && !s.auth_token.trim().is_empty()
+                    }
+                    _ => false,
+                })
                 .unwrap_or(false);
             if !configured {
                 consecutive_failures = 0;
@@ -1294,8 +1738,29 @@ pub fn run() {
         )
         .try_init();
 
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
+    let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if !desktop_sys::is_force_quit() {
+                    if let Some(state) = window.app_handle().try_state::<DesktopState>() {
+                        let hide_to_tray = state
+                            .store
+                            .get_settings()
+                            .map(|s| s.show_tray_icon)
+                            .unwrap_or(false);
+                        if hide_to_tray {
+                            api.prevent_close();
+                            let _ = window.hide();
+                        }
+                    }
+                }
+            }
+        });
+
+    builder
         .setup(|app| {
             let data_dir = app
                 .path()
@@ -1314,6 +1779,31 @@ pub fn run() {
             let edit_notify = Arc::new(Notify::new());
             let initial_settings = ensure_clipper_token(&store);
 
+            // Background startup maintenance: prune expired trash & revisions per user settings.
+            {
+                let store_m = store.clone();
+                let trash_auto = initial_settings.trash_auto_delete;
+                let trash_ttl = initial_settings.trash_ttl_days.max(1) as u64;
+                let rev_enabled = initial_settings.revision_enabled;
+                let rev_ttl = initial_settings.revision_ttl_days.max(1) as u64;
+                tauri::async_runtime::spawn_blocking(move || {
+                    if trash_auto {
+                        if let Ok(n) = store_m.prune_trash(trash_ttl) {
+                            if n > 0 {
+                                info!(purged = n, "pruned expired trashed notes");
+                            }
+                        }
+                    }
+                    if rev_enabled {
+                        if let Ok(n) = store_m.prune_revisions(rev_ttl, 200) {
+                            if n > 0 {
+                                info!(pruned = n, "pruned expired note revisions");
+                            }
+                        }
+                    }
+                });
+            }
+
             spawn_background_sync(
                 app.handle().clone(),
                 store.clone(),
@@ -1323,6 +1813,21 @@ pub fn run() {
 
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             let clipper = {
+                desktop_sys::configure_tray(app.handle(), initial_settings.show_tray_icon);
+                if initial_settings.show_tray_icon && initial_settings.start_minimized {
+                    if let Some(win) = app.get_webview_window("main") {
+                        let _ = win.hide();
+                    }
+                }
+                if !initial_settings.global_hotkey.trim().is_empty() {
+                    if let Err(err) = desktop_sys::apply_global_hotkey(
+                        app.handle(),
+                        &initial_settings.global_hotkey,
+                    ) {
+                        warn!(error = %err, "failed to register startup global hotkey");
+                    }
+                }
+
                 let ctrl = Arc::new(ClipperController::new());
                 let ctrl_bg = ctrl.clone();
                 let handle = app.handle().clone();
@@ -1343,6 +1848,7 @@ pub fn run() {
 
             app.manage(DesktopState {
                 store,
+                data_dir,
                 sync_lock,
                 edit_notify,
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1389,8 +1895,34 @@ pub fn run() {
             save_resource_as,
             import_jex_cmd,
             import_joplin_db_cmd,
+            import_raw_dir_cmd,
+            import_markdown_cmd,
+            import_markdown_frontmatter_cmd,
+            import_obsidian_vault_cmd,
+            import_enex_cmd,
+            import_html_cmd,
+            import_txt_cmd,
             export_note_md_cmd,
             export_all_md_cmd,
+            export_jex_cmd,
+            export_raw_dir_cmd,
+            export_note_md_frontmatter_cmd,
+            export_all_md_frontmatter_cmd,
+            export_html_file_cmd,
+            export_html_dir_cmd,
+            list_resources_with_usage,
+            delete_resource_cmd,
+            get_sync_diagnostics,
+            get_app_data_dir,
+            open_app_data_dir,
+            get_custom_css,
+            save_custom_css,
+            open_custom_css_external,
+            prune_revisions_now,
+            prune_trash_now,
+            check_sync_config,
+            requeue_all_for_upload,
+            clear_local_data_for_resync,
             list_revisions,
             get_revision,
             create_revision_snapshot,

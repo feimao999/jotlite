@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import Icon from './Icon.svelte';
+  import { formatDate, formatDateTime } from '../dateFormat';
   import type { NoteSort, NoteSummary, SearchHit, TrashedNoteSummary } from '../types';
 
   interface Props {
@@ -12,6 +13,10 @@
     selectedNoteId: string | null;
     sort: NoteSort;
     density?: 'compact' | 'detailed';
+    showSortButtons?: boolean;
+    showCheckboxChart?: boolean;
+    dateFormat?: string;
+    timeFormat?: string;
     t: (key: string, vars?: Record<string, string | number>) => string;
     onSearchChange: (q: string) => void;
     onSortChange: (sort: NoteSort) => void;
@@ -34,6 +39,10 @@
     selectedNoteId,
     sort,
     density = 'compact',
+    showSortButtons = true,
+    showCheckboxChart = true,
+    dateFormat = 'YYYY-MM-DD',
+    timeFormat = 'HH:mm',
     t,
     onSearchChange,
     onSortChange,
@@ -114,17 +123,11 @@
   }
 
   function formatTime(ms: number): string {
-    const d = new Date(ms);
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    const hh = String(d.getHours()).padStart(2, '0');
-    const min = String(d.getMinutes()).padStart(2, '0');
-    return `${mm}-${dd} ${hh}:${min}`;
+    return formatDateTime(ms, dateFormat, timeFormat);
   }
 
   function formatDateShort(ms: number): string {
-    const d = new Date(ms);
-    return `${d.getMonth() + 1}/${d.getDate()}`;
+    return formatDate(ms, dateFormat);
   }
 </script>
 
@@ -185,7 +188,7 @@
           {/if}
         </div>
 
-        {#if !isSearching}
+        {#if !isSearching && showSortButtons}
           <div class="sort-pair">
             <button
               type="button"

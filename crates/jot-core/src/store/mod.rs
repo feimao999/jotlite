@@ -17,49 +17,235 @@ use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use serde::{Deserialize, Serialize};
 
 use crate::crypto::KeyRing;
+use crate::render::MarkdownRenderOptions;
 use crate::{CoreError, CoreResult};
 
 const SCHEMA_SQL: &str = include_str!("schema.sql");
 pub const CONFLICTS_FOLDER_TITLE: &str = "冲突";
 const KV_SYNC_CURSOR: &str = "sync_cursor";
 const KV_CONFLICTS_FOLDER_ID: &str = "conflicts_folder_id";
-const KV_SETTINGS: &str = "app_settings";
+pub(super) const KV_SETTINGS: &str = "app_settings";
 
 /// User-facing application settings stored in the local `kv` table.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppSettings {
+    // --- Sync Target & Credentials ---
+    /// `"none"` | `"jot_server"` | `"webdav"`
+    #[serde(default)]
+    pub sync_target: String,
     #[serde(default)]
     pub server_url: String,
     #[serde(default)]
     pub email: String,
     #[serde(default)]
     pub auth_token: String,
+    #[serde(default)]
+    pub webdav_url: String,
+    #[serde(default)]
+    pub webdav_username: String,
+    #[serde(default)]
+    pub webdav_password: String,
     #[serde(default = "default_sync_interval")]
     pub sync_interval_secs: u64,
-    #[serde(default = "default_theme")]
-    pub theme: String,
+    /// `"always"` | `"auto"` | `"manual"`
+    #[serde(default = "default_resource_download_mode")]
+    pub sync_resource_download_mode: String,
+    #[serde(default = "default_max_concurrent_connections")]
+    pub sync_max_concurrent_connections: u8,
+    #[serde(default = "default_true")]
+    pub sync_wipe_out_fail_safe: bool,
+    #[serde(default)]
+    pub net_ignore_tls_errors: bool,
+    #[serde(default)]
+    pub net_proxy_enabled: bool,
+    #[serde(default)]
+    pub net_proxy_url: String,
+    #[serde(default = "default_proxy_timeout")]
+    pub net_proxy_timeout_secs: u64,
+    #[serde(default)]
+    pub encryption_allow_unencrypted_uploads: bool,
+
+    // --- General ---
     #[serde(default = "default_locale")]
     pub locale: String,
+    #[serde(default = "default_date_format")]
+    pub date_format: String,
+    #[serde(default = "default_time_format")]
+    pub time_format: String,
+    #[serde(default)]
+    pub external_editor_path: String,
+    #[serde(default)]
+    pub external_editor_args: String,
+    #[serde(default = "default_true")]
+    pub trash_auto_delete: bool,
+    #[serde(default = "default_ttl_days")]
+    pub trash_ttl_days: u32,
+    #[serde(default = "default_pdf_page_size")]
+    pub export_pdf_page_size: String,
+    #[serde(default = "default_pdf_orientation")]
+    pub export_pdf_page_orientation: String,
+
+    // --- Application (Desktop) ---
+    #[serde(default = "default_true")]
+    pub show_tray_icon: bool,
+    #[serde(default)]
+    pub start_minimized: bool,
+    #[serde(default)]
+    pub global_hotkey: String,
+
+    // --- Appearance ---
+    /// `"light"` | `"dark"` | `"dracula"` | `"solarized-light"` | `"solarized-dark"` | `"nord"` | `"aritim-dark"` | `"oled-dark"` (also accepts legacy `"system"`)
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    #[serde(default)]
+    pub theme_auto_detect: bool,
+    #[serde(default = "default_light_theme")]
+    pub preferred_light_theme: String,
+    #[serde(default = "default_dark_theme")]
+    pub preferred_dark_theme: String,
+    #[serde(default = "default_true")]
+    pub show_sort_order_buttons: bool,
+    #[serde(default = "default_true")]
+    pub show_checkbox_completion_chart: bool,
+    #[serde(default)]
+    pub viewer_font_family: String,
+    /// `"default"` | `"compact"` | `"wide"`
+    #[serde(default = "default_scrollbar_size")]
+    pub scrollbar_size: String,
+
+    // --- Editor ---
+    #[serde(default = "default_editor_font_size")]
+    pub editor_font_size: u16,
+    #[serde(default)]
+    pub editor_monospace_font: String,
+    /// `0` = full width, otherwise px (e.g. 600, 800, 960)
+    #[serde(default)]
+    pub editor_max_width: u16,
+    #[serde(default = "default_true")]
+    pub editor_auto_matching_braces: bool,
+    #[serde(default = "default_true")]
+    pub editor_highlight_active_line: bool,
+    #[serde(default)]
+    pub editor_spellcheck: bool,
+    #[serde(default = "default_true")]
+    pub editor_word_wrap: bool,
+    #[serde(default)]
+    pub editor_line_numbers: bool,
+    #[serde(default = "default_true")]
+    pub editor_enable_text_patterns: bool,
+    #[serde(default)]
+    pub editor_paste_preserve_colors: bool,
+
+    // --- Markdown Plugins ---
+    #[serde(default)]
+    pub markdown: MarkdownRenderOptions,
+
+    // --- Note & History ---
+    /// `"title"` | `"body"`
+    #[serde(default = "default_focus_title")]
+    pub new_note_focus: String,
+    /// `"title"` | `"body"`
+    #[serde(default = "default_focus_title")]
+    pub new_todo_focus: String,
+    /// `"never"` | `"always"` | `"ask"`
+    #[serde(default = "default_image_resizing")]
+    pub image_resizing: String,
+    #[serde(default = "default_image_max_dimension")]
+    pub image_max_dimension: u16,
+    #[serde(default = "default_true")]
+    pub notes_show_note_link_icon: bool,
+    #[serde(default = "default_true")]
+    pub revision_enabled: bool,
+    #[serde(default = "default_ttl_days")]
+    pub revision_ttl_days: u32,
+
+    // --- Web Clipper ---
     #[serde(default = "default_clipper_enabled")]
     pub clipper_enabled: bool,
     #[serde(default = "default_clipper_port")]
     pub clipper_port: u16,
     #[serde(default)]
     pub clipper_token: String,
+
+    // --- Keyboard Shortcuts ---
     #[serde(default)]
-    pub external_editor_path: String,
+    pub custom_keymaps: HashMap<String, String>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_sync_interval() -> u64 {
     300
 }
 
+fn default_resource_download_mode() -> String {
+    "always".to_string()
+}
+
+fn default_max_concurrent_connections() -> u8 {
+    5
+}
+
+fn default_proxy_timeout() -> u64 {
+    60
+}
+
 fn default_theme() -> String {
-    "system".to_string()
+    "light".to_string()
+}
+
+fn default_light_theme() -> String {
+    "light".to_string()
+}
+
+fn default_dark_theme() -> String {
+    "dark".to_string()
 }
 
 fn default_locale() -> String {
     "zh-CN".to_string()
+}
+
+fn default_date_format() -> String {
+    "YYYY-MM-DD".to_string()
+}
+
+fn default_time_format() -> String {
+    "HH:mm".to_string()
+}
+
+fn default_ttl_days() -> u32 {
+    90
+}
+
+fn default_pdf_page_size() -> String {
+    "A4".to_string()
+}
+
+fn default_pdf_orientation() -> String {
+    "portrait".to_string()
+}
+
+fn default_scrollbar_size() -> String {
+    "default".to_string()
+}
+
+fn default_editor_font_size() -> u16 {
+    14
+}
+
+fn default_focus_title() -> String {
+    "title".to_string()
+}
+
+fn default_image_resizing() -> String {
+    "never".to_string()
+}
+
+fn default_image_max_dimension() -> u16 {
+    1920
 }
 
 fn default_clipper_enabled() -> bool {
@@ -73,18 +259,120 @@ fn default_clipper_port() -> u16 {
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
+            sync_target: String::new(),
             server_url: String::new(),
             email: String::new(),
             auth_token: String::new(),
+            webdav_url: String::new(),
+            webdav_username: String::new(),
+            webdav_password: String::new(),
             sync_interval_secs: default_sync_interval(),
-            theme: default_theme(),
+            sync_resource_download_mode: default_resource_download_mode(),
+            sync_max_concurrent_connections: default_max_concurrent_connections(),
+            sync_wipe_out_fail_safe: true,
+            net_ignore_tls_errors: false,
+            net_proxy_enabled: false,
+            net_proxy_url: String::new(),
+            net_proxy_timeout_secs: default_proxy_timeout(),
+            encryption_allow_unencrypted_uploads: false,
             locale: default_locale(),
+            date_format: default_date_format(),
+            time_format: default_time_format(),
+            external_editor_path: String::new(),
+            external_editor_args: String::new(),
+            trash_auto_delete: true,
+            trash_ttl_days: default_ttl_days(),
+            export_pdf_page_size: default_pdf_page_size(),
+            export_pdf_page_orientation: default_pdf_orientation(),
+            show_tray_icon: true,
+            start_minimized: false,
+            global_hotkey: String::new(),
+            theme: default_theme(),
+            theme_auto_detect: false,
+            preferred_light_theme: default_light_theme(),
+            preferred_dark_theme: default_dark_theme(),
+            show_sort_order_buttons: true,
+            show_checkbox_completion_chart: true,
+            viewer_font_family: String::new(),
+            scrollbar_size: default_scrollbar_size(),
+            editor_font_size: default_editor_font_size(),
+            editor_monospace_font: String::new(),
+            editor_max_width: 0,
+            editor_auto_matching_braces: true,
+            editor_highlight_active_line: true,
+            editor_spellcheck: false,
+            editor_word_wrap: true,
+            editor_line_numbers: false,
+            editor_enable_text_patterns: true,
+            editor_paste_preserve_colors: false,
+            markdown: MarkdownRenderOptions::default(),
+            new_note_focus: default_focus_title(),
+            new_todo_focus: default_focus_title(),
+            image_resizing: default_image_resizing(),
+            image_max_dimension: default_image_max_dimension(),
+            notes_show_note_link_icon: true,
+            revision_enabled: true,
+            revision_ttl_days: default_ttl_days(),
             clipper_enabled: default_clipper_enabled(),
             clipper_port: default_clipper_port(),
             clipper_token: String::new(),
-            external_editor_path: String::new(),
+            custom_keymaps: HashMap::new(),
         }
     }
+}
+
+impl AppSettings {
+    /// Resolves effective sync target, migrating legacy settings that had `server_url` set.
+    pub fn effective_sync_target(&self) -> &str {
+        match self.sync_target.as_str() {
+            "none" => "none",
+            "webdav" => "webdav",
+            "jot_server" => "jot_server",
+            _ => {
+                if !self.webdav_url.trim().is_empty() && self.server_url.trim().is_empty() {
+                    "webdav"
+                } else if !self.server_url.trim().is_empty() {
+                    "jot_server"
+                } else {
+                    "none"
+                }
+            }
+        }
+    }
+}
+
+/// Lightweight note reference attached to a resource usage entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceNoteRef {
+    pub id: JotId,
+    pub title: String,
+}
+
+/// Attachment entry with referencing notes, for the "Note attachments..." manager.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceUsage {
+    pub resource: Resource,
+    pub has_blob: bool,
+    pub referenced_by: Vec<ResourceNoteRef>,
+}
+
+/// Local database & sync diagnostics for Tools -> Synchronisation status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncDiagnostics {
+    pub sync_target: String,
+    pub folders: usize,
+    pub notes: usize,
+    pub todos: usize,
+    pub tags: usize,
+    pub resources: usize,
+    pub revisions: usize,
+    pub trashed_notes: usize,
+    pub conflicts: usize,
+    pub dirty_items: usize,
+    pub sync_cursor: i64,
+    pub e2ee_enabled: bool,
+    pub e2ee_unlocked: bool,
+    pub total_resource_bytes: u64,
 }
 
 /// Partial update payload for editing an existing note.
@@ -856,7 +1144,18 @@ impl Store {
     pub fn get_settings(&self) -> CoreResult<AppSettings> {
         let conn = self.lock()?;
         match get_kv_tx(&conn, KV_SETTINGS)? {
-            Some(raw) => Ok(serde_json::from_str(&raw)?),
+            Some(raw) => {
+                let mut s: AppSettings = serde_json::from_str(&raw)?;
+                // Normalize legacy `"system"` theme to `theme_auto_detect = true`.
+                if s.theme == "system" {
+                    s.theme_auto_detect = true;
+                    s.theme = s.preferred_light_theme.clone();
+                }
+                if s.sync_target.is_empty() {
+                    s.sync_target = s.effective_sync_target().to_string();
+                }
+                Ok(s)
+            }
             None => Ok(AppSettings::default()),
         }
     }

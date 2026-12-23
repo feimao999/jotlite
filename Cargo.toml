@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/feimao999/jotlite"
@@ -44,6 +44,7 @@ tar = "0.4"
 aes-gcm = "0.10"
 base64 = "0.22"
 zeroize = { version = "1", features = ["derive"] }
+quick-xml = "0.42"
 
 [profile.release]
 opt-level = "s"

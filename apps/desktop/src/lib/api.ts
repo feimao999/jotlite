@@ -26,6 +26,7 @@ import type {
   AppSettings,
   AuthProvidersResponse,
   ClipperStatus,
+  CustomCssBundle,
   E2eeStatus,
   ExportReport,
   FolderSummary,
@@ -38,10 +39,12 @@ import type {
   RenderedMarkdown,
   Resource,
   ResourceBlobDto,
+  ResourceUsage,
   Revision,
   RevisionSummary,
   SearchHit,
   ShareInfo,
+  SyncDiagnostics,
   SyncProgress,
   SyncReport,
   Tag,
@@ -235,6 +238,53 @@ export async function importJoplinDb(path: string): Promise<ImportReport> {
   return invoke<ImportReport>('import_joplin_db_cmd', { path });
 }
 
+export async function importRawDir(path: string): Promise<ImportReport> {
+  return invoke<ImportReport>('import_raw_dir_cmd', { path });
+}
+
+export async function importMarkdown(
+  path: string,
+  folderId: string | null = null,
+): Promise<ImportReport> {
+  return invoke<ImportReport>('import_markdown_cmd', { path, folderId });
+}
+
+export async function importMarkdownFrontmatter(
+  path: string,
+  folderId: string | null = null,
+): Promise<ImportReport> {
+  return invoke<ImportReport>('import_markdown_frontmatter_cmd', { path, folderId });
+}
+
+export async function importObsidianVault(
+  path: string,
+  folderId: string | null = null,
+): Promise<ImportReport> {
+  return invoke<ImportReport>('import_obsidian_vault_cmd', { path, folderId });
+}
+
+export async function importEnex(
+  path: string,
+  asHtml = false,
+  folderId: string | null = null,
+): Promise<ImportReport> {
+  return invoke<ImportReport>('import_enex_cmd', { path, folderId, asHtml });
+}
+
+export async function importHtml(
+  path: string,
+  folderId: string | null = null,
+): Promise<ImportReport> {
+  return invoke<ImportReport>('import_html_cmd', { path, folderId });
+}
+
+export async function importTxt(
+  path: string,
+  folderId: string | null = null,
+): Promise<ImportReport> {
+  return invoke<ImportReport>('import_txt_cmd', { path, folderId });
+}
+
 export async function exportNoteMd(noteId: string, outputDir: string): Promise<ExportReport> {
   return invoke<ExportReport>('export_note_md_cmd', { noteId, outputDir });
 }
@@ -244,6 +294,110 @@ export async function exportAllMd(
   folderId: string | null = null,
 ): Promise<ExportReport> {
   return invoke<ExportReport>('export_all_md_cmd', { outputDir, folderId });
+}
+
+export async function exportNoteMdFrontmatter(
+  noteId: string,
+  outputDir: string,
+): Promise<ExportReport> {
+  return invoke<ExportReport>('export_note_md_frontmatter_cmd', { noteId, outputDir });
+}
+
+export async function exportAllMdFrontmatter(
+  outputDir: string,
+  folderId: string | null = null,
+): Promise<ExportReport> {
+  return invoke<ExportReport>('export_all_md_frontmatter_cmd', { outputDir, folderId });
+}
+
+export async function exportJex(
+  destFile: string,
+  folderId: string | null = null,
+  noteId: string | null = null,
+): Promise<ExportReport> {
+  return invoke<ExportReport>('export_jex_cmd', { destFile, folderId, noteId });
+}
+
+export async function exportRawDir(
+  outputDir: string,
+  folderId: string | null = null,
+  noteId: string | null = null,
+): Promise<ExportReport> {
+  return invoke<ExportReport>('export_raw_dir_cmd', { outputDir, folderId, noteId });
+}
+
+export async function exportHtmlFile(noteId: string, destFile: string): Promise<ExportReport> {
+  return invoke<ExportReport>('export_html_file_cmd', { noteId, destFile });
+}
+
+export async function exportHtmlDir(
+  outputDir: string,
+  folderId: string | null = null,
+  noteId: string | null = null,
+): Promise<ExportReport> {
+  return invoke<ExportReport>('export_html_dir_cmd', { outputDir, folderId, noteId });
+}
+
+// Tools: Attachments, Diagnostics, Custom CSS, Sync Maintenance
+export async function listResourcesWithUsage(): Promise<ResourceUsage[]> {
+  return invoke<ResourceUsage[]>('list_resources_with_usage');
+}
+
+export async function deleteResource(id: string): Promise<void> {
+  return invoke<void>('delete_resource_cmd', { id });
+}
+
+export async function getSyncDiagnostics(): Promise<SyncDiagnostics> {
+  return invoke<SyncDiagnostics>('get_sync_diagnostics');
+}
+
+export async function getAppDataDir(): Promise<string> {
+  return invoke<string>('get_app_data_dir');
+}
+
+export async function openAppDataDir(): Promise<void> {
+  return invoke<void>('open_app_data_dir');
+}
+
+export async function getCustomCss(): Promise<CustomCssBundle> {
+  return invoke<CustomCssBundle>('get_custom_css');
+}
+
+export async function saveCustomCss(
+  kind: 'userchrome' | 'userstyle',
+  content: string,
+): Promise<void> {
+  return invoke<void>('save_custom_css', { kind, content });
+}
+
+export async function openCustomCssExternal(kind: 'userchrome' | 'userstyle'): Promise<string> {
+  return invoke<string>('open_custom_css_external', { kind });
+}
+
+export async function pruneRevisionsNow(days: number): Promise<number> {
+  return invoke<number>('prune_revisions_now', { days });
+}
+
+export async function pruneTrashNow(days: number): Promise<number> {
+  return invoke<number>('prune_trash_now', { days });
+}
+
+export async function checkSyncConfig(settings: AppSettings): Promise<string> {
+  return invoke<string>('check_sync_config', { settings });
+}
+
+export async function requeueAllForUpload(): Promise<SyncReport> {
+  return invoke<SyncReport>('requeue_all_for_upload');
+}
+
+export async function clearLocalDataForResync(): Promise<SyncReport> {
+  return invoke<SyncReport>('clear_local_data_for_resync');
+}
+
+export async function onTrayAction(handler: (action: string) => void): Promise<UnlistenFn> {
+  return listen<string>('tray-action', (event) => {
+    handler(event.payload);
+  });
 }
 
 // Note Revision History (P3)

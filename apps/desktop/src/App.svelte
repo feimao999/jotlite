@@ -9,28 +9,34 @@
   import WysiwygEditor from './lib/components/WysiwygEditor.svelte';
   import MarkdownPreview from './lib/components/MarkdownPreview.svelte';
   import SettingsModal from './lib/components/SettingsModal.svelte';
+  import AttachmentsModal from './lib/components/AttachmentsModal.svelte';
+  import SyncStatusModal from './lib/components/SyncStatusModal.svelte';
   import HistoryModal from './lib/components/HistoryModal.svelte';
   import ShareModal from './lib/components/ShareModal.svelte';
   import NotePropertiesModal from './lib/components/NotePropertiesModal.svelte';
   import Icon from './lib/components/Icon.svelte';
   import { computeTextStats } from './lib/textStats';
+  import { formatDateTime } from './lib/dateFormat';
+  import { getEffectiveAccelerator, matchesAccelerator } from './lib/keymap';
   import * as api from './lib/api';
   import { translate } from './i18n';
-  import type {
-    AppSettings,
-    E2eeStatus,
-    EditorMode,
-    FolderSummary,
-    FolderTreeItem,
-    Note,
-    NoteSort,
-    NoteSummary,
-    RenderedMarkdown,
-    SearchHit,
-    SidebarFilter,
-    Tag,
-    TagSummary,
-    TrashedNoteSummary,
+  import {
+    defaultAppSettings,
+    type AppSettings,
+    type E2eeStatus,
+    type EditorMode,
+    type FolderSummary,
+    type FolderTreeItem,
+    type Note,
+    type NoteSort,
+    type NoteSummary,
+    type RenderedMarkdown,
+    type SearchHit,
+    type SidebarFilter,
+    type Tag,
+    type TagSummary,
+    type ThemeId,
+    type TrashedNoteSummary,
   } from './lib/types';
 
   let folders = $state<FolderSummary[]>([]);
@@ -61,9 +67,12 @@
   let syncDone = $state(false);
   let syncStatusText = $state('');
   let showSettings = $state(false);
+  let showAttachments = $state(false);
+  let showSyncStatus = $state(false);
   let showHistory = $state(false);
   let showShare = $state(false);
   let showProperties = $state(false);
+  let titleInputEl: HTMLInputElement | undefined = $state();
   let propertiesRevisionCount = $state(0);
   let externalEditingIds = $state<string[]>([]);
   let infoDialog = $state<'shortcuts' | 'about' | null>(null);
@@ -110,18 +119,7 @@
   let noteListRef: { focusSearch: () => void } | undefined = $state();
   let workspaceEl: HTMLDivElement | undefined = $state();
 
-  let settings = $state<AppSettings>({
-    server_url: '',
-    email: '',
-    auth_token: '',
-    sync_interval_secs: 300,
-    theme: 'light',
-    locale: 'zh-CN',
-    clipper_enabled: true,
-    clipper_port: 41184,
-    clipper_token: '',
-    external_editor_path: '',
-  });
+  let settings = $state<AppSettings>(defaultAppSettings());
 
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
   let renderTimer: ReturnType<typeof setTimeout> | undefined;
@@ -140,8 +138,52 @@
     activeNote ? externalEditingIds.includes(activeNote.id) : false,
   );
 
-  function applyTheme(theme: AppSettings['theme']) {
-    document.documentElement.dataset.theme = theme;
+  function resolveActiveTheme(s: AppSettings): ThemeId {
+    if (s.theme_auto_detect || s.theme === 'system') {
+      const prefersDark =
+        typeof window !== 'undefined' &&
+        window.matchMedia('(prefers-color-scheme: dark)').matches;
+      return (prefersDark ? s.preferred_dark_theme : s.preferred_light_theme) as ThemeId;
+    }
+    return (s.theme || 'light') as ThemeId;
+  }
+
+  function applySettingsToDom(s: AppSettings) {
+    const root = document.documentElement;
+    root.dataset.theme = resolveActiveTheme(s);
+    root.dataset.scrollbar = s.scrollbar_size || 'default';
+    root.style.setProperty('--editor-font-size', `${s.editor_font_size || 14}px`);
+    root.style.setProperty(
+      '--editor-font-mono',
+      s.editor_monospace_font?.trim() ? s.editor_monospace_font.trim() : 'var(--font-mono)',
+    );
+    root.style.setProperty(
+      '--viewer-font-family',
+      s.viewer_font_family?.trim() ? s.viewer_font_family.trim() : 'var(--font-sans)',
+    );
+    root.style.setProperty(
+      '--editor-max-width',
+      s.editor_max_width && s.editor_max_width > 0 ? `${s.editor_max_width}px` : 'none',
+    );
+    // Keep dynamic @page print rule synced for PDF export
+    let pageStyle = document.getElementById('jotlite-print-page') as HTMLStyleElement | null;
+    if (!pageStyle) {
+      pageStyle = document.createElement('style');
+      pageStyle.id = 'jotlite-print-page';
+      document.head.appendChild(pageStyle);
+    }
+    pageStyle.textContent = `@page { size: ${s.export_pdf_page_size || 'A4'} ${s.export_pdf_page_orientation || 'portrait'}; margin: 16mm; }`;
+  }
+
+  function injectCustomCss(kind: 'userchrome' | 'userstyle', css: string) {
+    const id = kind === 'userchrome' ? 'jotlite-userchrome' : 'jotlite-userstyle';
+    let el = document.getElementById(id) as HTMLStyleElement | null;
+    if (!el) {
+      el = document.createElement('style');
+      el.id = id;
+      document.head.appendChild(el);
+    }
+    el.textContent = css || '';
   }
 
   function loadLayoutPrefs() {
@@ -203,9 +245,7 @@
   }
 
   function formatFullTimestamp(ms: number): string {
-    const d = new Date(ms);
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    return formatDateTime(ms, settings.date_format, settings.time_format);
   }
 
   async function loadCurrentList(): Promise<NoteSummary[]> {
@@ -478,12 +518,16 @@
     });
   }
 
-  async function handleSetTheme(nextTheme: AppSettings['theme']) {
-    applyTheme(nextTheme);
+  async function handleSetTheme(nextTheme: ThemeId | 'system') {
+    const updated: AppSettings =
+      nextTheme === 'system'
+        ? { ...settings, theme_auto_detect: true }
+        : { ...settings, theme_auto_detect: false, theme: nextTheme };
+    applySettingsToDom(updated);
     try {
-      settings = await api.setSettings({ ...settings, theme: nextTheme });
+      settings = await api.setSettings(updated);
     } catch {
-      settings = { ...settings, theme: nextTheme };
+      settings = updated;
     }
   }
 
@@ -564,6 +608,13 @@
     }
     await refreshAll(true);
     await selectNote(created.id);
+    queueMicrotask(() => {
+      if (settings.new_note_focus === 'body') {
+        editorRef?.focus?.();
+      } else {
+        titleInputEl?.focus();
+      }
+    });
   }
 
   async function handleCreateTodo() {
@@ -574,6 +625,13 @@
     }
     await refreshAll(true);
     await selectNote(created.id);
+    queueMicrotask(() => {
+      if (settings.new_todo_focus === 'body') {
+        editorRef?.focus?.();
+      } else {
+        titleInputEl?.focus();
+      }
+    });
   }
 
   async function handleToggleTodo(noteId: string) {
@@ -680,12 +738,60 @@
     tags = await api.listTags();
   }
 
+  async function maybeResizeImageFile(file: File): Promise<{ bytes: Uint8Array; mime: string }> {
+    const mode = settings.image_resizing;
+    const maxDim = Math.max(320, Number(settings.image_max_dimension) || 1920);
+    const origBytes = new Uint8Array(await file.arrayBuffer());
+    if (
+      mode === 'never' ||
+      !file.type.startsWith('image/') ||
+      file.type === 'image/svg+xml' ||
+      file.type === 'image/gif'
+    ) {
+      return { bytes: origBytes, mime: file.type || '' };
+    }
+    try {
+      const bitmap = await createImageBitmap(file);
+      const { width, height } = bitmap;
+      if (width <= maxDim && height <= maxDim) {
+        bitmap.close();
+        return { bytes: origBytes, mime: file.type };
+      }
+      if (
+        mode === 'ask' &&
+        !window.confirm(t('settings.confirmResizeImage', { name: file.name, max: maxDim }))
+      ) {
+        bitmap.close();
+        return { bytes: origBytes, mime: file.type };
+      }
+      const scale = maxDim / Math.max(width, height);
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(width * scale);
+      canvas.height = Math.round(height * scale);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        bitmap.close();
+        return { bytes: origBytes, mime: file.type };
+      }
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      bitmap.close();
+      const outMime = file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, outMime, 0.88),
+      );
+      if (!blob) return { bytes: origBytes, mime: file.type };
+      return { bytes: new Uint8Array(await blob.arrayBuffer()), mime: outMime };
+    } catch {
+      return { bytes: origBytes, mime: file.type || '' };
+    }
+  }
+
   async function handleAttachDroppedOrPastedFiles(files: FileList | File[]): Promise<string[]> {
     const snippets: string[] = [];
     for (const file of Array.from(files)) {
-      const buf = await file.arrayBuffer();
+      const { bytes, mime } = await maybeResizeImageFile(file);
       const name = file.name || `pasted-${Date.now()}.png`;
-      const res = await api.attachBytes(name, file.type || '', new Uint8Array(buf));
+      const res = await api.attachBytes(name, mime, bytes);
       const isImg = res.mime.startsWith('image/');
       snippets.push(isImg ? `![${res.filename}](:/${res.id})` : `[${res.filename}](:/${res.id})`);
     }
@@ -731,59 +837,219 @@
     }
   }
 
-  async function handleExportActiveNote() {
+  async function handleImportFormat(format: string) {
+    const targetFolderId = filter.kind === 'folder' ? filter.id : null;
+    try {
+      let rep;
+      switch (format) {
+        case 'jex': {
+          const p = await open({
+            multiple: false,
+            filters: [{ name: 'Joplin Export (.jex)', extensions: ['jex'] }],
+          });
+          if (!p || typeof p !== 'string') return;
+          rep = await api.importJex(p);
+          break;
+        }
+        case 'joplin_db': {
+          const p = await open({
+            multiple: false,
+            filters: [{ name: 'Joplin SQLite (database.sqlite)', extensions: ['sqlite', 'db'] }],
+          });
+          if (!p || typeof p !== 'string') return;
+          rep = await api.importJoplinDb(p);
+          break;
+        }
+        case 'raw': {
+          const p = await open({ directory: true, multiple: false });
+          if (!p || typeof p !== 'string') return;
+          rep = await api.importRawDir(p);
+          break;
+        }
+        case 'md_file': {
+          const p = await open({
+            multiple: false,
+            filters: [{ name: 'Markdown', extensions: ['md', 'markdown', 'txt'] }],
+          });
+          if (!p || typeof p !== 'string') return;
+          rep = await api.importMarkdown(p, targetFolderId);
+          break;
+        }
+        case 'md_dir': {
+          const p = await open({ directory: true, multiple: false });
+          if (!p || typeof p !== 'string') return;
+          rep = await api.importMarkdown(p, targetFolderId);
+          break;
+        }
+        case 'md_fm_file': {
+          const p = await open({
+            multiple: false,
+            filters: [{ name: 'Markdown + Front Matter', extensions: ['md', 'markdown'] }],
+          });
+          if (!p || typeof p !== 'string') return;
+          rep = await api.importMarkdownFrontmatter(p, targetFolderId);
+          break;
+        }
+        case 'md_fm_dir': {
+          const p = await open({ directory: true, multiple: false });
+          if (!p || typeof p !== 'string') return;
+          rep = await api.importMarkdownFrontmatter(p, targetFolderId);
+          break;
+        }
+        case 'obsidian': {
+          const p = await open({ directory: true, multiple: false });
+          if (!p || typeof p !== 'string') return;
+          rep = await api.importObsidianVault(p, targetFolderId);
+          break;
+        }
+        case 'enex_md':
+        case 'enex_html': {
+          const p = await open({
+            multiple: false,
+            filters: [{ name: 'Evernote Export (.enex)', extensions: ['enex'] }],
+          });
+          if (!p || typeof p !== 'string') return;
+          rep = await api.importEnex(p, format === 'enex_html', targetFolderId);
+          break;
+        }
+        case 'enex_md_dir':
+        case 'enex_html_dir': {
+          const p = await open({ directory: true, multiple: false });
+          if (!p || typeof p !== 'string') return;
+          rep = await api.importEnex(p, format === 'enex_html_dir', targetFolderId);
+          break;
+        }
+        case 'html_file': {
+          const p = await open({
+            multiple: false,
+            filters: [{ name: 'HTML', extensions: ['html', 'htm'] }],
+          });
+          if (!p || typeof p !== 'string') return;
+          rep = await api.importHtml(p, targetFolderId);
+          break;
+        }
+        case 'html_dir': {
+          const p = await open({ directory: true, multiple: false });
+          if (!p || typeof p !== 'string') return;
+          rep = await api.importHtml(p, targetFolderId);
+          break;
+        }
+        case 'txt_file': {
+          const p = await open({
+            multiple: false,
+            filters: [{ name: 'Text', extensions: ['txt'] }],
+          });
+          if (!p || typeof p !== 'string') return;
+          rep = await api.importTxt(p, targetFolderId);
+          break;
+        }
+        case 'txt_dir': {
+          const p = await open({ directory: true, multiple: false });
+          if (!p || typeof p !== 'string') return;
+          rep = await api.importTxt(p, targetFolderId);
+          break;
+        }
+        default:
+          return;
+      }
+      if (rep) {
+        syncError = false;
+        syncStatusText = t('settings.importResult', {
+          folders: rep.folders,
+          notes: rep.notes,
+          tags: rep.tags,
+          resources: rep.resources,
+          skipped: rep.skipped_encrypted,
+        });
+        await refreshAll(false);
+      }
+    } catch (err) {
+      syncError = true;
+      syncStatusText = String(err);
+    }
+  }
+
+  async function handleExportAllFormat(format: string, folderId: string | null = null) {
+    await flushPendingSave();
+    try {
+      let rep;
+      if (format === 'jex') {
+        const dest = await save({
+          defaultPath: 'jotlite-backup.jex',
+          filters: [{ name: 'Joplin Export (.jex)', extensions: ['jex'] }],
+        });
+        if (!dest) return;
+        rep = await api.exportJex(dest, folderId, null);
+      } else {
+        const dir = await open({ directory: true, multiple: false });
+        if (!dir || typeof dir !== 'string') return;
+        if (format === 'raw') rep = await api.exportRawDir(dir, folderId, null);
+        else if (format === 'md_fm') rep = await api.exportAllMdFrontmatter(dir, folderId);
+        else if (format === 'html_dir') rep = await api.exportHtmlDir(dir, folderId, null);
+        else rep = await api.exportAllMd(dir, folderId);
+      }
+      if (rep) {
+        syncError = false;
+        syncStatusText = t('settings.exportResult', {
+          notes: rep.notes,
+          resources: rep.resources,
+          dir: rep.output_dir,
+        });
+      }
+    } catch (err) {
+      syncError = true;
+      syncStatusText = String(err);
+    }
+  }
+
+  async function handleExportNoteFormat(format: string) {
     if (!activeNote) return;
     await flushPendingSave();
-    const dir = await open({ directory: true, multiple: false });
-    if (!dir || typeof dir !== 'string') return;
-    const report = await api.exportNoteMd(activeNote.id, dir);
-    syncStatusText = t('editor.exported', { dir: report.output_dir });
+    const safeName = (editTitle || 'note').replace(/[\\/:*?"<>|]/g, '_').slice(0, 60);
+    try {
+      let rep;
+      if (format === 'jex') {
+        const dest = await save({
+          defaultPath: `${safeName}.jex`,
+          filters: [{ name: 'Joplin Export (.jex)', extensions: ['jex'] }],
+        });
+        if (!dest) return;
+        rep = await api.exportJex(dest, null, activeNote.id);
+      } else if (format === 'html_file') {
+        const dest = await save({
+          defaultPath: `${safeName}.html`,
+          filters: [{ name: 'HTML File (.html)', extensions: ['html'] }],
+        });
+        if (!dest) return;
+        rep = await api.exportHtmlFile(activeNote.id, dest);
+      } else {
+        const dir = await open({ directory: true, multiple: false });
+        if (!dir || typeof dir !== 'string') return;
+        if (format === 'md_fm') rep = await api.exportNoteMdFrontmatter(activeNote.id, dir);
+        else rep = await api.exportNoteMd(activeNote.id, dir);
+      }
+      if (rep) {
+        syncError = false;
+        syncStatusText = t('editor.exported', { dir: rep.output_dir });
+      }
+    } catch (err) {
+      syncError = true;
+      syncStatusText = String(err);
+    }
   }
 
-  async function handleQuickImportJex() {
-    const selected = await open({
-      multiple: false,
-      filters: [{ name: 'Joplin Export (.jex)', extensions: ['jex'] }],
-    });
-    if (!selected || typeof selected !== 'string') return;
-    const rep = await api.importJex(selected);
-    syncStatusText = t('settings.importResult', {
-      folders: rep.folders,
-      notes: rep.notes,
-      tags: rep.tags,
-      resources: rep.resources,
-      skipped: rep.skipped_encrypted,
-    });
-    await refreshAll(false);
+  async function handleExportActiveNote() {
+    await handleExportNoteFormat('md');
   }
 
-  async function handleQuickImportJoplinDb() {
-    const selected = await open({
-      multiple: false,
-      filters: [{ name: 'Joplin SQLite (database.sqlite)', extensions: ['sqlite', 'db'] }],
-    });
-    if (!selected || typeof selected !== 'string') return;
-    const rep = await api.importJoplinDb(selected);
-    syncStatusText = t('settings.importResult', {
-      folders: rep.folders,
-      notes: rep.notes,
-      tags: rep.tags,
-      resources: rep.resources,
-      skipped: rep.skipped_encrypted,
-    });
-    await refreshAll(false);
-  }
-
-  async function handleQuickExportAll() {
-    await flushPendingSave();
-    const selected = await open({ directory: true, multiple: false });
-    if (!selected || typeof selected !== 'string') return;
-    const rep = await api.exportAllMd(selected, null);
-    syncStatusText = t('settings.exportResult', {
-      notes: rep.notes,
-      resources: rep.resources,
-      dir: rep.output_dir,
-    });
+  function handlePrintPdf() {
+    if (!activeNote) return;
+    if (editorMode === 'edit') {
+      editorMode = 'preview';
+      setTimeout(() => window.print(), 150);
+    } else {
+      window.print();
+    }
   }
 
   async function handleInternalLink(id: string) {
@@ -901,24 +1167,30 @@
   }
 
   function handleGlobalKeydown(e: KeyboardEvent) {
-    const ctrl = e.ctrlKey || e.metaKey;
-    if (e.key === 'F10') {
+    // Do not hijack shortcuts while recording a keymap inside Options
+    if (showSettings && (e.target as HTMLElement | null)?.classList?.contains('record-input')) {
+      return;
+    }
+    const km = settings.custom_keymaps;
+    const hit = (actionId: string) => matchesAccelerator(e, getEffectiveAccelerator(actionId, km));
+
+    if (hit('toggleSidebar')) {
       e.preventDefault();
       showSidebar = !showSidebar;
       return;
     }
-    if (e.key === 'F11') {
+    if (hit('toggleNoteList')) {
       e.preventDefault();
       showNoteList = !showNoteList;
       return;
     }
-    if (e.key === 'F6' || (ctrl && e.shiftKey && e.key.toLowerCase() === 'f')) {
+    if (hit('searchAllNotes') || ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f')) {
       e.preventDefault();
       showNoteList = true;
       queueMicrotask(() => noteListRef?.focusSearch());
       return;
     }
-    if (ctrl && !e.shiftKey && e.key.toLowerCase() === 'f') {
+    if (hit('findInNote')) {
       e.preventDefault();
       if (activeNote) {
         handleOpenFindInNote(false);
@@ -928,41 +1200,74 @@
       }
       return;
     }
-    if (ctrl && !e.shiftKey && e.key.toLowerCase() === 'e') {
+    if (hit('replaceInNote') && activeNote) {
+      e.preventDefault();
+      handleOpenFindInNote(true);
+      return;
+    }
+    if (hit('externalEditor')) {
       e.preventDefault();
       if (activeNote && !isMobile) {
         void handleToggleExternalEditor();
       }
       return;
     }
-    if (ctrl && e.shiftKey && e.key.toLowerCase() === 'i') {
+    if (hit('noteProperties')) {
       e.preventDefault();
-      if (activeNote) {
-        void handleOpenProperties();
-      }
+      if (activeNote) void handleOpenProperties();
       return;
     }
-    if (ctrl && e.key.toLowerCase() === 'n') {
+    if (hit('noteHistory') && activeNote) {
+      e.preventDefault();
+      void flushPendingSave().then(() => (showHistory = true));
+      return;
+    }
+    if (hit('shareNote') && activeNote) {
+      e.preventDefault();
+      void flushPendingSave().then(() => (showShare = true));
+      return;
+    }
+    if (hit('newNote')) {
       e.preventDefault();
       void handleCreateNote();
       return;
     }
-    if (ctrl && e.key.toLowerCase() === 't') {
+    if (hit('newTodo')) {
       e.preventDefault();
       void handleCreateTodo();
       return;
     }
-    if (ctrl && e.key.toLowerCase() === 'l') {
+    if (hit('newNotebook')) {
+      e.preventDefault();
+      void handleCreateFolder(null);
+      return;
+    }
+    if (hit('printPdf') && activeNote) {
+      e.preventDefault();
+      handlePrintPdf();
+      return;
+    }
+    if (hit('cycleLayout')) {
       e.preventDefault();
       cycleEditorLayout();
       return;
     }
-    if (ctrl && e.key === ',') {
+    if (hit('openSettings')) {
       e.preventDefault();
       showSettings = true;
       return;
     }
-    if (ctrl && e.shiftKey && e.key.toLowerCase() === 's') {
+    if (hit('openAttachments')) {
+      e.preventDefault();
+      showAttachments = true;
+      return;
+    }
+    if (hit('openSyncStatus')) {
+      e.preventDefault();
+      showSyncStatus = true;
+      return;
+    }
+    if (hit('syncNow')) {
       e.preventDefault();
       void handleSyncNow();
       return;
@@ -990,7 +1295,15 @@
     let unlisten: (() => void) | undefined;
     let unlistenClipper: (() => void) | undefined;
     let unlistenExternal: (() => void) | undefined;
+    let unlistenTray: (() => void) | undefined;
     const mq = window.matchMedia('(max-width: 820px)');
+    const darkMq = window.matchMedia('(prefers-color-scheme: dark)');
+    const syncColorScheme = () => {
+      if (settings.theme_auto_detect || settings.theme === 'system') {
+        applySettingsToDom(settings);
+      }
+    };
+    darkMq.addEventListener('change', syncColorScheme);
     const syncMobile = () => {
       isMobile = mq.matches;
       if (isMobile && editorMode === 'split') {
@@ -1015,8 +1328,15 @@
     document.addEventListener('pointerdown', onPointerDown);
 
     void (async () => {
-      settings = await api.getSettings();
-      applyTheme(settings.theme);
+      settings = { ...defaultAppSettings(), ...(await api.getSettings()) };
+      applySettingsToDom(settings);
+      try {
+        const css = await api.getCustomCss();
+        injectCustomCss('userchrome', css.userchrome);
+        injectCustomCss('userstyle', css.userstyle);
+      } catch {
+        // ignore
+      }
       syncStatusText = t('sync.status.idle');
 
       await Promise.all([refreshAll(false), refreshE2eeStatus()]);
@@ -1026,6 +1346,11 @@
 
       unlistenClipper = await api.onClipperNoteCreated(() => {
         void refreshAll(true);
+      });
+
+      unlistenTray = await api.onTrayAction((action) => {
+        if (action === 'new-note') void handleCreateNote();
+        else if (action === 'sync-now') void handleSyncNow();
       });
 
       unlistenExternal = await api.onExternalEditorUpdated((payload) => {
@@ -1079,11 +1404,13 @@
 
     return () => {
       mq.removeEventListener('change', syncMobile);
+      darkMq.removeEventListener('change', syncColorScheme);
       window.removeEventListener('keydown', handleGlobalKeydown);
       document.removeEventListener('pointerdown', onPointerDown);
       unlisten?.();
       unlistenClipper?.();
       unlistenExternal?.();
+      unlistenTray?.();
     };
   });
 </script>
@@ -1106,14 +1433,16 @@
       {editorMode}
       {listDensity}
       theme={settings.theme}
+      themeAutoDetect={settings.theme_auto_detect}
+      customKeymaps={settings.custom_keymaps ?? {}}
       {t}
       onNewNote={() => void handleCreateNote()}
       onNewTodo={() => void handleCreateTodo()}
       onNewNotebook={() => void handleCreateFolder(null)}
-      onImportJex={() => void handleQuickImportJex()}
-      onImportJoplinDb={() => void handleQuickImportJoplinDb()}
-      onExportAll={() => void handleQuickExportAll()}
-      onExportNote={() => void handleExportActiveNote()}
+      onImportFormat={(fmt) => void handleImportFormat(fmt)}
+      onExportAllFormat={(fmt) => void handleExportAllFormat(fmt, null)}
+      onExportNoteFormat={(fmt) => void handleExportNoteFormat(fmt)}
+      onPrintPdf={handlePrintPdf}
       onSyncNow={() => void handleSyncNow()}
       onFormat={handleFormatAction}
       onAttachFile={() => void handlePickAttachment()}
@@ -1144,6 +1473,8 @@
         showHistory = true;
       }}
       onDeleteNote={() => void handleTrashActiveNote()}
+      onOpenAttachments={() => (showAttachments = true)}
+      onOpenSyncStatus={() => (showSyncStatus = true)}
       onOpenSettings={() => (showSettings = true)}
       onShowShortcuts={() => (infoDialog = 'shortcuts')}
       onShowAbout={() => (infoDialog = 'about')}
@@ -1243,6 +1574,10 @@
           {selectedNoteId}
           {sort}
           density={listDensity}
+          showSortButtons={settings.show_sort_order_buttons}
+          showCheckboxChart={settings.show_checkbox_completion_chart}
+          dateFormat={settings.date_format}
+          timeFormat={settings.time_format}
           {t}
           onSearchChange={handleSearchChange}
           onSortChange={handleSortChange}
@@ -1342,6 +1677,7 @@
             {/if}
 
             <input
+              bind:this={titleInputEl}
               type="text"
               class="title-input"
               placeholder={t('editor.titlePlaceholder')}
@@ -1514,6 +1850,9 @@
                   value={editBody}
                   {rendered}
                   dropHint={t('editor.dropHint')}
+                  spellcheck={settings.editor_spellcheck}
+                  enableTextPatterns={settings.editor_enable_text_patterns}
+                  pastePreserveColors={settings.editor_paste_preserve_colors}
                   {t}
                   onChange={handleBodyChange}
                   onSaveShortcut={() => void flushPendingSave()}
@@ -1532,6 +1871,13 @@
                   noteId={activeNote.id}
                   value={editBody}
                   dropHint={t('editor.dropHint')}
+                  autoMatchingBraces={settings.editor_auto_matching_braces}
+                  highlightLine={settings.editor_highlight_active_line}
+                  wordWrap={settings.editor_word_wrap}
+                  showLineNumbers={settings.editor_line_numbers}
+                  spellcheck={settings.editor_spellcheck}
+                  dateFormat={settings.date_format}
+                  timeFormat={settings.time_format}
                   {t}
                   onChange={handleBodyChange}
                   onSaveShortcut={() => void flushPendingSave()}
@@ -1555,6 +1901,8 @@
               <div class="pane-col preview-col">
                 <MarkdownPreview
                   {rendered}
+                  mediaPlayer={settings.markdown?.media_player ?? true}
+                  showNoteLinkIcon={settings.notes_show_note_link_icon}
                   onOpenInternalLink={(id) => void handleInternalLink(id)}
                 />
               </div>
@@ -1899,7 +2247,8 @@
     onClose={() => (showSettings = false)}
     onSettingsUpdated={(next) => {
       settings = next;
-      applyTheme(next.theme);
+      applySettingsToDom(next);
+      if (activeNote) void updatePreview(editBody);
     }}
     onE2eeUpdated={(next, triggerSync) => {
       e2eeStatus = next;
@@ -1907,6 +2256,28 @@
     }}
     onLoginCompleted={() => void handleSyncNow()}
     onDataChanged={() => void refreshAll(false)}
+    onCustomCssSaved={(kind, css) => injectCustomCss(kind, css)}
+    onImportFormat={(fmt) => void handleImportFormat(fmt)}
+    onExportFormat={(fmt) => void handleExportAllFormat(fmt, null)}
+  />
+{/if}
+
+{#if showAttachments}
+  <AttachmentsModal
+    {t}
+    onClose={() => (showAttachments = false)}
+    onNavigateNote={(id) => {
+      showAttachments = false;
+      void selectNote(id);
+    }}
+  />
+{/if}
+
+{#if showSyncStatus}
+  <SyncStatusModal
+    {t}
+    onClose={() => (showSyncStatus = false)}
+    onSyncNow={() => void handleSyncNow()}
   />
 {/if}
 

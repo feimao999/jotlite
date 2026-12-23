@@ -1,7 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import Icon from './Icon.svelte';
-  import type { AppSettings, EditorMode } from '../types';
+  import { getEffectiveAccelerator } from '../keymap';
+  import type { AppSettings, EditorMode, ThemeId } from '../types';
   import type { EditorFormatAction } from './EditorToolbar.svelte';
 
   export interface MenuItemDef {
@@ -12,6 +13,7 @@
     disabled?: boolean;
     danger?: boolean;
     action?: () => void;
+    submenu?: MenuItemDef[];
   }
 
   export interface MenuGroupDef {
@@ -28,14 +30,16 @@
     editorMode: EditorMode;
     listDensity: 'compact' | 'detailed';
     theme: AppSettings['theme'];
+    themeAutoDetect: boolean;
+    customKeymaps: Record<string, string>;
     t: (key: string, vars?: Record<string, string | number>) => string;
     onNewNote: () => void;
     onNewTodo: () => void;
     onNewNotebook: () => void;
-    onImportJex: () => void;
-    onImportJoplinDb: () => void;
-    onExportAll: () => void;
-    onExportNote: () => void;
+    onImportFormat: (format: string) => void;
+    onExportAllFormat: (format: string) => void;
+    onExportNoteFormat: (format: string) => void;
+    onPrintPdf: () => void;
     onSyncNow: () => void;
     onFormat: (action: EditorFormatAction) => void;
     onAttachFile: () => void;
@@ -46,7 +50,7 @@
     onCycleLayout: () => void;
     onSetEditorMode: (mode: EditorMode) => void;
     onSetListDensity: (density: 'compact' | 'detailed') => void;
-    onSetTheme: (theme: AppSettings['theme']) => void;
+    onSetTheme: (theme: ThemeId | 'system') => void;
     onToggleTodo: () => void;
     onToggleExternalEditor: () => void;
     onCopyMarkdownLink: () => void;
@@ -54,6 +58,8 @@
     onOpenShare: () => void;
     onOpenHistory: () => void;
     onDeleteNote: () => void;
+    onOpenAttachments: () => void;
+    onOpenSyncStatus: () => void;
     onOpenSettings: () => void;
     onShowShortcuts: () => void;
     onShowAbout: () => void;
@@ -67,14 +73,16 @@
     editorMode,
     listDensity,
     theme,
+    themeAutoDetect,
+    customKeymaps,
     t,
     onNewNote,
     onNewTodo,
     onNewNotebook,
-    onImportJex,
-    onImportJoplinDb,
-    onExportAll,
-    onExportNote,
+    onImportFormat,
+    onExportAllFormat,
+    onExportNoteFormat,
+    onPrintPdf,
     onSyncNow,
     onFormat,
     onAttachFile,
@@ -93,6 +101,8 @@
     onOpenShare,
     onOpenHistory,
     onDeleteNote,
+    onOpenAttachments,
+    onOpenSyncStatus,
     onOpenSettings,
     onShowShortcuts,
     onShowAbout,
@@ -100,210 +110,137 @@
 
   let barEl: HTMLDivElement | undefined = $state();
   let openMenuId = $state<string | null>(null);
+  let openSubmenuIdx = $state<number | null>(null);
   let activeTriggerIdx = $state(0);
+
+  function sc(actionId: string): string | undefined {
+    const val = getEffectiveAccelerator(actionId, customKeymaps);
+    return val || undefined;
+  }
 
   let menus = $derived<MenuGroupDef[]>([
     {
       id: 'file',
       label: t('menu.file'),
       items: [
-        { kind: 'item', label: t('list.newNote'), shortcut: 'Ctrl+N', action: onNewNote },
-        { kind: 'item', label: t('list.newTodoShort'), shortcut: 'Ctrl+T', action: onNewTodo },
-        { kind: 'item', label: t('sidebar.newNotebook'), action: onNewNotebook },
-        { kind: 'separator' },
-        { kind: 'item', label: t('settings.importJex'), action: onImportJex },
-        { kind: 'item', label: t('settings.importJoplinDb'), action: onImportJoplinDb },
+        { kind: 'item', label: t('list.newNote'), shortcut: sc('newNote'), action: onNewNote },
+        { kind: 'item', label: t('list.newTodoShort'), shortcut: sc('newTodo'), action: onNewTodo },
+        { kind: 'item', label: t('sidebar.newNotebook'), shortcut: sc('newNotebook'), action: onNewNotebook },
         { kind: 'separator' },
         {
           kind: 'item',
-          label: t('editor.exportNote'),
-          disabled: !hasActiveNote,
-          action: onExportNote,
+          label: t('menu.import'),
+          submenu: [
+            { kind: 'item', label: t('import.jex'), action: () => onImportFormat('jex') },
+            { kind: 'item', label: t('import.raw'), action: () => onImportFormat('raw') },
+            { kind: 'separator' },
+            { kind: 'item', label: t('import.mdFile'), action: () => onImportFormat('md_file') },
+            { kind: 'item', label: t('import.mdDir'), action: () => onImportFormat('md_dir') },
+            { kind: 'item', label: t('import.mdFmFile'), action: () => onImportFormat('md_fm_file') },
+            { kind: 'item', label: t('import.mdFmDir'), action: () => onImportFormat('md_fm_dir') },
+            { kind: 'item', label: t('import.obsidian'), action: () => onImportFormat('obsidian') },
+            { kind: 'separator' },
+            { kind: 'item', label: t('import.enexMd'), action: () => onImportFormat('enex_md') },
+            { kind: 'item', label: t('import.enexMdDir'), action: () => onImportFormat('enex_md_dir') },
+            { kind: 'item', label: t('import.enexHtml'), action: () => onImportFormat('enex_html') },
+            { kind: 'item', label: t('import.enexHtmlDir'), action: () => onImportFormat('enex_html_dir') },
+            { kind: 'separator' },
+            { kind: 'item', label: t('import.htmlFile'), action: () => onImportFormat('html_file') },
+            { kind: 'item', label: t('import.htmlDir'), action: () => onImportFormat('html_dir') },
+            { kind: 'item', label: t('import.txtFile'), action: () => onImportFormat('txt_file') },
+            { kind: 'item', label: t('import.txtDir'), action: () => onImportFormat('txt_dir') },
+            { kind: 'separator' },
+            { kind: 'item', label: t('settings.importJoplinDb'), action: () => onImportFormat('joplin_db') },
+          ],
         },
-        { kind: 'item', label: t('settings.exportMarkdown'), action: onExportAll },
+        {
+          kind: 'item',
+          label: t('menu.exportAll'),
+          submenu: [
+            { kind: 'item', label: t('export.jex'), action: () => onExportAllFormat('jex') },
+            { kind: 'item', label: t('export.raw'), action: () => onExportAllFormat('raw') },
+            { kind: 'separator' },
+            { kind: 'item', label: t('export.md'), action: () => onExportAllFormat('md') },
+            { kind: 'item', label: t('export.mdFm'), action: () => onExportAllFormat('md_fm') },
+            { kind: 'item', label: t('export.htmlDir'), action: () => onExportAllFormat('html_dir') },
+          ],
+        },
+        {
+          kind: 'item',
+          label: t('menu.exportNote'),
+          disabled: !hasActiveNote,
+          submenu: [
+            { kind: 'item', label: t('export.pdf'), action: onPrintPdf },
+            { kind: 'item', label: t('export.htmlFile'), action: () => onExportNoteFormat('html_file') },
+            { kind: 'item', label: t('export.mdSingle'), action: () => onExportNoteFormat('md') },
+            { kind: 'item', label: t('export.mdFmSingle'), action: () => onExportNoteFormat('md_fm') },
+            { kind: 'item', label: t('export.jexSingle'), action: () => onExportNoteFormat('jex') },
+          ],
+        },
         { kind: 'separator' },
-        { kind: 'item', label: t('sidebar.sync'), shortcut: 'Ctrl+Shift+S', action: onSyncNow },
+        {
+          kind: 'item',
+          label: t('menu.printPdf'),
+          shortcut: sc('printPdf'),
+          disabled: !hasActiveNote,
+          action: onPrintPdf,
+        },
+        { kind: 'item', label: t('sidebar.sync'), shortcut: sc('syncNow'), action: onSyncNow },
       ],
     },
     {
       id: 'edit',
       label: t('menu.edit'),
       items: [
-        {
-          kind: 'item',
-          label: t('wysiwyg.undo'),
-          shortcut: 'Ctrl+Z',
-          disabled: !hasActiveNote,
-          action: () => onFormat('undo'),
-        },
-        {
-          kind: 'item',
-          label: t('wysiwyg.redo'),
-          shortcut: 'Ctrl+Y',
-          disabled: !hasActiveNote,
-          action: () => onFormat('redo'),
-        },
+        { kind: 'item', label: t('wysiwyg.undo'), shortcut: 'Ctrl+Z', disabled: !hasActiveNote, action: () => onFormat('undo') },
+        { kind: 'item', label: t('wysiwyg.redo'), shortcut: 'Ctrl+Y', disabled: !hasActiveNote, action: () => onFormat('redo') },
         { kind: 'separator' },
-        {
-          kind: 'item',
-          label: t('wysiwyg.bold'),
-          shortcut: 'Ctrl+B',
-          disabled: !hasActiveNote,
-          action: () => onFormat('bold'),
-        },
-        {
-          kind: 'item',
-          label: t('wysiwyg.italic'),
-          shortcut: 'Ctrl+I',
-          disabled: !hasActiveNote,
-          action: () => onFormat('italic'),
-        },
-        {
-          kind: 'item',
-          label: t('editor.underline'),
-          shortcut: 'Ctrl+U',
-          disabled: !hasActiveNote,
-          action: () => onFormat('underline'),
-        },
-        {
-          kind: 'item',
-          label: t('editor.highlight'),
-          disabled: !hasActiveNote,
-          action: () => onFormat('highlight'),
-        },
-        {
-          kind: 'item',
-          label: t('wysiwyg.link'),
-          shortcut: 'Ctrl+K',
-          disabled: !hasActiveNote,
-          action: () => onFormat('link'),
-        },
-        {
-          kind: 'item',
-          label: t('wysiwyg.codeBlock'),
-          disabled: !hasActiveNote,
-          action: () => onFormat('codeBlock'),
-        },
-        {
-          kind: 'item',
-          label: t('editor.mathInline'),
-          disabled: !hasActiveNote,
-          action: () => onFormat('mathInline'),
-        },
-        {
-          kind: 'item',
-          label: t('editor.insertToc'),
-          disabled: !hasActiveNote,
-          action: () => onFormat('toc'),
-        },
-        {
-          kind: 'item',
-          label: t('editor.attachFile'),
-          disabled: !hasActiveNote,
-          action: onAttachFile,
-        },
-        {
-          kind: 'item',
-          label: t('editor.insertDateTime'),
-          disabled: !hasActiveNote,
-          action: () => onFormat('dateTime'),
-        },
+        { kind: 'item', label: t('wysiwyg.bold'), shortcut: sc('bold'), disabled: !hasActiveNote, action: () => onFormat('bold') },
+        { kind: 'item', label: t('wysiwyg.italic'), shortcut: sc('italic'), disabled: !hasActiveNote, action: () => onFormat('italic') },
+        { kind: 'item', label: t('editor.underline'), shortcut: sc('underline'), disabled: !hasActiveNote, action: () => onFormat('underline') },
+        { kind: 'item', label: t('editor.highlight'), disabled: !hasActiveNote, action: () => onFormat('highlight') },
+        { kind: 'item', label: t('wysiwyg.link'), shortcut: sc('link'), disabled: !hasActiveNote, action: () => onFormat('link') },
+        { kind: 'item', label: t('wysiwyg.codeBlock'), disabled: !hasActiveNote, action: () => onFormat('codeBlock') },
+        { kind: 'item', label: t('editor.mathInline'), disabled: !hasActiveNote, action: () => onFormat('mathInline') },
+        { kind: 'item', label: t('editor.insertToc'), disabled: !hasActiveNote, action: () => onFormat('toc') },
+        { kind: 'item', label: t('editor.attachFile'), disabled: !hasActiveNote, action: onAttachFile },
+        { kind: 'item', label: t('editor.insertDateTime'), disabled: !hasActiveNote, action: () => onFormat('dateTime') },
         { kind: 'separator' },
-        {
-          kind: 'item',
-          label: t('editor.findInNote'),
-          shortcut: 'Ctrl+F',
-          disabled: !hasActiveNote,
-          action: onOpenFind,
-        },
-        {
-          kind: 'item',
-          label: t('menu.searchAllNotes'),
-          shortcut: 'F6',
-          action: onFocusSearch,
-        },
+        { kind: 'item', label: t('editor.findInNote'), shortcut: sc('findInNote'), disabled: !hasActiveNote, action: onOpenFind },
+        { kind: 'item', label: t('menu.searchAllNotes'), shortcut: sc('searchAllNotes'), action: onFocusSearch },
       ],
     },
     {
       id: 'view',
       label: t('menu.view'),
       items: [
-        {
-          kind: 'item',
-          label: t('menu.toggleSidebar'),
-          shortcut: 'F10',
-          checked: showSidebar,
-          action: onToggleSidebar,
-        },
-        {
-          kind: 'item',
-          label: t('menu.toggleNoteList'),
-          shortcut: 'F11',
-          checked: showNoteList,
-          action: onToggleNoteList,
-        },
-        {
-          kind: 'item',
-          label: t('menu.toggleEditorLayout'),
-          shortcut: 'Ctrl+L',
-          action: onCycleLayout,
-        },
+        { kind: 'item', label: t('menu.toggleSidebar'), shortcut: sc('toggleSidebar'), checked: showSidebar, action: onToggleSidebar },
+        { kind: 'item', label: t('menu.toggleNoteList'), shortcut: sc('toggleNoteList'), checked: showNoteList, action: onToggleNoteList },
+        { kind: 'item', label: t('menu.toggleEditorLayout'), shortcut: sc('cycleLayout'), action: onCycleLayout },
+        { kind: 'separator' },
+        { kind: 'item', label: t('menu.layoutSplit'), checked: editorMode === 'split', action: () => onSetEditorMode('split') },
+        { kind: 'item', label: t('menu.layoutEdit'), checked: editorMode === 'edit', action: () => onSetEditorMode('edit') },
+        { kind: 'item', label: t('menu.layoutPreview'), checked: editorMode === 'preview', action: () => onSetEditorMode('preview') },
+        { kind: 'item', label: t('menu.layoutWysiwyg'), checked: editorMode === 'wysiwyg', action: () => onSetEditorMode('wysiwyg') },
+        { kind: 'separator' },
+        { kind: 'item', label: t('menu.listDensityCompact'), checked: listDensity === 'compact', action: () => onSetListDensity('compact') },
+        { kind: 'item', label: t('menu.listDensityDetailed'), checked: listDensity === 'detailed', action: () => onSetListDensity('detailed') },
         { kind: 'separator' },
         {
           kind: 'item',
-          label: t('menu.layoutSplit'),
-          checked: editorMode === 'split',
-          action: () => onSetEditorMode('split'),
-        },
-        {
-          kind: 'item',
-          label: t('menu.layoutEdit'),
-          checked: editorMode === 'edit',
-          action: () => onSetEditorMode('edit'),
-        },
-        {
-          kind: 'item',
-          label: t('menu.layoutPreview'),
-          checked: editorMode === 'preview',
-          action: () => onSetEditorMode('preview'),
-        },
-        {
-          kind: 'item',
-          label: t('menu.layoutWysiwyg'),
-          checked: editorMode === 'wysiwyg',
-          action: () => onSetEditorMode('wysiwyg'),
-        },
-        { kind: 'separator' },
-        {
-          kind: 'item',
-          label: t('menu.listDensityCompact'),
-          checked: listDensity === 'compact',
-          action: () => onSetListDensity('compact'),
-        },
-        {
-          kind: 'item',
-          label: t('menu.listDensityDetailed'),
-          checked: listDensity === 'detailed',
-          action: () => onSetListDensity('detailed'),
-        },
-        { kind: 'separator' },
-        {
-          kind: 'item',
-          label: t('settings.theme.light'),
-          checked: theme === 'light',
-          action: () => onSetTheme('light'),
-        },
-        {
-          kind: 'item',
-          label: t('settings.theme.dark'),
-          checked: theme === 'dark',
-          action: () => onSetTheme('dark'),
-        },
-        {
-          kind: 'item',
-          label: t('settings.theme.system'),
-          checked: theme === 'system',
-          action: () => onSetTheme('system'),
+          label: t('settings.theme'),
+          submenu: [
+            { kind: 'item', label: t('settings.theme.system'), checked: themeAutoDetect, action: () => onSetTheme('system') },
+            { kind: 'separator' },
+            { kind: 'item', label: t('settings.theme.light'), checked: !themeAutoDetect && theme === 'light', action: () => onSetTheme('light') },
+            { kind: 'item', label: t('settings.theme.dark'), checked: !themeAutoDetect && theme === 'dark', action: () => onSetTheme('dark') },
+            { kind: 'item', label: t('settings.theme.dracula'), checked: !themeAutoDetect && theme === 'dracula', action: () => onSetTheme('dracula') },
+            { kind: 'item', label: t('settings.theme.solarizedLight'), checked: !themeAutoDetect && theme === 'solarized-light', action: () => onSetTheme('solarized-light') },
+            { kind: 'item', label: t('settings.theme.solarizedDark'), checked: !themeAutoDetect && theme === 'solarized-dark', action: () => onSetTheme('solarized-dark') },
+            { kind: 'item', label: t('settings.theme.nord'), checked: !themeAutoDetect && theme === 'nord', action: () => onSetTheme('nord') },
+            { kind: 'item', label: t('settings.theme.aritimDark'), checked: !themeAutoDetect && theme === 'aritim-dark', action: () => onSetTheme('aritim-dark') },
+            { kind: 'item', label: t('settings.theme.oledDark'), checked: !themeAutoDetect && theme === 'oled-dark', action: () => onSetTheme('oled-dark') },
+          ],
         },
       ],
     },
@@ -311,63 +248,27 @@
       id: 'note',
       label: t('menu.note'),
       items: [
-        {
-          kind: 'item',
-          label: t('editor.toggleTodo'),
-          checked: activeNoteIsTodo,
-          disabled: !hasActiveNote,
-          action: onToggleTodo,
-        },
-        {
-          kind: 'item',
-          label: t('editor.externalEditor'),
-          shortcut: 'Ctrl+E',
-          disabled: !hasActiveNote,
-          action: onToggleExternalEditor,
-        },
-        {
-          kind: 'item',
-          label: t('properties.copyMarkdownLink'),
-          disabled: !hasActiveNote,
-          action: onCopyMarkdownLink,
-        },
-        {
-          kind: 'item',
-          label: t('properties.title'),
-          shortcut: 'Ctrl+Shift+I',
-          disabled: !hasActiveNote,
-          action: onOpenProperties,
-        },
+        { kind: 'item', label: t('editor.toggleTodo'), checked: activeNoteIsTodo, disabled: !hasActiveNote, action: onToggleTodo },
+        { kind: 'item', label: t('editor.externalEditor'), shortcut: sc('externalEditor'), disabled: !hasActiveNote, action: onToggleExternalEditor },
+        { kind: 'item', label: t('properties.copyMarkdownLink'), disabled: !hasActiveNote, action: onCopyMarkdownLink },
+        { kind: 'item', label: t('properties.title'), shortcut: sc('noteProperties'), disabled: !hasActiveNote, action: onOpenProperties },
         { kind: 'separator' },
-        {
-          kind: 'item',
-          label: t('editor.history'),
-          disabled: !hasActiveNote,
-          action: onOpenHistory,
-        },
-        {
-          kind: 'item',
-          label: t('editor.share'),
-          disabled: !hasActiveNote,
-          action: onOpenShare,
-        },
+        { kind: 'item', label: t('editor.history'), shortcut: sc('noteHistory'), disabled: !hasActiveNote, action: onOpenHistory },
+        { kind: 'item', label: t('editor.share'), shortcut: sc('shareNote'), disabled: !hasActiveNote, action: onOpenShare },
         { kind: 'separator' },
-        {
-          kind: 'item',
-          label: t('editor.deleteNote'),
-          disabled: !hasActiveNote,
-          danger: true,
-          action: onDeleteNote,
-        },
+        { kind: 'item', label: t('editor.deleteNote'), disabled: !hasActiveNote, danger: true, action: onDeleteNote },
       ],
     },
     {
       id: 'tools',
       label: t('menu.tools'),
       items: [
-        { kind: 'item', label: t('sidebar.sync'), shortcut: 'Ctrl+Shift+S', action: onSyncNow },
+        { kind: 'item', label: t('menu.options'), shortcut: sc('openSettings'), action: onOpenSettings },
         { kind: 'separator' },
-        { kind: 'item', label: t('menu.options'), shortcut: 'Ctrl+,', action: onOpenSettings },
+        { kind: 'item', label: t('menu.attachments'), shortcut: sc('openAttachments'), action: onOpenAttachments },
+        { kind: 'item', label: t('menu.syncStatus'), shortcut: sc('openSyncStatus'), action: onOpenSyncStatus },
+        { kind: 'separator' },
+        { kind: 'item', label: t('sidebar.sync'), shortcut: sc('syncNow'), action: onSyncNow },
       ],
     },
     {
@@ -382,6 +283,7 @@
 
   function closeMenus() {
     openMenuId = null;
+    openSubmenuIdx = null;
   }
 
   function runItem(item: MenuItemDef) {
@@ -401,13 +303,15 @@
       triggers[next].focus();
       if (openMenuId !== null) {
         openMenuId = menus[next].id;
+        openSubmenuIdx = null;
       }
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       openMenuId = menuId;
+      openSubmenuIdx = null;
       queueMicrotask(() => {
         const first = barEl?.querySelector<HTMLButtonElement>(
-          `.menu-dropdown[data-menu="${menuId}"] button:not(:disabled)`,
+          `.menu-dropdown[data-menu="${menuId}"] > .menu-item:not(:disabled), .menu-dropdown[data-menu="${menuId}"] > .submenu-slot > .menu-item:not(:disabled)`,
         );
         first?.focus();
       });
@@ -419,7 +323,9 @@
   function handleDropdownKeydown(e: KeyboardEvent, menuIdx: number) {
     if (!barEl) return;
     const container = e.currentTarget as HTMLElement;
-    const items = Array.from(container.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
+    const items = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(':scope > button:not(:disabled), :scope > .submenu-slot > button:not(:disabled)'),
+    );
     const current = items.indexOf(document.activeElement as HTMLButtonElement);
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
@@ -436,12 +342,26 @@
       e.preventDefault();
       items[items.length - 1].focus();
     } else if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') {
+      if (e.key === 'ArrowRight') {
+        const activeBtn = document.activeElement as HTMLButtonElement | null;
+        const subIdxAttr = activeBtn?.dataset.submenuIdx;
+        if (subIdxAttr !== undefined) {
+          e.preventDefault();
+          openSubmenuIdx = Number(subIdxAttr);
+          queueMicrotask(() => {
+            const firstSub = activeBtn?.parentElement?.querySelector<HTMLButtonElement>('.submenu-dropdown button:not(:disabled)');
+            firstSub?.focus();
+          });
+          return;
+        }
+      }
       e.preventDefault();
       const triggers = Array.from(barEl.querySelectorAll<HTMLButtonElement>('.menubar-trigger'));
       const delta = e.key === 'ArrowRight' ? 1 : -1;
       const next = (menuIdx + delta + triggers.length) % triggers.length;
       activeTriggerIdx = next;
       openMenuId = menus[next].id;
+      openSubmenuIdx = null;
       triggers[next].focus();
     } else if (e.key === 'Escape' || e.key === 'Tab') {
       closeMenus();
@@ -480,11 +400,13 @@
         tabindex={idx === activeTriggerIdx ? 0 : -1}
         onclick={() => {
           activeTriggerIdx = idx;
+          openSubmenuIdx = null;
           openMenuId = openMenuId === menu.id ? null : menu.id;
         }}
         onpointerenter={() => {
           if (openMenuId !== null && openMenuId !== menu.id) {
             activeTriggerIdx = idx;
+            openSubmenuIdx = null;
             openMenuId = menu.id;
           }
         }}
@@ -505,6 +427,76 @@
           {#each menu.items as item, itemIdx (itemIdx)}
             {#if item.kind === 'separator'}
               <div class="menu-sep" role="separator"></div>
+            {:else if item.submenu}
+              <div
+                class="submenu-slot"
+                role="none"
+                onpointerenter={() => {
+                  if (!item.disabled) openSubmenuIdx = itemIdx;
+                }}
+              >
+                <button
+                  type="button"
+                  class={['menu-item', { open: openSubmenuIdx === itemIdx }]}
+                  role="menuitem"
+                  aria-haspopup="menu"
+                  aria-expanded={openSubmenuIdx === itemIdx}
+                  data-submenu-idx={itemIdx}
+                  disabled={item.disabled}
+                  onclick={() => {
+                    if (!item.disabled) {
+                      openSubmenuIdx = openSubmenuIdx === itemIdx ? null : itemIdx;
+                    }
+                  }}
+                >
+                  <span class="menu-check"></span>
+                  <span class="menu-label">{item.label}</span>
+                  <span class="submenu-arrow"><Icon name="chevron-right" size={12} /></span>
+                </button>
+
+                {#if openSubmenuIdx === itemIdx && !item.disabled}
+                  <div
+                    class="submenu-dropdown"
+                    role="menu"
+                    aria-label={item.label}
+                    tabindex="-1"
+                    onkeydown={(e) => {
+                      if (e.key === 'ArrowLeft' || e.key === 'Escape') {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        openSubmenuIdx = null;
+                        const parentBtn = (e.currentTarget as HTMLElement).previousElementSibling as HTMLButtonElement | null;
+                        parentBtn?.focus();
+                      }
+                    }}
+                  >
+                    {#each item.submenu as sub, subIdx (subIdx)}
+                      {#if sub.kind === 'separator'}
+                        <div class="menu-sep" role="separator"></div>
+                      {:else}
+                        <button
+                          type="button"
+                          class={['menu-item', { danger: sub.danger }]}
+                          role={sub.checked !== undefined ? 'menuitemcheckbox' : 'menuitem'}
+                          aria-checked={sub.checked}
+                          disabled={sub.disabled}
+                          onclick={() => runItem(sub)}
+                        >
+                          <span class="menu-check">
+                            {#if sub.checked}
+                              <Icon name="check" size={12} />
+                            {/if}
+                          </span>
+                          <span class="menu-label">{sub.label}</span>
+                          {#if sub.shortcut}
+                            <span class="menu-shortcut">{sub.shortcut}</span>
+                          {/if}
+                        </button>
+                      {/if}
+                    {/each}
+                  </div>
+                {/if}
+              </div>
             {:else}
               <button
                 type="button"
@@ -512,6 +504,7 @@
                 role={item.checked !== undefined ? 'menuitemcheckbox' : 'menuitem'}
                 aria-checked={item.checked}
                 disabled={item.disabled}
+                onpointerenter={() => (openSubmenuIdx = null)}
                 onclick={() => runItem(item)}
               >
                 <span class="menu-check">
@@ -569,11 +562,10 @@
     color: var(--j-color-1);
   }
 
-  .menu-dropdown {
+  .menu-dropdown,
+  .submenu-dropdown {
     position: absolute;
-    top: 100%;
-    left: 0;
-    min-width: 224px;
+    min-width: 230px;
     padding: 4px 0;
     background: var(--j-bg-1);
     border: 1px solid var(--j-divider);
@@ -582,6 +574,23 @@
     z-index: 60;
     display: flex;
     flex-direction: column;
+  }
+
+  .menu-dropdown {
+    top: 100%;
+    left: 0;
+  }
+
+  .submenu-slot {
+    position: relative;
+  }
+
+  .submenu-dropdown {
+    top: -5px;
+    left: 100%;
+    max-height: 76vh;
+    overflow-y: auto;
+    z-index: 70;
   }
 
   .menu-sep {
@@ -603,7 +612,8 @@
   }
 
   .menu-item:hover:not(:disabled),
-  .menu-item:focus-visible:not(:disabled) {
+  .menu-item:focus-visible:not(:disabled),
+  .menu-item.open:not(:disabled) {
     background: var(--j-hover-3);
     outline: none;
   }
@@ -635,5 +645,12 @@
     color: var(--j-color-faded);
     margin-left: 16px;
     font-variant-numeric: tabular-nums;
+  }
+
+  .submenu-arrow {
+    color: var(--j-color-faded);
+    margin-left: 12px;
+    display: inline-flex;
+    align-items: center;
   }
 </style>

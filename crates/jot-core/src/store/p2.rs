@@ -11,7 +11,8 @@ use sha2::{Digest, Sha256};
 
 use super::{
     get_folder_tx, get_note_tx, make_excerpt, map_summary, mark_deleted_tx, mark_dirty_tx,
-    note_sort_clause, parse_id, parse_opt_id, upsert_folder_tx, upsert_note_tx, Store,
+    note_sort_clause, parse_id, parse_opt_id, upsert_folder_tx, upsert_note_tx, ResourceNoteRef,
+    ResourceUsage, Store, SyncDiagnostics,
 };
 use crate::{CoreError, CoreResult};
 
@@ -640,6 +641,44 @@ impl Store {
         Ok(purged)
     }
 
+    /// Permanently deletes trashed notes and folders whose `deleted_time` is older than `max_age_days`.
+    pub fn prune_trash(&self, max_age_days: u64) -> CoreResult<usize> {
+        let cutoff = now_ms().saturating_sub((max_age_days as i64).saturating_mul(86_400_000));
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        let mut stmt = tx
+            .prepare("SELECT id FROM notes WHERE deleted_time IS NOT NULL AND deleted_time < ?1")?;
+        let note_ids: Vec<String> = stmt
+            .query_map([cutoff], |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        let purged = note_ids.len();
+        for nid_str in note_ids {
+            let nid = parse_id(&nid_str)?;
+            tx.execute("DELETE FROM notes WHERE id = ?1", [&nid_str])?;
+            mark_deleted_tx(&tx, nid, ItemType::Note)?;
+        }
+
+        let mut fstmt = tx.prepare(
+            "SELECT id FROM folders WHERE deleted_time IS NOT NULL AND deleted_time < ?1",
+        )?;
+        let folder_ids: Vec<String> = fstmt
+            .query_map([cutoff], |r| r.get(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(fstmt);
+
+        for fid_str in folder_ids {
+            let fid = parse_id(&fid_str)?;
+            tx.execute("DELETE FROM folders WHERE id = ?1", [&fid_str])?;
+            mark_deleted_tx(&tx, fid, ItemType::Folder)?;
+        }
+
+        tx.commit()?;
+        Ok(purged)
+    }
+
     pub fn list_trashed_notes(
         &self,
         offset: usize,
@@ -836,6 +875,191 @@ impl Store {
             }
         }
         Ok(out)
+    }
+
+    pub fn list_all_tags_full(&self) -> CoreResult<Vec<Tag>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, title, created_time, updated_time, user_created_time, user_updated_time, encryption_applied
+             FROM tags ORDER BY title COLLATE NOCASE ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, i64>(5)?,
+                r.get::<_, i64>(6)? != 0,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (id_s, title, ct, ut, uct, uut, enc) = r?;
+            out.push(Tag {
+                id: parse_id(&id_s)?,
+                title,
+                created_time: ct,
+                updated_time: ut,
+                user_created_time: uct,
+                user_updated_time: uut,
+                encryption_applied: enc,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn list_all_note_tags_full(&self) -> CoreResult<Vec<NoteTag>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, note_id, tag_id, created_time, updated_time, encryption_applied
+             FROM note_tags",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, i64>(5)? != 0,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (id_s, nid_s, tid_s, ct, ut, enc) = r?;
+            out.push(NoteTag {
+                id: parse_id(&id_s)?,
+                note_id: parse_id(&nid_s)?,
+                tag_id: parse_id(&tid_s)?,
+                created_time: ct,
+                updated_time: ut,
+                encryption_applied: enc,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Lists all attachments along with which non-trashed notes reference each attachment.
+    pub fn list_resources_with_usage(&self) -> CoreResult<Vec<ResourceUsage>> {
+        let resources = self.list_resources()?;
+        let notes = self.list_all_notes_full()?;
+        let mut ref_map: std::collections::HashMap<JotId, Vec<ResourceNoteRef>> =
+            std::collections::HashMap::new();
+        for note in &notes {
+            for linked in jot_model::extract_joplin_link_ids(&note.body) {
+                ref_map.entry(linked).or_default().push(ResourceNoteRef {
+                    id: note.id,
+                    title: note.title.clone(),
+                });
+            }
+        }
+        let mut out = Vec::with_capacity(resources.len());
+        for res in resources {
+            let has_blob = self.has_resource_blob(res.id);
+            let referenced_by = ref_map.remove(&res.id).unwrap_or_default();
+            out.push(ResourceUsage {
+                resource: res,
+                has_blob,
+                referenced_by,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Returns diagnostic counters for Tools -> Synchronisation status.
+    pub fn sync_diagnostics(&self) -> CoreResult<SyncDiagnostics> {
+        let settings = self.get_settings()?;
+        let e2ee = self.e2ee_status()?;
+        let cursor = self.get_sync_cursor()?;
+        let conn = self.lock()?;
+        let count = |sql: &str| -> CoreResult<usize> {
+            let c: i64 = conn.query_row(sql, [], |r| r.get(0))?;
+            Ok(c.max(0) as usize)
+        };
+        let total_resource_bytes: i64 =
+            conn.query_row("SELECT COALESCE(SUM(size), 0) FROM resources", [], |r| {
+                r.get(0)
+            })?;
+        Ok(SyncDiagnostics {
+            sync_target: settings.effective_sync_target().to_string(),
+            folders: count("SELECT COUNT(*) FROM folders WHERE deleted_time IS NULL")?,
+            notes: count("SELECT COUNT(*) FROM notes WHERE deleted_time IS NULL")?,
+            todos: count("SELECT COUNT(*) FROM notes WHERE is_todo = 1 AND deleted_time IS NULL")?,
+            tags: count("SELECT COUNT(*) FROM tags")?,
+            resources: count("SELECT COUNT(*) FROM resources")?,
+            revisions: count("SELECT COUNT(*) FROM revisions")?,
+            trashed_notes: count("SELECT COUNT(*) FROM notes WHERE deleted_time IS NOT NULL")?,
+            conflicts: count(
+                "SELECT COUNT(*) FROM notes WHERE is_conflict = 1 AND deleted_time IS NULL",
+            )?,
+            dirty_items: count("SELECT COUNT(*) FROM sync_state WHERE dirty = 1")?,
+            sync_cursor: cursor,
+            e2ee_enabled: e2ee.enabled,
+            e2ee_unlocked: e2ee.unlocked,
+            total_resource_bytes: total_resource_bytes.max(0) as u64,
+        })
+    }
+
+    /// Marks every local item dirty and clears remote sync cursor/WebDAV cache so next sync re-uploads all local data.
+    pub fn requeue_all_for_upload(&self) -> CoreResult<usize> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM sync_state", [])?;
+        tx.execute(
+            "DELETE FROM kv WHERE key IN ('sync_cursor', 'webdav_remote_state')",
+            [],
+        )?;
+
+        let mut total = 0usize;
+        let tables = [
+            ("folders", ItemType::Folder),
+            ("tags", ItemType::Tag),
+            ("resources", ItemType::Resource),
+            ("notes", ItemType::Note),
+            ("note_tags", ItemType::NoteTag),
+            ("revisions", ItemType::Revision),
+        ];
+        for (table, ty) in tables {
+            let mut stmt = tx.prepare(&format!("SELECT id FROM {table}"))?;
+            let ids: Vec<String> = stmt
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(stmt);
+            for id_s in ids {
+                let id = parse_id(&id_s)?;
+                mark_dirty_tx(&tx, id, ty, false)?;
+                total += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(total)
+    }
+
+    /// Clears all local notes/folders/tags/resources/revisions and sync state (preserving settings & E2EE keys)
+    /// so the next sync re-downloads everything cleanly from the sync target.
+    pub fn clear_local_data_for_resync(&self) -> CoreResult<()> {
+        let resource_ids: Vec<JotId> = self.list_resources()?.into_iter().map(|r| r.id).collect();
+        {
+            let mut conn = self.lock()?;
+            let tx = conn.transaction()?;
+            tx.execute_batch(
+                "DELETE FROM note_tags;
+                 DELETE FROM revisions;
+                 DELETE FROM notes;
+                 DELETE FROM folders;
+                 DELETE FROM tags;
+                 DELETE FROM resources;
+                 DELETE FROM sync_state;
+                 DELETE FROM kv WHERE key IN ('sync_cursor', 'webdav_remote_state', 'conflicts_folder_id');",
+            )?;
+            tx.commit()?;
+        }
+        for rid in resource_ids {
+            self.remove_local_blob(rid);
+        }
+        Ok(())
     }
 }
 

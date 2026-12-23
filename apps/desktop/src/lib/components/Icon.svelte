@@ -69,7 +69,9 @@
     | 'database'
     | 'palette'
     | 'copy'
-    | 'more';
+    | 'more'
+    | 'keyboard'
+    | 'printer';
 
   interface Props {
     name: IconName;
@@ -341,6 +343,17 @@
     <circle cx="14" cy="9" r="1.2" fill="currentColor" stroke="none" />
     <circle cx="15.5" cy="13.5" r="1.2" fill="currentColor" stroke="none" />
     <circle cx="10" cy="15" r="1.2" fill="currentColor" stroke="none" />
+  {:else if name === 'keyboard'}
+    <rect x="2" y="5" width="20" height="14" rx="2" />
+    <line x1="6" y1="9" x2="6.01" y2="9" />
+    <line x1="10" y1="9" x2="10.01" y2="9" />
+    <line x1="14" y1="9" x2="14.01" y2="9" />
+    <line x1="18" y1="9" x2="18.01" y2="9" />
+    <line x1="7" y1="15" x2="17" y2="15" />
+  {:else if name === 'printer'}
+    <polyline points="6 9 6 2 18 2 18 9" />
+    <path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2" />
+    <rect x="6" y="14" width="12" height="8" />
   {/if}
 </svg>
 

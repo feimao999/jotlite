@@ -10,6 +10,9 @@
     value: string;
     rendered: RenderedMarkdown;
     dropHint: string;
+    spellcheck?: boolean;
+    enableTextPatterns?: boolean;
+    pastePreserveColors?: boolean;
     t: (key: string, vars?: Record<string, string | number>) => string;
     onChange: (nextMarkdown: string) => void;
     onSaveShortcut: () => void;
@@ -21,6 +24,9 @@
     value,
     rendered,
     dropHint,
+    spellcheck = true,
+    enableTextPatterns = true,
+    pastePreserveColors = false,
     t,
     onChange,
     onSaveShortcut,
@@ -402,6 +408,35 @@
       e.preventDefault();
       flushMarkdown();
       onSaveShortcut();
+      return;
+    }
+    if (enableTextPatterns && e.key === ' ') {
+      const sel = window.getSelection();
+      if (sel && sel.isCollapsed && sel.anchorNode?.nodeType === Node.TEXT_NODE) {
+        const text = sel.anchorNode.textContent ?? '';
+        const prefix = text.slice(0, sel.anchorOffset);
+        if (/^#{1,6}$/.test(prefix)) {
+          e.preventDefault();
+          sel.anchorNode.textContent = text.slice(sel.anchorOffset);
+          document.execCommand('formatBlock', false, `H${prefix.length}`);
+          scheduleEmitMarkdown();
+        } else if (prefix === '-' || prefix === '*') {
+          e.preventDefault();
+          sel.anchorNode.textContent = text.slice(sel.anchorOffset);
+          document.execCommand('insertUnorderedList');
+          scheduleEmitMarkdown();
+        } else if (prefix === '1.') {
+          e.preventDefault();
+          sel.anchorNode.textContent = text.slice(sel.anchorOffset);
+          document.execCommand('insertOrderedList');
+          scheduleEmitMarkdown();
+        } else if (prefix === '>') {
+          e.preventDefault();
+          sel.anchorNode.textContent = text.slice(sel.anchorOffset);
+          document.execCommand('formatBlock', false, 'BLOCKQUOTE');
+          scheduleEmitMarkdown();
+        }
+      }
     }
   }
 </script>
@@ -417,7 +452,7 @@
     tabindex="0"
     aria-multiline="true"
     aria-label={t('wysiwyg.editorLabel')}
-    spellcheck="true"
+    spellcheck={spellcheck}
     oninput={scheduleEmitMarkdown}
     onchange={(e) => {
       if ((e.target as HTMLElement)?.tagName === 'INPUT') {
@@ -431,6 +466,18 @@
       if (files && files.length > 0) {
         e.preventDefault();
         void handleFiles(files);
+        return;
+      }
+      if (!pastePreserveColors) {
+        const html = e.clipboardData?.getData('text/html');
+        if (html) {
+          e.preventDefault();
+          const cleaned = html
+            .replace(/\sstyle="[^"]*"/gi, '')
+            .replace(/\scolor="[^"]*"/gi, '');
+          document.execCommand('insertHTML', false, cleaned);
+          scheduleEmitMarkdown();
+        }
       }
     }}
     ondragover={(e) => {

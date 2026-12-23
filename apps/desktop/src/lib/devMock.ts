@@ -1,28 +1,36 @@
 // Development-only browser preview mock (tree-shaken out of production Tauri builds).
-import type {
-  AppSettings,
-  AuthProvidersResponse,
-  ClipperStatus,
-  E2eeStatus,
-  FolderSummary,
-  Note,
-  NoteSort,
-  NoteSummary,
-  RenderedMarkdown,
-  Revision,
-  RevisionSummary,
-  SearchHit,
-  ShareInfo,
-  SyncReport,
-  Tag,
-  TagSummary,
-  TrashedNoteSummary,
+import {
+  defaultAppSettings,
+  type AppSettings,
+  type AuthProvidersResponse,
+  type ClipperStatus,
+  type CustomCssBundle,
+  type E2eeStatus,
+  type ExportReport,
+  type FolderSummary,
+  type ImportReport,
+  type Note,
+  type NoteSort,
+  type NoteSummary,
+  type RenderedMarkdown,
+  type ResourceUsage,
+  type Revision,
+  type RevisionSummary,
+  type SearchHit,
+  type ShareInfo,
+  type SyncDiagnostics,
+  type SyncReport,
+  type Tag,
+  type TagSummary,
+  type TrashedNoteSummary,
 } from './types';
 
 const now = Date.now();
 const hour = 3600_000;
 
 let mockSettings: AppSettings = {
+  ...defaultAppSettings(),
+  sync_target: 'jot_server',
   server_url: 'https://notes.example.com',
   email: 'demo@jotlite.local',
   auth_token: 'preview-token',
@@ -32,8 +40,51 @@ let mockSettings: AppSettings = {
   clipper_enabled: true,
   clipper_port: 41184,
   clipper_token: 'jl_preview_8f92a01c4b77d2e1',
-  external_editor_path: '',
 };
+
+let mockCustomCss: CustomCssBundle = {
+  userchrome: '/* Custom UI CSS (userchrome.css) */\n',
+  userstyle: '/* Custom Markdown preview CSS (userstyle.css) */\n',
+};
+
+const mockResources: ResourceUsage[] = [
+  {
+    resource: {
+      id: 'res001aabbccdd112233445566778899',
+      title: 'architecture-diagram.png',
+      mime: 'image/png',
+      filename: 'architecture-diagram.png',
+      file_extension: 'png',
+      size: 248320,
+    },
+    has_blob: true,
+    referenced_by: [{ id: 'n1', title: '欢迎使用 JotLite（Joplin 经典布局）' }],
+  },
+  {
+    resource: {
+      id: 'res002aabbccdd112233445566778899',
+      title: 'meeting-notes.pdf',
+      mime: 'application/pdf',
+      filename: 'meeting-notes.pdf',
+      file_extension: 'pdf',
+      size: 1048576,
+    },
+    has_blob: true,
+    referenced_by: [{ id: 'n3', title: 'Rust + Tauri 内存占用优化记录' }],
+  },
+  {
+    resource: {
+      id: 'res003aabbccdd112233445566778899',
+      title: 'unused-screenshot.jpg',
+      mime: 'image/jpeg',
+      filename: 'unused-screenshot.jpg',
+      file_extension: 'jpg',
+      size: 84210,
+    },
+    has_blob: true,
+    referenced_by: [],
+  },
+];
 
 const mockFolders: FolderSummary[] = [
   { id: 'f1', parent_id: null, title: '工作笔记', note_count: 3, updated_time: now - hour },
@@ -426,6 +477,91 @@ export async function devInvoke<T>(cmd: string, args: Record<string, unknown> = 
       return undefined as T;
     case 'list_external_editing':
       return [] as string[] as T;
+    case 'list_resources_with_usage':
+      return mockResources.map((r) => ({ ...r })) as T;
+    case 'delete_resource_cmd': {
+      const idx = mockResources.findIndex((r) => r.resource.id === args.id);
+      if (idx >= 0) mockResources.splice(idx, 1);
+      return undefined as T;
+    }
+    case 'get_sync_diagnostics':
+      return {
+        sync_target: mockSettings.sync_target || 'none',
+        folders: mockFolders.length,
+        notes: mockNotes.length,
+        todos: mockNotes.filter((n) => n.is_todo).length,
+        tags: mockTags.length,
+        resources: mockResources.length,
+        revisions: 6,
+        trashed_notes: 0,
+        conflicts: 0,
+        dirty_items: 0,
+        sync_cursor: 42,
+        e2ee_enabled: false,
+        e2ee_unlocked: false,
+        total_resource_bytes: mockResources.reduce((acc, r) => acc + r.resource.size, 0),
+        data_dir: 'C:\\Users\\demo\\AppData\\Roaming\\io.github.feimao999.jotlite',
+        db_size_bytes: 524288,
+      } satisfies SyncDiagnostics as T;
+    case 'get_app_data_dir':
+      return 'C:\\Users\\demo\\AppData\\Roaming\\io.github.feimao999.jotlite' as T;
+    case 'open_app_data_dir':
+    case 'open_custom_css_external':
+      return 'C:\\Users\\demo\\AppData\\Roaming\\io.github.feimao999.jotlite\\userstyle.css' as T;
+    case 'get_custom_css':
+      return { ...mockCustomCss } as T;
+    case 'save_custom_css': {
+      const kind = args.kind as 'userchrome' | 'userstyle';
+      mockCustomCss[kind] = String(args.content ?? '');
+      return undefined as T;
+    }
+    case 'check_sync_config': {
+      const s = (args.settings as AppSettings) ?? mockSettings;
+      if (s.sync_target === 'webdav') {
+        if (!s.webdav_url?.trim()) throw new Error('WebDAV URL 不能为空');
+        return `WebDAV connected: ${s.webdav_url}` as T;
+      }
+      if (s.sync_target === 'jot_server') {
+        return `Connected to ${s.server_url || 'https://notes.example.com'}` as T;
+      }
+      throw new Error('当前同步目标已设为“无”');
+    }
+    case 'requeue_all_for_upload':
+    case 'clear_local_data_for_resync':
+      return { pushed: mockNotes.length, pulled: 0, deleted: 0, conflicts: 0, cursor: 43 } satisfies SyncReport as T;
+    case 'prune_revisions_now':
+    case 'prune_trash_now':
+      return 0 as T;
+    case 'import_jex_cmd':
+    case 'import_joplin_db_cmd':
+    case 'import_raw_dir_cmd':
+    case 'import_markdown_cmd':
+    case 'import_markdown_frontmatter_cmd':
+    case 'import_obsidian_vault_cmd':
+    case 'import_enex_cmd':
+    case 'import_html_cmd':
+    case 'import_txt_cmd':
+      return {
+        folders: 1,
+        notes: 3,
+        tags: 2,
+        note_tags: 2,
+        resources: 1,
+        skipped_encrypted: 0,
+      } satisfies ImportReport as T;
+    case 'export_note_md_cmd':
+    case 'export_all_md_cmd':
+    case 'export_note_md_frontmatter_cmd':
+    case 'export_all_md_frontmatter_cmd':
+    case 'export_jex_cmd':
+    case 'export_raw_dir_cmd':
+    case 'export_html_file_cmd':
+    case 'export_html_dir_cmd':
+      return {
+        notes: mockNotes.length,
+        resources: mockResources.length,
+        output_dir: String(args.outputDir ?? args.destFile ?? 'C:\\Exports'),
+      } satisfies ExportReport as T;
     default:
       return undefined as T;
   }

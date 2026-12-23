@@ -1,5 +1,8 @@
-//! Incremental cursor-based sync engine with optimistic concurrency (`If-Match` / `rev`)
-//! and bounded concurrent item fetching.
+//! Incremental cursor-based sync engine (JotLite Server & WebDAV) with optimistic concurrency,
+//! bounded concurrent item fetching, proxy/TLS options, and E2EE support.
+
+pub mod webdav;
+pub use webdav::WebDavSyncClient;
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -14,12 +17,68 @@ use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use tracing::{debug, warn};
 
-use crate::store::{RemoteChange, Store};
+use crate::store::{AppSettings, RemoteChange, Store};
 use crate::{CoreError, CoreResult};
 
 const BATCH_SIZE: usize = 50;
 const DELTA_LIMIT: usize = 200;
 const FETCH_CONCURRENCY: usize = 4;
+
+/// Shared network & sync behaviour options built from `AppSettings`.
+#[derive(Debug, Clone)]
+pub struct NetOptions {
+    pub ignore_tls_errors: bool,
+    pub proxy_enabled: bool,
+    pub proxy_url: String,
+    pub timeout_secs: u64,
+    pub max_concurrent_connections: usize,
+    pub resource_download_mode: String,
+    pub wipe_out_fail_safe: bool,
+}
+
+impl Default for NetOptions {
+    fn default() -> Self {
+        Self {
+            ignore_tls_errors: false,
+            proxy_enabled: false,
+            proxy_url: String::new(),
+            timeout_secs: 30,
+            max_concurrent_connections: FETCH_CONCURRENCY,
+            resource_download_mode: "always".to_string(),
+            wipe_out_fail_safe: true,
+        }
+    }
+}
+
+impl NetOptions {
+    pub fn from_settings(s: &AppSettings) -> Self {
+        Self {
+            ignore_tls_errors: s.net_ignore_tls_errors,
+            proxy_enabled: s.net_proxy_enabled,
+            proxy_url: s.net_proxy_url.trim().to_string(),
+            timeout_secs: s.net_proxy_timeout_secs.clamp(5, 600),
+            max_concurrent_connections: (s.sync_max_concurrent_connections as usize).clamp(1, 20),
+            resource_download_mode: s.sync_resource_download_mode.clone(),
+            wipe_out_fail_safe: s.sync_wipe_out_fail_safe,
+        }
+    }
+
+    pub fn build_http_client(&self) -> CoreResult<reqwest::Client> {
+        let mut builder = reqwest::Client::builder()
+            .timeout(Duration::from_secs(self.timeout_secs))
+            .danger_accept_invalid_certs(self.ignore_tls_errors);
+
+        if self.proxy_enabled && !self.proxy_url.is_empty() {
+            let proxy = reqwest::Proxy::all(&self.proxy_url)
+                .map_err(|e| CoreError::Sync(format!("invalid proxy URL: {e}")))?;
+            builder = builder.proxy(proxy);
+        }
+
+        builder
+            .build()
+            .map_err(|e| CoreError::Sync(format!("failed to construct HTTP client: {e}")))
+    }
+}
 
 /// Summary returned after completing a sync cycle.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,26 +107,56 @@ pub struct SyncClient {
     base_url: String,
     token: String,
     http: reqwest::Client,
+    net: NetOptions,
 }
 
 impl SyncClient {
     pub fn new(base_url: impl Into<String>, token: impl Into<String>) -> CoreResult<Self> {
+        Self::with_net_options(base_url, token, NetOptions::default())
+    }
+
+    pub fn with_net_options(
+        base_url: impl Into<String>,
+        token: impl Into<String>,
+        net: NetOptions,
+    ) -> CoreResult<Self> {
         let normalized = base_url.into().trim_end_matches('/').to_string();
         if normalized.is_empty() {
             return Err(CoreError::InvalidInput(
                 "server URL cannot be empty".to_string(),
             ));
         }
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()
-            .map_err(|e| CoreError::Sync(format!("failed to construct HTTP client: {e}")))?;
+        let http = net.build_http_client()?;
 
         Ok(Self {
             base_url: normalized,
             token: token.into(),
             http,
+            net,
         })
+    }
+
+    /// Tests server reachability and authentication token validity.
+    pub async fn check_config(&self) -> CoreResult<String> {
+        let resp = self
+            .http
+            .get(format!("{}/api/delta?cursor=0&limit=1", self.base_url))
+            .header("X-API-AUTH", &self.token)
+            .send()
+            .await
+            .map_err(|e| CoreError::Sync(format!("cannot reach server: {e}")))?;
+
+        if resp.status() == StatusCode::UNAUTHORIZED {
+            return Err(CoreError::Unauthorized);
+        }
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(CoreError::Sync(format!(
+                "server check failed ({status}): {text}"
+            )));
+        }
+        Ok(format!("Connected to {}", self.base_url))
     }
 
     /// Authenticates against `POST /api/sessions` and returns a session token.
@@ -622,13 +711,19 @@ impl SyncClient {
                 blob: Option<Vec<u8>>,
             }
 
-            // Download changed items (and attachment blobs for resources) concurrently (up to 4 in flight).
+            // Download changed items (and attachment blobs for resources) concurrently.
+            let download_blobs = self.net.resource_download_mode != "manual";
+            let concurrency = self.net.max_concurrent_connections.clamp(1, 20);
             let fetched_items: Vec<CoreResult<FetchedRemoteItem>> =
                 stream::iter(to_fetch.into_iter().map(|change| async move {
                     let item = self.get_item(change.id).await?;
-                    let blob = if let Some(ref it) = item {
-                        if it.item_type == ItemType::Resource {
-                            self.get_blob(it.id).await?
+                    let blob = if download_blobs {
+                        if let Some(ref it) = item {
+                            if it.item_type == ItemType::Resource {
+                                self.get_blob(it.id).await?
+                            } else {
+                                None
+                            }
                         } else {
                             None
                         }
@@ -637,7 +732,7 @@ impl SyncClient {
                     };
                     Ok(FetchedRemoteItem { change, item, blob })
                 }))
-                .buffer_unordered(FETCH_CONCURRENCY)
+                .buffer_unordered(concurrency)
                 .collect()
                 .await;
 
