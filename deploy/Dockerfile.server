@@ -1,21 +1,34 @@
 # Multi-stage static musl build for jot-server (< 15 MB final image)
-FROM rust:alpine AS builder
+# Uses Debian glibc builder so proc-macros (e.g. axum-macros) compile natively
+# while cross-compiling jot-server statically against musl.
+FROM rust:1-bookworm AS builder
 
-RUN apk add --no-cache musl-dev gcc ca-certificates
+ARG TARGETARCH
+
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends musl-tools ca-certificates && \
+    rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src
 COPY Cargo.toml Cargo.lock* ./
 COPY crates ./crates
 
 # Build only jot-server without pulling desktop Tauri dependencies
-RUN sed -i '/apps\/desktop\/src-tauri/d' Cargo.toml && \
-    RUSTFLAGS="-C target-feature=+crt-static" \
-    cargo build --release -p jot-server
+RUN set -eux; \
+    case "${TARGETARCH:-amd64}" in \
+      amd64) RUST_TARGET="x86_64-unknown-linux-musl" ;; \
+      arm64) RUST_TARGET="aarch64-unknown-linux-musl" ;; \
+      *) echo "Unsupported TARGETARCH: ${TARGETARCH}" >&2; exit 1 ;; \
+    esac; \
+    rustup target add "${RUST_TARGET}"; \
+    sed -i '/apps\/desktop\/src-tauri/d' Cargo.toml; \
+    cargo build --release --target "${RUST_TARGET}" -p jot-server; \
+    cp "target/${RUST_TARGET}/release/jot-server" /jot-server
 
 FROM scratch
 
 COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
-COPY --from=builder /src/target/release/jot-server /jot-server
+COPY --from=builder /jot-server /jot-server
 
 ENV JOT_LISTEN="0.0.0.0:22300" \
     JOT_DATA_DIR="/data" \
