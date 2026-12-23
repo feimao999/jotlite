@@ -295,7 +295,9 @@ fn replace_delimited(
             // Skip repeated delimiter runs (e.g., `~~` or `===`).
             let prev_same = i > 0 && bytes[i - 1] == dbytes[0];
             let next_same = i + dlen < bytes.len() && bytes[i + dlen] == dbytes[0];
-            if prev_same || (single_char_no_double && next_same) || (!single_char_no_double && next_same)
+            if prev_same
+                || (single_char_no_double && next_same)
+                || (!single_char_no_double && next_same)
             {
                 let ch = input[i..].chars().next().unwrap();
                 out.push(ch);
@@ -392,7 +394,10 @@ fn apply_joplin_html_extensions(html: &str) -> String {
             }
         }
 
-        let next_tag = html[i..].find('<').map(|off| i + off).unwrap_or(bytes.len());
+        let next_tag = html[i..]
+            .find('<')
+            .map(|off| i + off)
+            .unwrap_or(bytes.len());
         let text = &html[i..next_tag];
         if skip_depth == 0 {
             transformed.push_str(&transform_inline_markers(text));
@@ -499,7 +504,8 @@ fn build_toc_html(headings: &[HeadingEntry]) -> String {
         return "<nav class=\"table-of-contents\" aria-label=\"Table of Contents\"><p class=\"toc-empty\">[TOC]</p></nav>".to_string();
     }
     let min_level = headings.iter().map(|h| h.level).min().unwrap_or(1);
-    let mut out = String::from("<nav class=\"table-of-contents\" aria-label=\"Table of Contents\"><ul>");
+    let mut out =
+        String::from("<nav class=\"table-of-contents\" aria-label=\"Table of Contents\"><ul>");
     for h in headings {
         let indent = h.level.saturating_sub(min_level);
         out.push_str("<li class=\"toc-item toc-level-");
