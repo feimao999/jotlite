@@ -515,14 +515,24 @@ export async function devInvoke<T>(cmd: string, args: Record<string, unknown> = 
       mockCustomCss[kind] = String(args.content ?? '');
       return undefined as T;
     }
+    case 'logout': {
+      mockSettings = { ...mockSettings, auth_token: '' };
+      return undefined as T;
+    }
     case 'check_sync_config': {
       const s = (args.settings as AppSettings) ?? mockSettings;
       if (s.sync_target === 'webdav') {
         if (!s.webdav_url?.trim()) throw new Error('WebDAV URL 不能为空');
+        if (!/^https?:\/\//.test(s.webdav_url.trim())) {
+          throw new Error('WebDAV 地址格式无效，请以 http:// 或 https:// 开头');
+        }
         return `WebDAV connected: ${s.webdav_url}` as T;
       }
       if (s.sync_target === 'jot_server') {
         if (!s.server_url?.trim()) throw new Error('请先填写服务器地址');
+        if (!/^https?:\/\//.test(s.server_url.trim())) {
+          throw new Error('服务器地址格式无效，请以 http:// 或 https:// 开头');
+        }
         if (s.server_auth_mode === 'oidc') {
           if (!s.auth_token?.trim()) throw new Error('请先点击“使用 OIDC / SSO 登录”完成认证');
           return `OIDC session valid: ${s.server_url}` as T;

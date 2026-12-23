@@ -162,6 +162,32 @@
   let feedback = $state('');
   let isError = $state(false);
 
+  function clearFeedback() {
+    feedback = '';
+    isError = false;
+    syncCheckMsg = '';
+    syncCheckOk = null;
+    keymapError = '';
+  }
+
+  function selectTab(tab: SettingsTab) {
+    if (activeTab !== tab) {
+      activeTab = tab;
+      clearFeedback();
+    }
+  }
+
+  function isValidHttpUrl(raw: string): boolean {
+    const trimmed = raw.trim();
+    if (!(trimmed.startsWith('http://') || trimmed.startsWith('https://'))) return false;
+    try {
+      const parsed = new URL(trimmed);
+      return Boolean(parsed.hostname);
+    } catch {
+      return false;
+    }
+  }
+
   $effect(() => {
     // Keep external token/auth changes in sync while preserving draft edits
     draft.auth_token = settings.auth_token;
@@ -196,7 +222,7 @@
   $effect(() => {
     if (searchQuery.trim() && matchedTabs.size > 0 && !matchedTabs.has(activeTab)) {
       const first = NAV_ITEMS.find((n) => matchedTabs.has(n.id));
-      if (first) activeTab = first.id;
+      if (first) selectTab(first.id);
     }
   });
 
@@ -321,6 +347,16 @@
   }
 
   async function handleCheckSync() {
+    if (draft.sync_target === 'jot_server' && !isValidHttpUrl(draft.server_url)) {
+      syncCheckOk = false;
+      syncCheckMsg = t('settings.invalidServerUrl');
+      return;
+    }
+    if (draft.sync_target === 'webdav' && !isValidHttpUrl(draft.webdav_url)) {
+      syncCheckOk = false;
+      syncCheckMsg = t('settings.invalidServerUrl');
+      return;
+    }
     busy = true;
     syncCheckMsg = t('settings.checkingSync');
     syncCheckOk = null;
@@ -375,6 +411,11 @@
   async function handleOidcLogin() {
     const url = draft.server_url.trim();
     if (!url) return;
+    if (!isValidHttpUrl(url)) {
+      isError = true;
+      feedback = t('settings.invalidServerUrl');
+      return;
+    }
     busy = true;
     feedback = '';
     isError = false;
@@ -423,7 +464,8 @@
     try {
       await api.logout();
       const fresh = await api.getSettings();
-      draft = cloneSettings(fresh);
+      // Preserve unsaved draft edits (e.g. staying on the OIDC tab and keeping edited server_url)
+      draft.auth_token = fresh.auth_token;
       onSettingsUpdated(fresh);
     } catch (err) {
       isError = true;
@@ -707,7 +749,7 @@
             aria-selected={activeTab === nav.id}
             disabled={searchActive && !matchedTabs.has(nav.id)}
             class={['nav-item', { active: activeTab === nav.id, sub: nav.sub, muted: searchActive && !matchedTabs.has(nav.id) }]}
-            onclick={() => (activeTab = nav.id)}
+            onclick={() => selectTab(nav.id)}
           >
             <Icon name={nav.icon} size={14} />
             <span>{t(nav.labelKey)}</span>
@@ -1028,7 +1070,7 @@
 
             <label class="field">
               <span>{t('settings.syncTarget')}</span>
-              <select bind:value={draft.sync_target}>
+              <select bind:value={draft.sync_target} onchange={clearFeedback}>
                 <option value="none">{t('settings.syncTarget.none')}</option>
                 <option value="jot_server">{t('settings.syncTarget.jotServer')}</option>
                 <option value="webdav">{t('settings.syncTarget.webdav')}</option>
@@ -1043,7 +1085,7 @@
                   bind:value={draft.server_url}
                   placeholder={t('settings.serverUrlPlaceholder')}
                   oninput={() => {
-                    syncCheckMsg = '';
+                    clearFeedback();
                     clearTimeout(providerCheckTimer);
                     providerCheckTimer = setTimeout(() => {
                       void probeAuthProviders(draft.server_url);
@@ -1062,7 +1104,7 @@
                     class={['auth-tab', { active: draft.server_auth_mode !== 'oidc' }]}
                     onclick={() => {
                       draft.server_auth_mode = 'password';
-                      syncCheckMsg = '';
+                      clearFeedback();
                     }}
                   >
                     {t('settings.authMode.password')}
@@ -1074,7 +1116,7 @@
                     class={['auth-tab', { active: draft.server_auth_mode === 'oidc' }]}
                     onclick={() => {
                       draft.server_auth_mode = 'oidc';
-                      syncCheckMsg = '';
+                      clearFeedback();
                       if (draft.server_url.trim()) {
                         void probeAuthProviders(draft.server_url);
                       }
@@ -1126,6 +1168,7 @@
                     bind:value={draft.email}
                     autocomplete="username"
                     placeholder={t('settings.emailPlaceholder')}
+                    oninput={clearFeedback}
                   />
                 </label>
                 <label class="field">
@@ -1135,6 +1178,7 @@
                     bind:value={draft.server_password}
                     autocomplete="current-password"
                     placeholder={t('settings.passwordPlaceholder')}
+                    oninput={clearFeedback}
                   />
                   <small class="field-hint">{t('settings.passwordSyncHint')}</small>
                 </label>
@@ -1146,6 +1190,7 @@
                   type="url"
                   bind:value={draft.webdav_url}
                   placeholder="https://dav.jianguoyun.com/dav/jotlite"
+                  oninput={clearFeedback}
                 />
                 <small class="field-hint">{t('settings.webdavHint')}</small>
               </label>
@@ -1690,7 +1735,20 @@
         {/if}
 
         {#if feedback}
-          <div class={['feedback', { error: isError }]} role="status">{feedback}</div>
+          <div class={['feedback', { error: isError }]} role="status">
+            <span class="feedback-text">{feedback}</span>
+            <button
+              type="button"
+              class="feedback-close"
+              aria-label={t('settings.cancel')}
+              onclick={() => {
+                feedback = '';
+                isError = false;
+              }}
+            >
+              <Icon name="close" size={12} />
+            </button>
+          </div>
         {/if}
       </div>
 
@@ -2352,12 +2410,38 @@
 
   .feedback {
     margin-top: 12px;
-    padding: 8px 12px;
+    padding: 8px 10px 8px 12px;
     border-radius: 4px;
     font-size: 12.5px;
     background: var(--j-bg-3);
     border: 1px solid var(--j-divider);
     color: var(--j-success);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .feedback-text {
+    flex: 1;
+    word-break: break-word;
+  }
+
+  .feedback-close {
+    width: 20px;
+    height: 20px;
+    border-radius: 3px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: inherit;
+    opacity: 0.7;
+    flex-shrink: 0;
+  }
+
+  .feedback-close:hover {
+    opacity: 1;
+    background: var(--j-hover-3-dim);
   }
 
   .feedback.error {

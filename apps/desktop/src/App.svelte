@@ -2518,12 +2518,38 @@
   }
 
   .header-todo-check {
-    width: 16px;
-    height: 16px;
+    appearance: none;
+    -webkit-appearance: none;
+    width: 13.5px;
+    height: 13.5px;
     margin: 0;
-    accent-color: var(--j-color-4);
+    border: 1px solid color-mix(in srgb, var(--j-color-3) 68%, transparent);
+    border-radius: 2px;
+    background: var(--j-bg-1);
     cursor: pointer;
     flex-shrink: 0;
+    position: relative;
+  }
+
+  .header-todo-check:hover {
+    border-color: var(--j-color-4);
+  }
+
+  .header-todo-check:checked {
+    border-color: var(--j-color-3);
+    background: color-mix(in srgb, var(--j-color-3) 14%, var(--j-bg-1));
+  }
+
+  .header-todo-check:checked::after {
+    content: '';
+    position: absolute;
+    left: 3.5px;
+    top: 1px;
+    width: 3.5px;
+    height: 7.5px;
+    border: solid var(--j-color-1);
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
   }
 
   .title-input {

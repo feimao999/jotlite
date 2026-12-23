@@ -101,6 +101,24 @@ pub enum SyncProgress {
     Failed { message: String },
 }
 
+pub(crate) fn validate_http_url(raw: &str, label: &str) -> CoreResult<String> {
+    let normalized = raw.trim().trim_end_matches('/').to_string();
+    if normalized.is_empty() {
+        return Err(CoreError::InvalidInput(format!("{label} 不能为空")));
+    }
+    if !(normalized.starts_with("http://") || normalized.starts_with("https://")) {
+        return Err(CoreError::InvalidInput(format!(
+            "{label} 格式无效，请以 http:// 或 https:// 开头"
+        )));
+    }
+    let parsed = reqwest::Url::parse(&normalized)
+        .map_err(|_| CoreError::InvalidInput(format!("{label} 格式无效，请检查地址是否完整")))?;
+    if parsed.host_str().is_none() {
+        return Err(CoreError::InvalidInput(format!("{label} 缺少有效主机名")));
+    }
+    Ok(normalized)
+}
+
 /// HTTP client talking to `jot-server` v1 API.
 #[derive(Clone)]
 pub struct SyncClient {
@@ -120,12 +138,7 @@ impl SyncClient {
         token: impl Into<String>,
         net: NetOptions,
     ) -> CoreResult<Self> {
-        let normalized = base_url.into().trim_end_matches('/').to_string();
-        if normalized.is_empty() {
-            return Err(CoreError::InvalidInput(
-                "server URL cannot be empty".to_string(),
-            ));
-        }
+        let normalized = validate_http_url(&base_url.into(), "服务器地址")?;
         let http = net.build_http_client()?;
 
         Ok(Self {
@@ -171,12 +184,7 @@ impl SyncClient {
         password: &str,
         net: &NetOptions,
     ) -> CoreResult<SessionResponse> {
-        let normalized = base_url.trim_end_matches('/');
-        if normalized.is_empty() {
-            return Err(CoreError::InvalidInput(
-                "server URL cannot be empty".to_string(),
-            ));
-        }
+        let normalized = validate_http_url(base_url, "服务器地址")?;
         let http = net.build_http_client()?;
 
         let resp = http
@@ -204,12 +212,7 @@ impl SyncClient {
 
     /// Queries enabled authentication providers (`GET /api/auth/providers`).
     pub async fn get_auth_providers(base_url: &str) -> CoreResult<AuthProvidersResponse> {
-        let normalized = base_url.trim_end_matches('/');
-        if normalized.is_empty() {
-            return Err(CoreError::InvalidInput(
-                "server URL cannot be empty".to_string(),
-            ));
-        }
+        let normalized = validate_http_url(base_url, "服务器地址")?;
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(10))
             .build()
@@ -235,12 +238,7 @@ impl SyncClient {
 
     /// Starts an Authentik/OIDC login flow (`POST /api/auth/oidc/start`).
     pub async fn oidc_start(base_url: &str) -> CoreResult<OidcStartResponse> {
-        let normalized = base_url.trim_end_matches('/');
-        if normalized.is_empty() {
-            return Err(CoreError::InvalidInput(
-                "server URL cannot be empty".to_string(),
-            ));
-        }
+        let normalized = validate_http_url(base_url, "服务器地址")?;
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
             .build()
@@ -266,12 +264,7 @@ impl SyncClient {
 
     /// Polls an in-flight OIDC login (`GET /api/auth/oidc/poll/{flow_id}`).
     pub async fn oidc_poll(base_url: &str, flow_id: &str) -> CoreResult<OidcPollResponse> {
-        let normalized = base_url.trim_end_matches('/');
-        if normalized.is_empty() {
-            return Err(CoreError::InvalidInput(
-                "server URL cannot be empty".to_string(),
-            ));
-        }
+        let normalized = validate_http_url(base_url, "服务器地址")?;
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
             .build()

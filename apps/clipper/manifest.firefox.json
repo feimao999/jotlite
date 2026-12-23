@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "JotLite Web Clipper",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "将网页正文、选中内容或书签一键剪藏为 Markdown 保存到本地 JotLite 桌面客户端。",
   "browser_specific_settings": {
     "gecko": {

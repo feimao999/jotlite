@@ -53,12 +53,7 @@ impl WebDavSyncClient {
         password: impl Into<String>,
         net: NetOptions,
     ) -> CoreResult<Self> {
-        let normalized = base_url.into().trim().trim_end_matches('/').to_string();
-        if normalized.is_empty() {
-            return Err(CoreError::InvalidInput(
-                "WebDAV URL cannot be empty".to_string(),
-            ));
-        }
+        let normalized = super::validate_http_url(&base_url.into(), "WebDAV 地址")?;
         let http = net.build_http_client()?;
         Ok(Self {
             base_url: normalized,

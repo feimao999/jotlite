@@ -500,6 +500,7 @@
   "settings.passwordSyncHint": "Just like Joplin Server: test immediately via Check synchronisation configuration; sessions renew automatically during sync.",
   "settings.oidcSyncHint": "For self-hosted servers with Authentik or other OIDC SSO enabled. Completes sign-in via your browser.",
   "settings.oidcNotEnabledHint": "No enabled OIDC provider detected at this server URL yet. Ensure OIDC is enabled on the server.",
+  "settings.invalidServerUrl": "Invalid server URL. Please enter a full address starting with http:// or https://.",
   "syncStatus.e2ee": "Encryption (E2EE)",
   "syncStatus.e2eeUnlocked": "Enabled (Unlocked)",
   "syncStatus.e2eeLocked": "Enabled (Locked)",

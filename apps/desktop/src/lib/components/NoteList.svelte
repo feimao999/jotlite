@@ -149,18 +149,18 @@
     {:else}
       <div class="new-buttons-row">
         <button type="button" class="btn-new-note" onclick={onCreateNote}>
-          <Icon name="plus" size={12} />
+          <Icon name="plus" size={11} />
           <span>{t('list.newNoteShort')}</span>
         </button>
         <button type="button" class="btn-new-todo" onclick={onCreateTodo}>
-          <Icon name="plus" size={12} />
+          <Icon name="plus" size={11} />
           <span>{t('list.newTodoShort')}</span>
         </button>
       </div>
 
       <div class="search-sort-row">
         <div class="search-box">
-          <span class="search-icon"><Icon name="search" size={13} /></span>
+          <span class="search-icon"><Icon name="search" size={12} /></span>
           <input
             bind:this={searchInputEl}
             type="text"
@@ -183,7 +183,7 @@
               aria-label="Clear search"
               onclick={() => onSearchChange('')}
             >
-              <Icon name="close" size={12} />
+              <Icon name="close" size={11} />
             </button>
           {/if}
         </div>
@@ -203,7 +203,7 @@
                   : sortField === 'created'
                     ? 'sort-created'
                     : 'sort-updated'}
-                size={13}
+                size={12}
               />
             </button>
             <button
@@ -213,7 +213,7 @@
               aria-label={t('list.sortOrderTooltip')}
               onclick={toggleSortOrder}
             >
-              <Icon name={sortAsc ? 'arrow-up' : 'arrow-down'} size={12} />
+              <Icon name={sortAsc ? 'arrow-up' : 'arrow-down'} size={11} />
             </button>
           </div>
         {/if}
@@ -359,32 +359,32 @@
   }
 
   .list-controls {
-    padding: 8px;
+    padding: 8px 8px 6px;
     border-bottom: 1px solid var(--j-divider);
     background: var(--j-bg-3);
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 5px;
     flex-shrink: 0;
   }
 
   .new-buttons-row {
     display: grid;
     grid-template-columns: 1fr 1fr;
-    gap: 8px;
+    gap: 6px;
   }
 
   .btn-new-note,
   .btn-new-todo {
-    height: 27px;
+    height: 25px;
     border-radius: 3px;
-    font-size: 12.5px;
-    font-weight: 500;
+    font-size: 12px;
+    font-weight: 400;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    gap: 5px;
-    padding: 0 8px;
+    gap: 4px;
+    padding: 0 6px;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -424,7 +424,7 @@
   .search-sort-row {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
   }
 
   .search-box {
@@ -437,7 +437,7 @@
 
   .search-icon {
     position: absolute;
-    left: 7px;
+    left: 6px;
     color: var(--j-color-faded);
     pointer-events: none;
     display: inline-flex;
@@ -445,13 +445,13 @@
 
   .search-input {
     width: 100%;
-    height: 27px;
-    padding: 0 24px 0 25px;
+    height: 25px;
+    padding: 0 22px 0 23px;
     border-radius: 3px;
     border: 1px solid var(--j-divider);
     background: var(--j-bg-1);
     color: var(--j-color-1);
-    font-size: 12.5px;
+    font-size: 12px;
   }
 
   .search-input:focus {
@@ -481,7 +481,7 @@
   }
 
   .sort-btn {
-    height: 27px;
+    height: 25px;
     background: var(--j-bg-4);
     color: var(--j-color-4);
     border: 1px solid var(--j-border-4);
@@ -493,12 +493,12 @@
   }
 
   .sort-btn.left {
-    width: 26px;
+    width: 25px;
     border-radius: 3px 0 0 3px;
   }
 
   .sort-btn.right {
-    width: 20px;
+    width: 16px;
     border-radius: 0 3px 3px 0;
     border-left: none;
   }
@@ -560,14 +560,25 @@
     left: 0;
     right: 0;
     width: 100%;
+  }
+
+  .note-item::after,
+  .note-item-wrap::after,
+  .trash-item::after {
+    content: '';
+    position: absolute;
+    bottom: 0;
+    left: 5%;
+    width: 90%;
     border-bottom: 1px solid var(--j-divider);
+    pointer-events: none;
   }
 
   .note-item-wrap {
     display: flex;
     align-items: center;
-    padding: 0 10px;
-    gap: 7px;
+    padding: 0 12px;
+    gap: 8px;
     background: var(--j-bg-3);
     transition: background-color 0.08s ease;
   }
@@ -582,13 +593,41 @@
     background: var(--j-selected-1);
   }
 
+  /* Compact refined Joplin-style checkbox (12.5px subtle box, never bulky bright-blue block) */
   .todo-check {
+    appearance: none;
+    -webkit-appearance: none;
     flex-shrink: 0;
-    width: 14px;
-    height: 14px;
+    width: 12.5px;
+    height: 12.5px;
     margin: 0;
-    accent-color: var(--j-color-4);
+    border: 1px solid color-mix(in srgb, var(--j-color-3) 68%, transparent);
+    border-radius: 2px;
+    background: var(--j-bg-1);
     cursor: pointer;
+    position: relative;
+    transition: border-color 0.1s ease, background-color 0.1s ease;
+  }
+
+  .todo-check:hover {
+    border-color: var(--j-color-4);
+  }
+
+  .todo-check:checked {
+    border-color: var(--j-color-3);
+    background: color-mix(in srgb, var(--j-color-3) 14%, var(--j-bg-1));
+  }
+
+  .todo-check:checked::after {
+    content: '';
+    position: absolute;
+    left: 3px;
+    top: 0.5px;
+    width: 3.5px;
+    height: 7px;
+    border: solid var(--j-color-1);
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(45deg);
   }
 
   .note-item-btn {
@@ -664,7 +703,7 @@
   }
 
   .note-title {
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 400;
     color: var(--j-color-1);
     overflow: hidden;
@@ -676,11 +715,11 @@
 
   .note-item-wrap.selected .note-title,
   .note-item.selected .note-title {
-    font-weight: 600;
+    font-weight: 400;
   }
 
   .note-item-wrap.detailed .note-title {
-    font-weight: 600;
+    font-weight: 500;
   }
 
   .note-title.completed {
