@@ -133,7 +133,6 @@
   // Editable draft copy of AppSettings
   // svelte-ignore state_referenced_locally
   let draft = $state<AppSettings>(cloneSettings(settings));
-  let password = $state('');
 
   // Supporting live data
   let dataDir = $state('');
@@ -167,6 +166,12 @@
     // Keep external token/auth changes in sync while preserving draft edits
     draft.auth_token = settings.auth_token;
     draft.clipper_token = settings.clipper_token;
+    if (!draft.server_auth_mode) {
+      draft.server_auth_mode = 'password';
+    }
+    if (draft.server_password === undefined || draft.server_password === null) {
+      draft.server_password = '';
+    }
     if (!draft.markdown) {
       draft.markdown = defaultMarkdownOptions();
     }
@@ -263,8 +268,10 @@
       const snap = cloneSettings(draft);
       const payload: AppSettings = {
         ...snap,
+        server_auth_mode: snap.server_auth_mode === 'oidc' ? 'oidc' : 'password',
         server_url: snap.server_url.trim(),
         email: snap.email.trim(),
+        server_password: snap.server_password ?? '',
         webdav_url: snap.webdav_url.trim(),
         webdav_username: snap.webdav_username.trim(),
         sync_interval_secs: Math.max(0, Number(snap.sync_interval_secs) || 0),
@@ -401,26 +408,6 @@
           feedback = String(err);
         }
       }, 1500);
-    } catch (err) {
-      isError = true;
-      feedback = String(err);
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function handleLogin() {
-    busy = true;
-    feedback = '';
-    isError = false;
-    try {
-      await api.login(draft.server_url.trim(), draft.email.trim(), password);
-      password = '';
-      const fresh = await api.getSettings();
-      draft = cloneSettings(fresh);
-      onSettingsUpdated(fresh);
-      feedback = t('settings.loginSuccess');
-      onLoginCompleted();
     } catch (err) {
       isError = true;
       feedback = String(err);
@@ -1056,6 +1043,7 @@
                   bind:value={draft.server_url}
                   placeholder={t('settings.serverUrlPlaceholder')}
                   oninput={() => {
+                    syncCheckMsg = '';
                     clearTimeout(providerCheckTimer);
                     providerCheckTimer = setTimeout(() => {
                       void probeAuthProviders(draft.server_url);
@@ -1064,50 +1052,92 @@
                 />
               </label>
 
-              <label class="field">
-                <span>{t('settings.email')}</span>
-                <input type="email" bind:value={draft.email} placeholder={t('settings.emailPlaceholder')} />
-              </label>
-
-              {#if draft.auth_token}
-                <div class="logged-in-bar">
-                  <span>{t('settings.loggedInAs', { email: draft.email })}</span>
-                  <button type="button" class="btn-outline danger" disabled={busy} onclick={handleLogout}>
-                    {t('settings.logout')}
+              <div class="field">
+                <span>{t('settings.authMode')}</span>
+                <div class="auth-mode-tabs" role="tablist" aria-label={t('settings.authMode')}>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={draft.server_auth_mode !== 'oidc'}
+                    class={['auth-tab', { active: draft.server_auth_mode !== 'oidc' }]}
+                    onclick={() => {
+                      draft.server_auth_mode = 'password';
+                      syncCheckMsg = '';
+                    }}
+                  >
+                    {t('settings.authMode.password')}
                   </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={draft.server_auth_mode === 'oidc'}
+                    class={['auth-tab', { active: draft.server_auth_mode === 'oidc' }]}
+                    onclick={() => {
+                      draft.server_auth_mode = 'oidc';
+                      syncCheckMsg = '';
+                      if (draft.server_url.trim()) {
+                        void probeAuthProviders(draft.server_url);
+                      }
+                    }}
+                  >
+                    {t('settings.authMode.oidc')}
+                  </button>
+                </div>
+              </div>
+
+              {#if draft.server_auth_mode === 'oidc'}
+                <div class="oidc-card">
+                  <small class="field-hint">{t('settings.oidcSyncHint')}</small>
+                  {#if draft.auth_token}
+                    <div class="logged-in-bar">
+                      <span>{t('settings.loggedInAs', { email: draft.email || 'OIDC' })}</span>
+                      <button type="button" class="btn-outline danger" disabled={busy} onclick={handleLogout}>
+                        {t('settings.logout')}
+                      </button>
+                    </div>
+                  {:else}
+                    <div class="btn-row">
+                      {#if oidcPolling}
+                        <button type="button" class="btn-outline" onclick={stopOidcPolling}>
+                          {t('oidc.cancel')}
+                        </button>
+                      {:else}
+                        <button
+                          type="button"
+                          class="btn-primary"
+                          disabled={busy || !draft.server_url.trim()}
+                          onclick={() => void handleOidcLogin()}
+                        >
+                          <Icon name="key" size={13} />
+                          <span>{t('oidc.loginBtn', { name: authProviders?.oidc.display_name ?? 'OIDC / SSO' })}</span>
+                        </button>
+                      {/if}
+                    </div>
+                    {#if authProviders && !authProviders.oidc.enabled}
+                      <small class="field-hint warn-text">{t('settings.oidcNotEnabledHint')}</small>
+                    {/if}
+                  {/if}
                 </div>
               {:else}
                 <label class="field">
-                  <span>{t('settings.password')}</span>
-                  <input type="password" bind:value={password} placeholder={t('settings.passwordPlaceholder')} />
+                  <span>{t('settings.email')}</span>
+                  <input
+                    type="email"
+                    bind:value={draft.email}
+                    autocomplete="username"
+                    placeholder={t('settings.emailPlaceholder')}
+                  />
                 </label>
-                <div class="row-right btn-row">
-                  {#if authProviders?.oidc.enabled}
-                    {#if oidcPolling}
-                      <button type="button" class="btn-outline" onclick={stopOidcPolling}>
-                        {t('oidc.cancel')}
-                      </button>
-                    {:else}
-                      <button
-                        type="button"
-                        class="btn-outline"
-                        disabled={busy || !draft.server_url.trim()}
-                        onclick={() => void handleOidcLogin()}
-                      >
-                        <Icon name="key" size={13} />
-                        <span>{t('oidc.loginBtn', { name: authProviders.oidc.display_name ?? 'OIDC' })}</span>
-                      </button>
-                    {/if}
-                  {/if}
-                  <button
-                    type="button"
-                    class="btn-primary"
-                    disabled={busy || oidcPolling || !draft.server_url.trim() || !draft.email.trim() || !password}
-                    onclick={handleLogin}
-                  >
-                    {t('settings.login')}
-                  </button>
-                </div>
+                <label class="field">
+                  <span>{t('settings.password')}</span>
+                  <input
+                    type="password"
+                    bind:value={draft.server_password}
+                    autocomplete="current-password"
+                    placeholder={t('settings.passwordPlaceholder')}
+                  />
+                  <small class="field-hint">{t('settings.passwordSyncHint')}</small>
+                </label>
               {/if}
             {:else if draft.sync_target === 'webdav'}
               <label class="field">
@@ -2074,6 +2104,54 @@
     background: var(--j-bg-3);
     border: 1px solid var(--j-divider);
     font-size: 12.5px;
+  }
+
+  .auth-mode-tabs {
+    display: inline-flex;
+    border: 1px solid var(--j-divider);
+    border-radius: 4px;
+    overflow: hidden;
+    width: fit-content;
+    background: var(--j-bg-3);
+  }
+
+  .auth-tab {
+    height: 30px;
+    padding: 0 12px;
+    font-size: 12.5px;
+    color: var(--j-color-3);
+    background: transparent;
+    border-right: 1px solid var(--j-divider);
+    transition: background-color 0.12s ease, color 0.12s ease;
+  }
+
+  .auth-tab:last-child {
+    border-right: none;
+  }
+
+  .auth-tab:hover:not(.active) {
+    background: var(--j-hover-3-dim);
+    color: var(--j-color-1);
+  }
+
+  .auth-tab.active {
+    background: var(--j-bg-5);
+    color: var(--j-color-5);
+    font-weight: 500;
+  }
+
+  .oidc-card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 12px;
+    border-radius: 4px;
+    background: var(--j-bg-3);
+    border: 1px solid var(--j-divider);
+  }
+
+  .warn-text {
+    color: var(--j-warn-text);
   }
 
   .status-pill {

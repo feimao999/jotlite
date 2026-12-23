@@ -161,16 +161,23 @@ impl SyncClient {
 
     /// Authenticates against `POST /api/sessions` and returns a session token.
     pub async fn login(base_url: &str, email: &str, password: &str) -> CoreResult<SessionResponse> {
+        Self::login_with_net_options(base_url, email, password, &NetOptions::default()).await
+    }
+
+    /// Authenticates against `POST /api/sessions` using the configured proxy/TLS/timeout options.
+    pub async fn login_with_net_options(
+        base_url: &str,
+        email: &str,
+        password: &str,
+        net: &NetOptions,
+    ) -> CoreResult<SessionResponse> {
         let normalized = base_url.trim_end_matches('/');
         if normalized.is_empty() {
             return Err(CoreError::InvalidInput(
                 "server URL cannot be empty".to_string(),
             ));
         }
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(15))
-            .build()
-            .map_err(|e| CoreError::Sync(format!("HTTP client error: {e}")))?;
+        let http = net.build_http_client()?;
 
         let resp = http
             .post(format!("{normalized}/api/sessions"))

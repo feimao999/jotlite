@@ -529,8 +529,8 @@
   .menubar {
     display: flex;
     align-items: center;
-    height: 28px;
-    padding: 0 4px;
+    height: 22px;
+    padding: 0 3px;
     background: var(--j-header-bg);
     border-bottom: 1px solid var(--j-divider);
     user-select: none;
@@ -547,10 +547,11 @@
   }
 
   .menubar-trigger {
-    height: 22px;
-    padding: 0 9px;
-    border-radius: 3px;
-    font-size: 12.5px;
+    height: 19px;
+    padding: 0 6px;
+    border-radius: 2px;
+    font-size: 11.5px;
+    line-height: 1;
     color: var(--j-color-1);
     display: inline-flex;
     align-items: center;
@@ -602,12 +603,12 @@
   .menu-item {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     width: 100%;
-    height: 28px;
-    padding: 0 12px 0 8px;
+    height: 24px;
+    padding: 0 10px 0 6px;
     text-align: left;
-    font-size: 12.5px;
+    font-size: 12px;
     color: var(--j-color-1);
   }
 
@@ -641,9 +642,9 @@
   }
 
   .menu-shortcut {
-    font-size: 11px;
+    font-size: 10.5px;
     color: var(--j-color-faded);
-    margin-left: 16px;
+    margin-left: 14px;
     font-variant-numeric: tabular-nums;
   }
 

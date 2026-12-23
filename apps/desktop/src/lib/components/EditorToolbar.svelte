@@ -36,6 +36,74 @@
     | 'toc'
     | 'dateTime';
 
+  type IconName =
+    | 'bold'
+    | 'italic'
+    | 'underline'
+    | 'strike'
+    | 'highlight'
+    | 'link'
+    | 'code'
+    | 'code-block'
+    | 'attach'
+    | 'list-ul'
+    | 'list-ol'
+    | 'checkbox'
+    | 'quote'
+    | 'table'
+    | 'hr'
+    | 'toc'
+    | 'calendar'
+    | 'undo'
+    | 'redo'
+    | 'search';
+
+  type ToolbarEntry =
+    | { kind: 'sep'; id: string; width: number }
+    | { kind: 'heading'; id: 'heading'; width: number }
+    | { kind: 'moreFormat'; id: 'moreFormat'; width: number }
+    | { kind: 'math'; id: 'math'; width: number }
+    | {
+        kind: 'action';
+        id: string;
+        icon: IconName;
+        labelKey: string;
+        shortcut?: string;
+        action?: EditorFormatAction;
+        special?: 'attach' | 'find';
+        width: number;
+      };
+
+  const MIDDLE_ITEMS: ToolbarEntry[] = [
+    { kind: 'heading', id: 'heading', width: 34 },
+    { kind: 'action', id: 'bold', icon: 'bold', labelKey: 'wysiwyg.bold', shortcut: 'Ctrl+B', action: 'bold', width: 25 },
+    { kind: 'action', id: 'italic', icon: 'italic', labelKey: 'wysiwyg.italic', shortcut: 'Ctrl+I', action: 'italic', width: 25 },
+    { kind: 'action', id: 'underline', icon: 'underline', labelKey: 'editor.underline', shortcut: 'Ctrl+U', action: 'underline', width: 25 },
+    { kind: 'action', id: 'strike', icon: 'strike', labelKey: 'wysiwyg.strike', action: 'strike', width: 25 },
+    { kind: 'action', id: 'highlight', icon: 'highlight', labelKey: 'editor.highlight', shortcut: '==', action: 'highlight', width: 25 },
+    { kind: 'moreFormat', id: 'moreFormat', width: 25 },
+    { kind: 'sep', id: 'sep-1', width: 8 },
+    { kind: 'action', id: 'link', icon: 'link', labelKey: 'wysiwyg.link', shortcut: 'Ctrl+K', action: 'link', width: 25 },
+    { kind: 'action', id: 'inlineCode', icon: 'code', labelKey: 'wysiwyg.inlineCode', action: 'inlineCode', width: 25 },
+    { kind: 'action', id: 'codeBlock', icon: 'code-block', labelKey: 'wysiwyg.codeBlock', action: 'codeBlock', width: 25 },
+    { kind: 'action', id: 'attach', icon: 'attach', labelKey: 'editor.attachFile', special: 'attach', width: 25 },
+    { kind: 'sep', id: 'sep-2', width: 8 },
+    { kind: 'action', id: 'bulletList', icon: 'list-ul', labelKey: 'wysiwyg.bulletList', action: 'bulletList', width: 25 },
+    { kind: 'action', id: 'orderedList', icon: 'list-ol', labelKey: 'wysiwyg.orderedList', action: 'orderedList', width: 25 },
+    { kind: 'action', id: 'taskList', icon: 'checkbox', labelKey: 'wysiwyg.taskList', action: 'taskList', width: 25 },
+    { kind: 'action', id: 'quote', icon: 'quote', labelKey: 'wysiwyg.quote', action: 'quote', width: 25 },
+    { kind: 'action', id: 'table', icon: 'table', labelKey: 'wysiwyg.table', action: 'table', width: 25 },
+    { kind: 'action', id: 'hr', icon: 'hr', labelKey: 'wysiwyg.hr', action: 'hr', width: 25 },
+    { kind: 'sep', id: 'sep-3', width: 8 },
+    { kind: 'math', id: 'math', width: 34 },
+    { kind: 'action', id: 'toc', icon: 'toc', labelKey: 'editor.insertToc', shortcut: '[toc]', action: 'toc', width: 25 },
+    { kind: 'action', id: 'dateTime', icon: 'calendar', labelKey: 'editor.insertDateTime', action: 'dateTime', width: 25 },
+    { kind: 'sep', id: 'sep-4', width: 8 },
+    { kind: 'action', id: 'undo', icon: 'undo', labelKey: 'wysiwyg.undo', shortcut: 'Ctrl+Z', action: 'undo', width: 25 },
+    { kind: 'action', id: 'redo', icon: 'redo', labelKey: 'wysiwyg.redo', shortcut: 'Ctrl+Y', action: 'redo', width: 25 },
+    { kind: 'action', id: 'find', icon: 'search', labelKey: 'editor.findInNote', shortcut: 'Ctrl+F', special: 'find', width: 25 },
+  ];
+
   interface Props {
     isWysiwyg: boolean;
     canGoBack: boolean;
@@ -71,6 +139,9 @@
   }: Props = $props();
 
   let toolbarEl: HTMLDivElement | undefined = $state();
+  let leftGroupEl: HTMLDivElement | undefined = $state();
+  let rightToggleEl: HTMLButtonElement | undefined = $state();
+
   let headingBtnEl: HTMLButtonElement | undefined = $state();
   let headingPopoverEl: HTMLDivElement | undefined = $state();
   let headingOpen = $state(false);
@@ -83,7 +154,48 @@
   let moreFormatPopoverEl: HTMLDivElement | undefined = $state();
   let moreFormatOpen = $state(false);
 
-  function positionPopoverFallback(trigger: HTMLButtonElement | undefined, pop: HTMLDivElement | undefined) {
+  let overflowBtnEl: HTMLButtonElement | undefined = $state();
+  let overflowPopoverEl: HTMLDivElement | undefined = $state();
+  let overflowOpen = $state(false);
+
+  let toolbarWidth = $state(1200);
+
+  let visibleCount = $derived.by(() => {
+    const leftW = showExternalEditor ? 88 : 62;
+    const rightW = 74;
+    const avail = Math.max(0, toolbarWidth - leftW - rightW - 22);
+    const totalW = MIDDLE_ITEMS.reduce((acc, it) => acc + it.width, 0);
+    if (totalW <= avail) return MIDDLE_ITEMS.length;
+
+    // Reserve space for the overflow "..." button
+    const budget = Math.max(0, avail - 30);
+    let used = 0;
+    let count = 0;
+    for (let i = 0; i < MIDDLE_ITEMS.length; i++) {
+      if (used + MIDDLE_ITEMS[i].width > budget) break;
+      used += MIDDLE_ITEMS[i].width;
+      count = i + 1;
+    }
+    // Avoid leaving a trailing separator right before the overflow button
+    while (count > 0 && MIDDLE_ITEMS[count - 1].kind === 'sep') {
+      count--;
+    }
+    return count;
+  });
+
+  let visibleItems = $derived(MIDDLE_ITEMS.slice(0, visibleCount));
+  let overflowItems = $derived.by(() => {
+    const rest = MIDDLE_ITEMS.slice(visibleCount);
+    // Strip leading separator inside overflow drawer
+    let start = 0;
+    while (start < rest.length && rest[start].kind === 'sep') start++;
+    return rest.slice(start);
+  });
+
+  function positionPopoverFallback(
+    trigger: HTMLButtonElement | undefined,
+    pop: HTMLDivElement | undefined,
+  ) {
     if (!trigger || !pop) return;
     if (typeof CSS !== 'undefined' && CSS.supports('position-area', 'block-end')) return;
     const rect = trigger.getBoundingClientRect();
@@ -101,13 +213,12 @@
     if (!pop) return;
     if (typeof pop.togglePopover === 'function') {
       try {
-        // Pass source element when supported so implicit anchor positioning works
         if (pop.matches(':popover-open')) {
           pop.hidePopover();
         } else {
-          (pop as unknown as { showPopover: (opts?: { source?: HTMLElement }) => void }).showPopover(
-            trigger ? { source: trigger } : undefined,
-          );
+          (
+            pop as unknown as { showPopover: (opts?: { source?: HTMLElement }) => void }
+          ).showPopover(trigger ? { source: trigger } : undefined);
         }
       } catch {
         pop.togglePopover();
@@ -137,6 +248,17 @@
   function runMenuFormat(action: EditorFormatAction, pop: HTMLDivElement | undefined) {
     closePopover(pop);
     onFormat(action);
+  }
+
+  function triggerEntry(entry: Extract<ToolbarEntry, { kind: 'action' }>, closePop?: HTMLDivElement) {
+    if (closePop) closePopover(closePop);
+    if (entry.special === 'attach') {
+      onAttachFile();
+    } else if (entry.special === 'find') {
+      onOpenFind();
+    } else if (entry.action) {
+      onFormat(entry.action);
+    }
   }
 
   function handleMenuKeydown(e: KeyboardEvent, pop: HTMLDivElement | undefined) {
@@ -171,7 +293,9 @@
     const active = document.activeElement as HTMLElement | null;
     if (active && active.closest('[popover]')) return;
     const buttons = Array.from(
-      toolbarEl.querySelectorAll<HTMLButtonElement>(':scope > .tb-group > button:not(:disabled), :scope > .toggle-editors-btn'),
+      toolbarEl.querySelectorAll<HTMLButtonElement>(
+        ':scope > .tb-group > button:not(:disabled), :scope > .tb-flow > button:not(:disabled), :scope > .toggle-editors-btn',
+      ),
     );
     if (buttons.length === 0) return;
     const idx = buttons.indexOf(active as HTMLButtonElement);
@@ -187,34 +311,55 @@
   }
 
   onMount(() => {
+    const updateWidth = () => {
+      if (toolbarEl) {
+        toolbarWidth = toolbarEl.clientWidth;
+      }
+    };
+    updateWidth();
+
+    let ro: ResizeObserver | undefined;
+    if (typeof ResizeObserver !== 'undefined' && toolbarEl) {
+      ro = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          toolbarWidth = Math.floor(entry.contentRect.width);
+        }
+      });
+      ro.observe(toolbarEl);
+    }
+
     const onHeadingToggle = (ev: Event) => {
       const te = ev as ToggleEvent;
       headingOpen = te.newState === 'open';
-      if (headingOpen) {
-        positionPopoverFallback(headingBtnEl, headingPopoverEl);
-      }
+      if (headingOpen) positionPopoverFallback(headingBtnEl, headingPopoverEl);
     };
     const onMathToggle = (ev: Event) => {
       const te = ev as ToggleEvent;
       mathOpen = te.newState === 'open';
-      if (mathOpen) {
-        positionPopoverFallback(mathBtnEl, mathPopoverEl);
-      }
+      if (mathOpen) positionPopoverFallback(mathBtnEl, mathPopoverEl);
     };
     const onMoreFormatToggle = (ev: Event) => {
       const te = ev as ToggleEvent;
       moreFormatOpen = te.newState === 'open';
-      if (moreFormatOpen) {
-        positionPopoverFallback(moreFormatBtnEl, moreFormatPopoverEl);
-      }
+      if (moreFormatOpen) positionPopoverFallback(moreFormatBtnEl, moreFormatPopoverEl);
     };
+    const onOverflowToggle = (ev: Event) => {
+      const te = ev as ToggleEvent;
+      overflowOpen = te.newState === 'open';
+      if (overflowOpen) positionPopoverFallback(overflowBtnEl, overflowPopoverEl);
+    };
+
     headingPopoverEl?.addEventListener('toggle', onHeadingToggle);
     mathPopoverEl?.addEventListener('toggle', onMathToggle);
     moreFormatPopoverEl?.addEventListener('toggle', onMoreFormatToggle);
+    overflowPopoverEl?.addEventListener('toggle', onOverflowToggle);
+
     return () => {
+      ro?.disconnect();
       headingPopoverEl?.removeEventListener('toggle', onHeadingToggle);
       mathPopoverEl?.removeEventListener('toggle', onMathToggle);
       moreFormatPopoverEl?.removeEventListener('toggle', onMoreFormatToggle);
+      overflowPopoverEl?.removeEventListener('toggle', onOverflowToggle);
     };
   });
 </script>
@@ -227,8 +372,8 @@
   tabindex="-1"
   onkeydown={handleToolbarKeydown}
 >
-  <!-- Group 1: Navigation + External Editor (Joplin order) -->
-  <div class="tb-group" role="group" aria-label={t('editor.groupNav')}>
+  <!-- Pinned Left Group: Navigation + External Editor (Joplin order) -->
+  <div bind:this={leftGroupEl} class="tb-group" role="group" aria-label={t('editor.groupNav')}>
     <button
       type="button"
       class="tb-btn"
@@ -268,482 +413,104 @@
 
   <span class="tb-sep" role="separator" aria-orientation="vertical"></span>
 
-  <!-- Group 2: Heading Dropdown + Inline Text Style -->
-  <div class="tb-group" role="group" aria-label={t('wysiwyg.groupStyle')}>
-    <button
-      bind:this={headingBtnEl}
-      type="button"
-      class={['tb-btn', 'tb-dropdown-btn', { active: headingOpen }]}
-      tabindex="-1"
-      {disabled}
-      aria-haspopup="menu"
-      aria-expanded={headingOpen}
-      title={t('editor.headingMenu')}
-      aria-label={t('editor.headingMenu')}
-      onclick={() => togglePopoverMenu(headingBtnEl, headingPopoverEl)}
-      onkeydown={(e) => {
-        if (e.key === 'ArrowDown') {
-          e.preventDefault();
-          togglePopoverMenu(headingBtnEl, headingPopoverEl);
-          queueMicrotask(() => headingPopoverEl?.querySelector<HTMLButtonElement>('button')?.focus());
-        }
-      }}
-    >
-      <Icon name="heading" size={13} />
-      <Icon name="chevron-down" size={10} />
-    </button>
-    <div
-      bind:this={headingPopoverEl}
-      popover="auto"
-      class="tb-popover-menu"
-      role="menu"
-      aria-label={t('editor.headingMenu')}
-      tabindex="-1"
-      onkeydown={(e) => handleMenuKeydown(e, headingPopoverEl)}
-    >
-      <button
-        type="button"
-        class="tb-pop-item"
-        role="menuitem"
-        onclick={() => runMenuFormat('heading0', headingPopoverEl)}
-      >
-        <span class="pop-preview p-body">{t('editor.paragraph')}</span>
-        <span class="pop-hint">P</span>
-      </button>
-      <hr class="pop-sep" aria-hidden="true" />
-      <button
-        type="button"
-        class="tb-pop-item"
-        role="menuitem"
-        onclick={() => runMenuFormat('heading1', headingPopoverEl)}
-      >
-        <span class="pop-preview p-h1">{t('editor.headingLevel', { level: 1 })}</span>
-        <span class="pop-hint">#</span>
-      </button>
-      <button
-        type="button"
-        class="tb-pop-item"
-        role="menuitem"
-        onclick={() => runMenuFormat('heading2', headingPopoverEl)}
-      >
-        <span class="pop-preview p-h2">{t('editor.headingLevel', { level: 2 })}</span>
-        <span class="pop-hint">##</span>
-      </button>
-      <button
-        type="button"
-        class="tb-pop-item"
-        role="menuitem"
-        onclick={() => runMenuFormat('heading3', headingPopoverEl)}
-      >
-        <span class="pop-preview p-h3">{t('editor.headingLevel', { level: 3 })}</span>
-        <span class="pop-hint">###</span>
-      </button>
-      <button
-        type="button"
-        class="tb-pop-item"
-        role="menuitem"
-        onclick={() => runMenuFormat('heading4', headingPopoverEl)}
-      >
-        <span class="pop-preview p-h4">{t('editor.headingLevel', { level: 4 })}</span>
-        <span class="pop-hint">####</span>
-      </button>
-      <button
-        type="button"
-        class="tb-pop-item"
-        role="menuitem"
-        onclick={() => runMenuFormat('heading5', headingPopoverEl)}
-      >
-        <span class="pop-preview p-h5">{t('editor.headingLevel', { level: 5 })}</span>
-        <span class="pop-hint">#####</span>
-      </button>
-      <button
-        type="button"
-        class="tb-pop-item"
-        role="menuitem"
-        onclick={() => runMenuFormat('heading6', headingPopoverEl)}
-      >
-        <span class="pop-preview p-h6">{t('editor.headingLevel', { level: 6 })}</span>
-        <span class="pop-hint">######</span>
-      </button>
-    </div>
+  <!-- Responsive Middle Formatting Flow -->
+  <div class="tb-flow" role="group" aria-label={t('wysiwyg.groupStyle')}>
+    {#each visibleItems as item (item.id)}
+      {#if item.kind === 'sep'}
+        <span class="tb-sep" role="separator" aria-orientation="vertical"></span>
+      {:else if item.kind === 'heading'}
+        <button
+          bind:this={headingBtnEl}
+          type="button"
+          class={['tb-btn', 'tb-dropdown-btn', { active: headingOpen }]}
+          tabindex="-1"
+          {disabled}
+          aria-haspopup="menu"
+          aria-expanded={headingOpen}
+          title={t('editor.headingMenu')}
+          aria-label={t('editor.headingMenu')}
+          onclick={() => togglePopoverMenu(headingBtnEl, headingPopoverEl)}
+          onkeydown={(e) => {
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              togglePopoverMenu(headingBtnEl, headingPopoverEl);
+              queueMicrotask(() => headingPopoverEl?.querySelector<HTMLButtonElement>('button')?.focus());
+            }
+          }}
+        >
+          <Icon name="heading" size={13} />
+          <Icon name="chevron-down" size={10} />
+        </button>
+      {:else if item.kind === 'moreFormat'}
+        <button
+          bind:this={moreFormatBtnEl}
+          type="button"
+          class={['tb-btn', { active: moreFormatOpen }]}
+          tabindex="-1"
+          {disabled}
+          aria-haspopup="menu"
+          aria-expanded={moreFormatOpen}
+          title={t('editor.moreFormat')}
+          aria-label={t('editor.moreFormat')}
+          onclick={() => togglePopoverMenu(moreFormatBtnEl, moreFormatPopoverEl)}
+        >
+          <Icon name="superscript" size={13} />
+        </button>
+      {:else if item.kind === 'math'}
+        <button
+          bind:this={mathBtnEl}
+          type="button"
+          class={['tb-btn', 'tb-dropdown-btn', { active: mathOpen }]}
+          tabindex="-1"
+          {disabled}
+          aria-haspopup="menu"
+          aria-expanded={mathOpen}
+          title={t('editor.mathMenu')}
+          aria-label={t('editor.mathMenu')}
+          onclick={() => togglePopoverMenu(mathBtnEl, mathPopoverEl)}
+        >
+          <Icon name="math" size={13} />
+          <Icon name="chevron-down" size={10} />
+        </button>
+      {:else}
+        <button
+          type="button"
+          class="tb-btn"
+          tabindex="-1"
+          {disabled}
+          title={item.shortcut ? `${t(item.labelKey)} (${item.shortcut})` : t(item.labelKey)}
+          aria-label={t(item.labelKey)}
+          onclick={() => triggerEntry(item)}
+        >
+          <Icon name={item.icon} size={14} />
+        </button>
+      {/if}
+    {/each}
 
-    <button
-      type="button"
-      class="tb-btn"
-      tabindex="-1"
-      {disabled}
-      title={`${t('wysiwyg.bold')} (Ctrl+B)`}
-      aria-label={t('wysiwyg.bold')}
-      onclick={() => onFormat('bold')}
-    >
-      <Icon name="bold" size={14} />
-    </button>
-    <button
-      type="button"
-      class="tb-btn"
-      tabindex="-1"
-      {disabled}
-      title={`${t('wysiwyg.italic')} (Ctrl+I)`}
-      aria-label={t('wysiwyg.italic')}
-      onclick={() => onFormat('italic')}
-    >
-      <Icon name="italic" size={14} />
-    </button>
-    <button
-      type="button"
-      class="tb-btn"
-      tabindex="-1"
-      {disabled}
-      title={`${t('editor.underline')} (Ctrl+U)`}
-      aria-label={t('editor.underline')}
-      onclick={() => onFormat('underline')}
-    >
-      <Icon name="underline" size={14} />
-    </button>
-    <button
-      type="button"
-      class="tb-btn"
-      tabindex="-1"
-      {disabled}
-      title={t('wysiwyg.strike')}
-      aria-label={t('wysiwyg.strike')}
-      onclick={() => onFormat('strike')}
-    >
-      <Icon name="strike" size={14} />
-    </button>
-    <button
-      type="button"
-      class="tb-btn"
-      tabindex="-1"
-      {disabled}
-      title={`${t('editor.highlight')} (==text==)`}
-      aria-label={t('editor.highlight')}
-      onclick={() => onFormat('highlight')}
-    >
-      <Icon name="highlight" size={14} />
-    </button>
-    <button
-      bind:this={moreFormatBtnEl}
-      type="button"
-      class={['tb-btn', { active: moreFormatOpen }]}
-      tabindex="-1"
-      {disabled}
-      aria-haspopup="menu"
-      aria-expanded={moreFormatOpen}
-      title={t('editor.moreFormat')}
-      aria-label={t('editor.moreFormat')}
-      onclick={() => togglePopoverMenu(moreFormatBtnEl, moreFormatPopoverEl)}
-      onkeydown={(e) => {
-        if (e.key === 'ArrowDown') {
-          e.preventDefault();
-          togglePopoverMenu(moreFormatBtnEl, moreFormatPopoverEl);
-          queueMicrotask(() =>
-            moreFormatPopoverEl?.querySelector<HTMLButtonElement>('button')?.focus(),
-          );
-        }
-      }}
-    >
-      <Icon name="more" size={14} />
-    </button>
-    <div
-      bind:this={moreFormatPopoverEl}
-      popover="auto"
-      class="tb-popover-menu"
-      role="menu"
-      aria-label={t('editor.moreFormat')}
-      tabindex="-1"
-      onkeydown={(e) => handleMenuKeydown(e, moreFormatPopoverEl)}
-    >
+    <!-- Single Joplin-style Overflow Button when window shrinks -->
+    {#if overflowItems.length > 0}
       <button
+        bind:this={overflowBtnEl}
         type="button"
-        class="tb-pop-item"
-        role="menuitem"
-        onclick={() => runMenuFormat('superscript', moreFormatPopoverEl)}
+        class={['tb-btn', 'tb-overflow-btn', { active: overflowOpen }]}
+        tabindex="-1"
+        {disabled}
+        aria-haspopup="menu"
+        aria-expanded={overflowOpen}
+        title={t('editor.moreTools')}
+        aria-label={t('editor.moreTools')}
+        onclick={() => togglePopoverMenu(overflowBtnEl, overflowPopoverEl)}
       >
-        <Icon name="superscript" size={13} />
-        <span class="pop-label">{t('editor.superscript')}</span>
-        <span class="pop-hint">^sup^</span>
+        <Icon name="more" size={14} />
       </button>
-      <button
-        type="button"
-        class="tb-pop-item"
-        role="menuitem"
-        onclick={() => runMenuFormat('subscript', moreFormatPopoverEl)}
-      >
-        <Icon name="subscript" size={13} />
-        <span class="pop-label">{t('editor.subscript')}</span>
-        <span class="pop-hint">~sub~</span>
-      </button>
-      <hr class="pop-sep" aria-hidden="true" />
-      <button
-        type="button"
-        class="tb-pop-item"
-        role="menuitem"
-        onclick={() => runMenuFormat('clearFormat', moreFormatPopoverEl)}
-      >
-        <Icon name="clear-format" size={13} />
-        <span class="pop-label">{t('editor.clearFormat')}</span>
-      </button>
-    </div>
-  </div>
-
-  <span class="tb-sep" role="separator" aria-orientation="vertical"></span>
-
-  <!-- Group 3: Links, Code & Attachments -->
-  <div class="tb-group" role="group" aria-label={t('wysiwyg.groupInsert')}>
-    <button
-      type="button"
-      class="tb-btn"
-      tabindex="-1"
-      {disabled}
-      title={`${t('wysiwyg.link')} (Ctrl+K)`}
-      aria-label={t('wysiwyg.link')}
-      onclick={() => onFormat('link')}
-    >
-      <Icon name="link" size={14} />
-    </button>
-    <button
-      type="button"
-      class="tb-btn"
-      tabindex="-1"
-      {disabled}
-      title={t('wysiwyg.inlineCode')}
-      aria-label={t('wysiwyg.inlineCode')}
-      onclick={() => onFormat('inlineCode')}
-    >
-      <Icon name="code" size={14} />
-    </button>
-    <button
-      type="button"
-      class="tb-btn"
-      tabindex="-1"
-      {disabled}
-      title={t('wysiwyg.codeBlock')}
-      aria-label={t('wysiwyg.codeBlock')}
-      onclick={() => onFormat('codeBlock')}
-    >
-      <Icon name="code-block" size={14} />
-    </button>
-    <button
-      type="button"
-      class="tb-btn"
-      tabindex="-1"
-      {disabled}
-      title={t('editor.attachFile')}
-      aria-label={t('editor.attachFile')}
-      onclick={onAttachFile}
-    >
-      <Icon name="attach" size={14} />
-    </button>
-  </div>
-
-  <span class="tb-sep" role="separator" aria-orientation="vertical"></span>
-
-  <!-- Group 4: Lists, Quote, Table, HR -->
-  <div class="tb-group" role="group" aria-label={t('wysiwyg.groupLists')}>
-    <button
-      type="button"
-      class="tb-btn"
-      tabindex="-1"
-      {disabled}
-      title={t('wysiwyg.bulletList')}
-      aria-label={t('wysiwyg.bulletList')}
-      onclick={() => onFormat('bulletList')}
-    >
-      <Icon name="list-ul" size={14} />
-    </button>
-    <button
-      type="button"
-      class="tb-btn"
-      tabindex="-1"
-      {disabled}
-      title={t('wysiwyg.orderedList')}
-      aria-label={t('wysiwyg.orderedList')}
-      onclick={() => onFormat('orderedList')}
-    >
-      <Icon name="list-ol" size={14} />
-    </button>
-    <button
-      type="button"
-      class="tb-btn"
-      tabindex="-1"
-      {disabled}
-      title={t('wysiwyg.taskList')}
-      aria-label={t('wysiwyg.taskList')}
-      onclick={() => onFormat('taskList')}
-    >
-      <Icon name="checkbox" size={14} />
-    </button>
-    <button
-      type="button"
-      class="tb-btn"
-      tabindex="-1"
-      {disabled}
-      title={t('wysiwyg.quote')}
-      aria-label={t('wysiwyg.quote')}
-      onclick={() => onFormat('quote')}
-    >
-      <Icon name="quote" size={14} />
-    </button>
-    <button
-      type="button"
-      class="tb-btn"
-      tabindex="-1"
-      {disabled}
-      title={t('wysiwyg.table')}
-      aria-label={t('wysiwyg.table')}
-      onclick={() => onFormat('table')}
-    >
-      <Icon name="table" size={14} />
-    </button>
-    <button
-      type="button"
-      class="tb-btn"
-      tabindex="-1"
-      {disabled}
-      title={t('wysiwyg.hr')}
-      aria-label={t('wysiwyg.hr')}
-      onclick={() => onFormat('hr')}
-    >
-      <Icon name="hr" size={14} />
-    </button>
-  </div>
-
-  <span class="tb-sep" role="separator" aria-orientation="vertical"></span>
-
-  <!-- Group 5: Math / Mermaid, TOC, DateTime -->
-  <div class="tb-group" role="group" aria-label={t('editor.groupRichInsert')}>
-    <button
-      bind:this={mathBtnEl}
-      type="button"
-      class={['tb-btn', 'tb-dropdown-btn', { active: mathOpen }]}
-      tabindex="-1"
-      {disabled}
-      aria-haspopup="menu"
-      aria-expanded={mathOpen}
-      title={t('editor.mathMenu')}
-      aria-label={t('editor.mathMenu')}
-      onclick={() => togglePopoverMenu(mathBtnEl, mathPopoverEl)}
-      onkeydown={(e) => {
-        if (e.key === 'ArrowDown') {
-          e.preventDefault();
-          togglePopoverMenu(mathBtnEl, mathPopoverEl);
-          queueMicrotask(() => mathPopoverEl?.querySelector<HTMLButtonElement>('button')?.focus());
-        }
-      }}
-    >
-      <Icon name="math" size={13} />
-      <Icon name="chevron-down" size={10} />
-    </button>
-    <div
-      bind:this={mathPopoverEl}
-      popover="auto"
-      class="tb-popover-menu"
-      role="menu"
-      aria-label={t('editor.mathMenu')}
-      tabindex="-1"
-      onkeydown={(e) => handleMenuKeydown(e, mathPopoverEl)}
-    >
-      <button
-        type="button"
-        class="tb-pop-item"
-        role="menuitem"
-        onclick={() => runMenuFormat('mathInline', mathPopoverEl)}
-      >
-        <Icon name="math" size={13} />
-        <span class="pop-label">{t('editor.mathInline')}</span>
-        <span class="pop-hint">$x$</span>
-      </button>
-      <button
-        type="button"
-        class="tb-pop-item"
-        role="menuitem"
-        onclick={() => runMenuFormat('mathBlock', mathPopoverEl)}
-      >
-        <Icon name="math" size={13} />
-        <span class="pop-label">{t('editor.mathBlock')}</span>
-        <span class="pop-hint">$$</span>
-      </button>
-      <hr class="pop-sep" aria-hidden="true" />
-      <button
-        type="button"
-        class="tb-pop-item"
-        role="menuitem"
-        onclick={() => runMenuFormat('mermaid', mathPopoverEl)}
-      >
-        <Icon name="mermaid" size={13} />
-        <span class="pop-label">{t('editor.mermaidDiagram')}</span>
-        <span class="pop-hint">mermaid</span>
-      </button>
-    </div>
-
-    <button
-      type="button"
-      class="tb-btn"
-      tabindex="-1"
-      {disabled}
-      title={`${t('editor.insertToc')} ([toc])`}
-      aria-label={t('editor.insertToc')}
-      onclick={() => onFormat('toc')}
-    >
-      <Icon name="toc" size={14} />
-    </button>
-    <button
-      type="button"
-      class="tb-btn"
-      tabindex="-1"
-      {disabled}
-      title={t('editor.insertDateTime')}
-      aria-label={t('editor.insertDateTime')}
-      onclick={() => onFormat('dateTime')}
-    >
-      <Icon name="calendar" size={14} />
-    </button>
-  </div>
-
-  <span class="tb-sep" role="separator" aria-orientation="vertical"></span>
-
-  <!-- Group 6: History & Find in Note -->
-  <div class="tb-group" role="group" aria-label={t('wysiwyg.groupHistory')}>
-    <button
-      type="button"
-      class="tb-btn"
-      tabindex="-1"
-      {disabled}
-      title={`${t('wysiwyg.undo')} (Ctrl+Z)`}
-      aria-label={t('wysiwyg.undo')}
-      onclick={() => onFormat('undo')}
-    >
-      <Icon name="undo" size={14} />
-    </button>
-    <button
-      type="button"
-      class="tb-btn"
-      tabindex="-1"
-      {disabled}
-      title={`${t('wysiwyg.redo')} (Ctrl+Y)`}
-      aria-label={t('wysiwyg.redo')}
-      onclick={() => onFormat('redo')}
-    >
-      <Icon name="redo" size={14} />
-    </button>
-    <button
-      type="button"
-      class="tb-btn"
-      tabindex="-1"
-      {disabled}
-      title={`${t('editor.findInNote')} (Ctrl+F)`}
-      aria-label={t('editor.findInNote')}
-      onclick={onOpenFind}
-    >
-      <Icon name="search" size={14} />
-    </button>
+    {/if}
   </div>
 
   <div class="tb-spacer"></div>
 
-  <!-- Iconic Joplin Markdown / Rich Text segmented switch -->
+  <!-- Iconic Joplin Markdown / Rich Text segmented switch (always pinned on right) -->
   <button
+    bind:this={rightToggleEl}
     type="button"
     class="toggle-editors-btn"
     tabindex="-1"
@@ -759,24 +526,254 @@
       <Icon name="wysiwyg" size={13} />
     </span>
   </button>
+
+  <!-- Popover: Heading levels -->
+  <div
+    bind:this={headingPopoverEl}
+    popover="auto"
+    class="tb-popover-menu"
+    role="menu"
+    aria-label={t('editor.headingMenu')}
+    tabindex="-1"
+    onkeydown={(e) => handleMenuKeydown(e, headingPopoverEl)}
+  >
+    <button
+      type="button"
+      class="tb-pop-item"
+      role="menuitem"
+      onclick={() => runMenuFormat('heading0', headingPopoverEl)}
+    >
+      <span class="pop-preview p-body">{t('editor.paragraph')}</span>
+      <span class="pop-hint">P</span>
+    </button>
+    <hr class="pop-sep" aria-hidden="true" />
+    {#each [1, 2, 3, 4, 5, 6] as lvl (lvl)}
+      <button
+        type="button"
+        class="tb-pop-item"
+        role="menuitem"
+        onclick={() => runMenuFormat(`heading${lvl}` as EditorFormatAction, headingPopoverEl)}
+      >
+        <span class={`pop-preview p-h${lvl}`}>{t('editor.headingLevel', { level: lvl })}</span>
+        <span class="pop-hint">{'#'.repeat(lvl)}</span>
+      </button>
+    {/each}
+  </div>
+
+  <!-- Popover: Superscript / Subscript / Clear Formatting -->
+  <div
+    bind:this={moreFormatPopoverEl}
+    popover="auto"
+    class="tb-popover-menu"
+    role="menu"
+    aria-label={t('editor.moreFormat')}
+    tabindex="-1"
+    onkeydown={(e) => handleMenuKeydown(e, moreFormatPopoverEl)}
+  >
+    <button
+      type="button"
+      class="tb-pop-item"
+      role="menuitem"
+      onclick={() => runMenuFormat('superscript', moreFormatPopoverEl)}
+    >
+      <Icon name="superscript" size={13} />
+      <span class="pop-label">{t('editor.superscript')}</span>
+      <span class="pop-hint">^sup^</span>
+    </button>
+    <button
+      type="button"
+      class="tb-pop-item"
+      role="menuitem"
+      onclick={() => runMenuFormat('subscript', moreFormatPopoverEl)}
+    >
+      <Icon name="subscript" size={13} />
+      <span class="pop-label">{t('editor.subscript')}</span>
+      <span class="pop-hint">~sub~</span>
+    </button>
+    <hr class="pop-sep" aria-hidden="true" />
+    <button
+      type="button"
+      class="tb-pop-item"
+      role="menuitem"
+      onclick={() => runMenuFormat('clearFormat', moreFormatPopoverEl)}
+    >
+      <Icon name="clear-format" size={13} />
+      <span class="pop-label">{t('editor.clearFormat')}</span>
+    </button>
+  </div>
+
+  <!-- Popover: Math & Mermaid -->
+  <div
+    bind:this={mathPopoverEl}
+    popover="auto"
+    class="tb-popover-menu"
+    role="menu"
+    aria-label={t('editor.mathMenu')}
+    tabindex="-1"
+    onkeydown={(e) => handleMenuKeydown(e, mathPopoverEl)}
+  >
+    <button
+      type="button"
+      class="tb-pop-item"
+      role="menuitem"
+      onclick={() => runMenuFormat('mathInline', mathPopoverEl)}
+    >
+      <Icon name="math" size={13} />
+      <span class="pop-label">{t('editor.mathInline')}</span>
+      <span class="pop-hint">$x$</span>
+    </button>
+    <button
+      type="button"
+      class="tb-pop-item"
+      role="menuitem"
+      onclick={() => runMenuFormat('mathBlock', mathPopoverEl)}
+    >
+      <Icon name="math" size={13} />
+      <span class="pop-label">{t('editor.mathBlock')}</span>
+      <span class="pop-hint">$$</span>
+    </button>
+    <hr class="pop-sep" aria-hidden="true" />
+    <button
+      type="button"
+      class="tb-pop-item"
+      role="menuitem"
+      onclick={() => runMenuFormat('mermaid', mathPopoverEl)}
+    >
+      <Icon name="mermaid" size={13} />
+      <span class="pop-label">{t('editor.mermaidDiagram')}</span>
+      <span class="pop-hint">mermaid</span>
+    </button>
+  </div>
+
+  <!-- Popover: Overflowing Formatting Buttons (Joplin-style floating drawer) -->
+  <div
+    bind:this={overflowPopoverEl}
+    popover="auto"
+    class="tb-popover-menu tb-overflow-drawer"
+    role="menu"
+    aria-label={t('editor.moreTools')}
+    tabindex="-1"
+    onkeydown={(e) => handleMenuKeydown(e, overflowPopoverEl)}
+  >
+    {#each overflowItems as item (item.id)}
+      {#if item.kind === 'sep'}
+        <hr class="pop-sep" aria-hidden="true" />
+      {:else if item.kind === 'heading'}
+        <div class="overflow-heading-row">
+          {#each [1, 2, 3] as lvl (lvl)}
+            <button
+              type="button"
+              class="tb-pop-chip"
+              role="menuitem"
+              onclick={() => runMenuFormat(`heading${lvl}` as EditorFormatAction, overflowPopoverEl)}
+            >
+              H{lvl}
+            </button>
+          {/each}
+          <button
+            type="button"
+            class="tb-pop-chip"
+            role="menuitem"
+            onclick={() => runMenuFormat('heading0', overflowPopoverEl)}
+          >
+            P
+          </button>
+        </div>
+      {:else if item.kind === 'moreFormat'}
+        <button
+          type="button"
+          class="tb-pop-item"
+          role="menuitem"
+          onclick={() => runMenuFormat('superscript', overflowPopoverEl)}
+        >
+          <Icon name="superscript" size={13} />
+          <span class="pop-label">{t('editor.superscript')}</span>
+          <span class="pop-hint">^sup^</span>
+        </button>
+        <button
+          type="button"
+          class="tb-pop-item"
+          role="menuitem"
+          onclick={() => runMenuFormat('subscript', overflowPopoverEl)}
+        >
+          <Icon name="subscript" size={13} />
+          <span class="pop-label">{t('editor.subscript')}</span>
+          <span class="pop-hint">~sub~</span>
+        </button>
+        <button
+          type="button"
+          class="tb-pop-item"
+          role="menuitem"
+          onclick={() => runMenuFormat('clearFormat', overflowPopoverEl)}
+        >
+          <Icon name="clear-format" size={13} />
+          <span class="pop-label">{t('editor.clearFormat')}</span>
+        </button>
+      {:else if item.kind === 'math'}
+        <button
+          type="button"
+          class="tb-pop-item"
+          role="menuitem"
+          onclick={() => runMenuFormat('mathInline', overflowPopoverEl)}
+        >
+          <Icon name="math" size={13} />
+          <span class="pop-label">{t('editor.mathInline')}</span>
+          <span class="pop-hint">$x$</span>
+        </button>
+        <button
+          type="button"
+          class="tb-pop-item"
+          role="menuitem"
+          onclick={() => runMenuFormat('mathBlock', overflowPopoverEl)}
+        >
+          <Icon name="math" size={13} />
+          <span class="pop-label">{t('editor.mathBlock')}</span>
+          <span class="pop-hint">$$</span>
+        </button>
+        <button
+          type="button"
+          class="tb-pop-item"
+          role="menuitem"
+          onclick={() => runMenuFormat('mermaid', overflowPopoverEl)}
+        >
+          <Icon name="mermaid" size={13} />
+          <span class="pop-label">{t('editor.mermaidDiagram')}</span>
+          <span class="pop-hint">mermaid</span>
+        </button>
+      {:else}
+        <button
+          type="button"
+          class="tb-pop-item"
+          role="menuitem"
+          onclick={() => triggerEntry(item, overflowPopoverEl)}
+        >
+          <Icon name={item.icon} size={13} />
+          <span class="pop-label">{t(item.labelKey)}</span>
+          {#if item.shortcut}
+            <span class="pop-hint">{item.shortcut}</span>
+          {/if}
+        </button>
+      {/if}
+    {/each}
+  </div>
 </div>
 
 <style>
   .editor-toolbar {
     display: flex;
     align-items: center;
-    height: 36px;
+    height: 34px;
     padding: 0 6px;
     background: var(--j-bg-3);
     border-top: 1px solid var(--j-divider);
     border-bottom: 1px solid var(--j-divider);
     flex-shrink: 0;
-    overflow-x: auto;
-    overflow-y: hidden;
+    overflow: hidden;
     gap: 1px;
   }
 
-  .tb-group {
+  .tb-group,
+  .tb-flow {
     display: inline-flex;
     align-items: center;
     gap: 1px;
@@ -792,9 +789,9 @@
   }
 
   .tb-btn {
-    min-width: 24px;
+    width: 24px;
     height: 24px;
-    padding: 0 2px;
+    padding: 0;
     border-radius: 3px;
     display: inline-flex;
     align-items: center;
@@ -806,8 +803,19 @@
   }
 
   .tb-dropdown-btn {
-    padding: 0 3px;
-    min-width: 32px;
+    width: 33px;
+    padding: 0 2px;
+  }
+
+  .tb-overflow-btn {
+    width: 26px;
+    margin-left: 2px;
+    border: 1px solid transparent;
+  }
+
+  .tb-overflow-btn:hover:not(:disabled),
+  .tb-overflow-btn.active {
+    border-color: var(--j-divider);
   }
 
   .tb-btn:hover:not(:disabled) {
@@ -830,14 +838,16 @@
 
   .tb-spacer {
     flex: 1;
-    min-width: 6px;
+    min-width: 4px;
   }
 
-  /* Top-layer native popover dropdown menu (never clipped by toolbar horizontal scroll) */
+  /* Top-layer native popover dropdown menu */
   .tb-popover-menu {
     margin: 0;
     padding: 4px 0;
-    min-width: 184px;
+    min-width: 190px;
+    max-height: 70vh;
+    overflow-y: auto;
     background: var(--j-bg-1);
     color: var(--j-color-1);
     border: 1px solid var(--j-divider);
@@ -846,6 +856,11 @@
     inset: auto;
     position-area: block-end span-inline-end;
     position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+  }
+
+  .tb-overflow-drawer {
+    min-width: 210px;
+    position-area: block-end span-inline-start;
   }
 
   .tb-popover-menu:popover-open {
@@ -861,15 +876,36 @@
     }
   }
 
+  .overflow-heading-row {
+    display: flex;
+    gap: 4px;
+    padding: 4px 8px;
+  }
+
+  .tb-pop-chip {
+    flex: 1;
+    height: 24px;
+    border-radius: 3px;
+    border: 1px solid var(--j-divider);
+    background: var(--j-bg-3);
+    color: var(--j-color-1);
+    font-size: 11.5px;
+    font-weight: 600;
+  }
+
+  .tb-pop-chip:hover {
+    background: var(--j-hover-3);
+  }
+
   .tb-pop-item {
     display: flex;
     align-items: center;
     gap: 8px;
     width: 100%;
-    min-height: 28px;
+    min-height: 26px;
     padding: 3px 10px;
     text-align: left;
-    font-size: 12.5px;
+    font-size: 12px;
     color: var(--j-color-1);
   }
 
@@ -910,7 +946,7 @@
 
   .pop-hint {
     font-family: var(--font-mono);
-    font-size: 11px;
+    font-size: 10.5px;
     color: var(--j-color-faded);
     margin-left: 12px;
   }
@@ -921,10 +957,8 @@
     margin: 4px 0;
   }
 
-  /* Authentic Joplin ToggleEditorsButton — pinned on right even on narrow windows */
+  /* Authentic Joplin ToggleEditorsButton — always pinned on right */
   .toggle-editors-btn {
-    position: sticky;
-    right: 0;
     display: inline-flex;
     align-items: center;
     padding: 0 0 0 6px;

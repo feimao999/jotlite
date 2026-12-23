@@ -33,10 +33,15 @@ pub struct AppSettings {
     /// `"none"` | `"jot_server"` | `"webdav"`
     #[serde(default)]
     pub sync_target: String,
+    /// `"password"` | `"oidc"` (applies when `sync_target == "jot_server"`)
+    #[serde(default = "default_server_auth_mode")]
+    pub server_auth_mode: String,
     #[serde(default)]
     pub server_url: String,
     #[serde(default)]
     pub email: String,
+    #[serde(default)]
+    pub server_password: String,
     #[serde(default)]
     pub auth_token: String,
     #[serde(default)]
@@ -192,6 +197,10 @@ fn default_proxy_timeout() -> u64 {
     60
 }
 
+fn default_server_auth_mode() -> String {
+    "password".to_string()
+}
+
 fn default_theme() -> String {
     "light".to_string()
 }
@@ -260,8 +269,10 @@ impl Default for AppSettings {
     fn default() -> Self {
         Self {
             sync_target: String::new(),
+            server_auth_mode: default_server_auth_mode(),
             server_url: String::new(),
             email: String::new(),
+            server_password: String::new(),
             auth_token: String::new(),
             webdav_url: String::new(),
             webdav_username: String::new(),
@@ -337,6 +348,12 @@ impl AppSettings {
                     "none"
                 }
             }
+        }
+    }
+    pub fn effective_server_auth_mode(&self) -> &str {
+        match self.server_auth_mode.as_str() {
+            "oidc" => "oidc",
+            _ => "password",
         }
     }
 }

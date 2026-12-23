@@ -522,7 +522,15 @@ export async function devInvoke<T>(cmd: string, args: Record<string, unknown> = 
         return `WebDAV connected: ${s.webdav_url}` as T;
       }
       if (s.sync_target === 'jot_server') {
-        return `Connected to ${s.server_url || 'https://notes.example.com'}` as T;
+        if (!s.server_url?.trim()) throw new Error('请先填写服务器地址');
+        if (s.server_auth_mode === 'oidc') {
+          if (!s.auth_token?.trim()) throw new Error('请先点击“使用 OIDC / SSO 登录”完成认证');
+          return `OIDC session valid: ${s.server_url}` as T;
+        }
+        if ((!s.email?.trim() || !s.server_password) && !s.auth_token?.trim()) {
+          throw new Error('请填写邮箱和密码');
+        }
+        return `Connected to ${s.server_url}` as T;
       }
       throw new Error('当前同步目标已设为“无”');
     }

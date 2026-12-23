@@ -2128,7 +2128,7 @@ dependencies = [
 
 [[package]]
 name = "jot-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aes-gcm",
  "ammonia",
@@ -2157,7 +2157,7 @@ dependencies = [
 
 [[package]]
 name = "jot-model"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "serde",
@@ -2168,7 +2168,7 @@ dependencies = [
 
 [[package]]
 name = "jot-server"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "ammonia",
  "anyhow",
@@ -2199,7 +2199,7 @@ dependencies = [
 
 [[package]]
 name = "jotlite-desktop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "axum",
  "base64 0.22.1",

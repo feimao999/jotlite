@@ -195,8 +195,10 @@ export interface E2eeStatus {
 export interface AppSettings {
   // Sync target & network
   sync_target: SyncTarget | string;
+  server_auth_mode: 'password' | 'oidc' | string;
   server_url: string;
   email: string;
+  server_password: string;
   auth_token: string;
   webdav_url: string;
   webdav_username: string;
@@ -292,8 +294,10 @@ export function defaultMarkdownOptions(): MarkdownRenderOptions {
 export function defaultAppSettings(): AppSettings {
   return {
     sync_target: 'none',
+    server_auth_mode: 'password',
     server_url: '',
     email: '',
+    server_password: '',
     auth_token: '',
     webdav_url: '',
     webdav_username: '',

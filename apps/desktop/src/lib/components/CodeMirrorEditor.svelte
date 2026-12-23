@@ -454,9 +454,9 @@
       fontSize: 'var(--editor-font-size, 14px)',
     },
     '.cm-scroller': {
-      fontFamily: 'var(--editor-font-mono, var(--font-mono))',
+      fontFamily: 'var(--editor-font-family, var(--font-sans))',
       lineHeight: '1.65',
-      padding: '14px 18px 40px',
+      padding: '18px 26px 40px',
       overflow: 'auto',
     },
     '.cm-content': {
@@ -489,7 +489,7 @@
     { tag: tags.heading3, fontSize: '1.1em', fontWeight: '600', color: 'var(--j-color-1)' },
     { tag: tags.strong, fontWeight: '700' },
     { tag: tags.emphasis, fontStyle: 'italic' },
-    { tag: tags.monospace, fontFamily: 'var(--font-mono)', color: 'var(--j-url)' },
+    { tag: tags.monospace, fontFamily: 'var(--editor-font-mono, var(--font-mono))', color: 'var(--j-url)' },
     { tag: tags.link, color: 'var(--j-url)', textDecoration: 'underline' },
     { tag: tags.quote, color: 'var(--j-color-faded)', fontStyle: 'italic' },
     { tag: tags.meta, color: 'var(--j-color-faded)' },

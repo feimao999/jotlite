@@ -442,60 +442,71 @@
 </script>
 
 <div class={['wysiwyg-shell', { 'drag-over': dragOver }]}>
+  <!-- svelte-ignore a11y_click_events_have_key_events -->
   <!-- svelte-ignore a11y_no_static_element_interactions -->
   <div
-    id="jot-wysiwyg-surface"
-    bind:this={surfaceEl}
-    class="wysiwyg-surface markdown-body"
-    contenteditable="true"
-    role="textbox"
-    tabindex="0"
-    aria-multiline="true"
-    aria-label={t('wysiwyg.editorLabel')}
-    spellcheck={spellcheck}
-    oninput={scheduleEmitMarkdown}
-    onchange={(e) => {
-      if ((e.target as HTMLElement)?.tagName === 'INPUT') {
-        scheduleEmitMarkdown();
+    class="wysiwyg-scroll"
+    onclick={(e) => {
+      if (e.target === e.currentTarget) {
+        surfaceEl?.focus();
       }
     }}
-    onkeydown={handleKeydown}
-    onblur={flushMarkdown}
-    onpaste={(e) => {
-      const files = e.clipboardData?.files;
-      if (files && files.length > 0) {
-        e.preventDefault();
-        void handleFiles(files);
-        return;
-      }
-      if (!pastePreserveColors) {
-        const html = e.clipboardData?.getData('text/html');
-        if (html) {
-          e.preventDefault();
-          const cleaned = html
-            .replace(/\sstyle="[^"]*"/gi, '')
-            .replace(/\scolor="[^"]*"/gi, '');
-          document.execCommand('insertHTML', false, cleaned);
+  >
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div
+      id="jot-wysiwyg-surface"
+      bind:this={surfaceEl}
+      class="wysiwyg-surface markdown-body"
+      contenteditable="true"
+      role="textbox"
+      tabindex="0"
+      aria-multiline="true"
+      aria-label={t('wysiwyg.editorLabel')}
+      spellcheck={spellcheck}
+      oninput={scheduleEmitMarkdown}
+      onchange={(e) => {
+        if ((e.target as HTMLElement)?.tagName === 'INPUT') {
           scheduleEmitMarkdown();
         }
-      }
-    }}
-    ondragover={(e) => {
-      if (e.dataTransfer?.types.includes('Files')) {
-        e.preventDefault();
-        dragOver = true;
-      }
-    }}
-    ondragleave={() => (dragOver = false)}
-    ondrop={(e) => {
-      dragOver = false;
-      const files = e.dataTransfer?.files;
-      if (files && files.length > 0) {
-        e.preventDefault();
-        void handleFiles(files);
-      }
-    }}
-  ></div>
+      }}
+      onkeydown={handleKeydown}
+      onblur={flushMarkdown}
+      onpaste={(e) => {
+        const files = e.clipboardData?.files;
+        if (files && files.length > 0) {
+          e.preventDefault();
+          void handleFiles(files);
+          return;
+        }
+        if (!pastePreserveColors) {
+          const html = e.clipboardData?.getData('text/html');
+          if (html) {
+            e.preventDefault();
+            const cleaned = html
+              .replace(/\sstyle="[^"]*"/gi, '')
+              .replace(/\scolor="[^"]*"/gi, '');
+            document.execCommand('insertHTML', false, cleaned);
+            scheduleEmitMarkdown();
+          }
+        }
+      }}
+      ondragover={(e) => {
+        if (e.dataTransfer?.types.includes('Files')) {
+          e.preventDefault();
+          dragOver = true;
+        }
+      }}
+      ondragleave={() => (dragOver = false)}
+      ondrop={(e) => {
+        dragOver = false;
+        const files = e.dataTransfer?.files;
+        if (files && files.length > 0) {
+          e.preventDefault();
+          void handleFiles(files);
+        }
+      }}
+    ></div>
+  </div>
 
   {#if dragOver}
     <div class="drop-overlay">{dropHint}</div>
@@ -518,13 +529,24 @@
     outline-offset: -4px;
   }
 
-  .wysiwyg-surface {
+  .wysiwyg-scroll {
     flex: 1;
+    width: 100%;
+    min-height: 0;
     overflow-y: auto;
-    padding: 16px 24px 48px;
+    padding: 18px 26px 48px;
+    cursor: text;
+    background: var(--j-bg-1);
+  }
+
+  .wysiwyg-surface {
+    width: 100%;
+    min-height: 100%;
     outline: none;
-    line-height: 1.7;
-    font-size: 15px;
+    text-align: left;
+    line-height: 1.65;
+    font-family: var(--viewer-font-family, var(--font-sans));
+    font-size: var(--editor-font-size, 14px);
     color: var(--j-color-1);
   }
 

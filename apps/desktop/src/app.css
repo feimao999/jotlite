@@ -88,11 +88,12 @@
   --shadow-modal: 0 12px 32px rgba(0, 0, 0, 0.24);
   --shadow-popover: 0 4px 16px rgba(0, 0, 0, 0.16);
 
-  /* Typography & Dynamic Editor Preferences */
-  --font-sans: 'Segoe UI', 'Roboto', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC',
+  /* Typography & Dynamic Editor Preferences (aligned with Joplin Desktop) */
+  --font-sans: 'Roboto', 'Segoe UI', 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC',
     'Noto Sans CJK SC', -apple-system, BlinkMacSystemFont, sans-serif;
   --font-mono: 'Cascadia Mono', 'JetBrains Mono', 'Consolas', 'Fira Code', monospace;
   --viewer-font-family: var(--font-sans);
+  --editor-font-family: var(--viewer-font-family);
   --editor-font-mono: var(--font-mono);
   --editor-font-size: 14px;
   --editor-max-width: none;
@@ -640,12 +641,14 @@ select:focus {
 
 /* Joplin Markdown Viewer typography */
 .markdown-body {
+  width: 100%;
   font-family: var(--viewer-font-family, var(--font-sans));
-  font-size: 15px;
+  font-size: var(--editor-font-size, 14px);
   line-height: 1.65;
   color: var(--j-color-1);
+  text-align: left;
   word-wrap: break-word;
-  max-width: var(--editor-max-width, 82ch);
+  max-width: var(--editor-max-width, none);
   margin-inline: auto;
 }
 

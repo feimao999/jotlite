@@ -153,14 +153,13 @@
     root.dataset.theme = resolveActiveTheme(s);
     root.dataset.scrollbar = s.scrollbar_size || 'default';
     root.style.setProperty('--editor-font-size', `${s.editor_font_size || 14}px`);
-    root.style.setProperty(
-      '--editor-font-mono',
-      s.editor_monospace_font?.trim() ? s.editor_monospace_font.trim() : 'var(--font-mono)',
-    );
-    root.style.setProperty(
-      '--viewer-font-family',
-      s.viewer_font_family?.trim() ? s.viewer_font_family.trim() : 'var(--font-sans)',
-    );
+    const viewerFont = s.viewer_font_family?.trim() ? s.viewer_font_family.trim() : 'var(--font-sans)';
+    const customMono = s.editor_monospace_font?.trim() || '';
+    root.style.setProperty('--viewer-font-family', viewerFont);
+    root.style.setProperty('--editor-font-mono', customMono || 'var(--font-mono)');
+    // Match Joplin Desktop: Markdown editor inherits the same sans-serif font as viewer/WYSIWYG
+    // unless the user explicitly sets a custom monospace font in Appearance.
+    root.style.setProperty('--editor-font-family', customMono || viewerFont);
     root.style.setProperty(
       '--editor-max-width',
       s.editor_max_width && s.editor_max_width > 0 ? `${s.editor_max_width}px` : 'none',

@@ -907,12 +907,34 @@ async fn check_sync_config(settings: AppSettings) -> Result<String, String> {
             client.check_config().await.map_err(|e| e.to_string())
         }
         "jot_server" => {
-            if settings.server_url.trim().is_empty() || settings.auth_token.trim().is_empty() {
-                return Err("请先填写服务器地址并登录账号".to_string());
+            let server_url = settings.server_url.trim();
+            if server_url.is_empty() {
+                return Err("请先填写服务器地址".to_string());
             }
-            let client =
-                SyncClient::with_net_options(&settings.server_url, &settings.auth_token, net)
+            if settings.effective_server_auth_mode() == "oidc" {
+                if settings.auth_token.trim().is_empty() {
+                    return Err("请先点击“使用 OIDC / SSO 登录”完成认证".to_string());
+                }
+                let client = SyncClient::with_net_options(server_url, &settings.auth_token, net)
                     .map_err(|e| e.to_string())?;
+                return client.check_config().await.map_err(|e| e.to_string());
+            }
+
+            // Password mode (aligned with Joplin Server): test directly with URL + email + password
+            let email = settings.email.trim();
+            let password = settings.server_password.as_str();
+            let token = if !email.is_empty() && !password.is_empty() {
+                let sess = SyncClient::login_with_net_options(server_url, email, password, &net)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                sess.token
+            } else if !settings.auth_token.trim().is_empty() {
+                settings.auth_token.clone()
+            } else {
+                return Err("请填写邮箱和密码".to_string());
+            };
+            let client =
+                SyncClient::with_net_options(server_url, &token, net).map_err(|e| e.to_string())?;
             client.check_config().await.map_err(|e| e.to_string())
         }
         _ => Err("当前同步目标已设为“无”".to_string()),
@@ -1122,6 +1144,17 @@ async fn set_settings(
     if settings.clipper_port < 1024 {
         settings.clipper_port = 41184;
     }
+    let previous = state.store.get_settings().ok();
+    if let Some(prev) = previous {
+        let creds_changed = prev.server_url.trim() != settings.server_url.trim()
+            || prev.email.trim() != settings.email.trim()
+            || prev.server_password != settings.server_password
+            || prev.effective_server_auth_mode() != settings.effective_server_auth_mode();
+        if creds_changed && settings.effective_server_auth_mode() == "password" {
+            // Force a fresh session acquisition with the updated credentials on next sync.
+            settings.auth_token.clear();
+        }
+    }
     state
         .store
         .set_settings(&settings)
@@ -1174,6 +1207,17 @@ fn clipper_status(state: State<'_, DesktopState>) -> Result<ClipperStatus, Strin
 fn regenerate_clipper_token(state: State<'_, DesktopState>) -> Result<AppSettings, String> {
     let mut settings = ensure_clipper_token(&state.store);
     settings.clipper_token = generate_clipper_token();
+    let previous = state.store.get_settings().ok();
+    if let Some(prev) = previous {
+        let creds_changed = prev.server_url.trim() != settings.server_url.trim()
+            || prev.email.trim() != settings.email.trim()
+            || prev.server_password != settings.server_password
+            || prev.effective_server_auth_mode() != settings.effective_server_auth_mode();
+        if creds_changed && settings.effective_server_auth_mode() == "password" {
+            // Force a fresh session acquisition with the updated credentials on next sync.
+            settings.auth_token.clear();
+        }
+    }
     state
         .store
         .set_settings(&settings)
@@ -1211,6 +1255,8 @@ async fn oidc_poll_login(
 
     if let OidcPollResponse::Completed { ref session } = resp {
         let mut settings = ensure_clipper_token(&state.store);
+        settings.sync_target = "jot_server".to_string();
+        settings.server_auth_mode = "oidc".to_string();
         settings.server_url = server_url.trim_end_matches('/').to_string();
         settings.email = session.email.clone();
         settings.auth_token = session.token.clone();
@@ -1515,9 +1561,23 @@ async fn login(
         .map_err(|e| e.to_string())?;
 
     let mut settings = state.store.get_settings().map_err(|e| e.to_string())?;
+    settings.sync_target = "jot_server".to_string();
+    settings.server_auth_mode = "password".to_string();
     settings.server_url = server_url.trim_end_matches('/').to_string();
     settings.email = sess.email.clone();
+    settings.server_password = password;
     settings.auth_token = sess.token;
+    let previous = state.store.get_settings().ok();
+    if let Some(prev) = previous {
+        let creds_changed = prev.server_url.trim() != settings.server_url.trim()
+            || prev.email.trim() != settings.email.trim()
+            || prev.server_password != settings.server_password
+            || prev.effective_server_auth_mode() != settings.effective_server_auth_mode();
+        if creds_changed && settings.effective_server_auth_mode() == "password" {
+            // Force a fresh session acquisition with the updated credentials on next sync.
+            settings.auth_token.clear();
+        }
+    }
     state
         .store
         .set_settings(&settings)
@@ -1538,6 +1598,17 @@ async fn logout(state: State<'_, DesktopState>) -> Result<(), String> {
         }
     }
     settings.auth_token.clear();
+    let previous = state.store.get_settings().ok();
+    if let Some(prev) = previous {
+        let creds_changed = prev.server_url.trim() != settings.server_url.trim()
+            || prev.email.trim() != settings.email.trim()
+            || prev.server_password != settings.server_password
+            || prev.effective_server_auth_mode() != settings.effective_server_auth_mode();
+        if creds_changed && settings.effective_server_auth_mode() == "password" {
+            // Force a fresh session acquisition with the updated credentials on next sync.
+            settings.auth_token.clear();
+        }
+    }
     state
         .store
         .set_settings(&settings)
@@ -1580,17 +1651,73 @@ async fn run_sync_once(
                 .await
         }
         "jot_server" => {
-            if settings.server_url.trim().is_empty() || settings.auth_token.trim().is_empty() {
-                return Err("尚未配置同步服务器或登录账号".to_string());
+            let server_url = settings.server_url.trim().to_string();
+            if server_url.is_empty() {
+                return Err("尚未配置同步服务器地址".to_string());
             }
-            let client =
-                SyncClient::with_net_options(&settings.server_url, &settings.auth_token, net)
+            let auth_mode = settings.effective_server_auth_mode().to_string();
+            let can_auto_login = auth_mode == "password"
+                && !settings.email.trim().is_empty()
+                && !settings.server_password.is_empty();
+
+            let mut token = settings.auth_token.clone();
+            if token.trim().is_empty() {
+                if can_auto_login {
+                    let sess = SyncClient::login_with_net_options(
+                        &server_url,
+                        settings.email.trim(),
+                        &settings.server_password,
+                        &net,
+                    )
+                    .await
                     .map_err(|e| e.to_string())?;
-            client
-                .sync_once(store, move |progress| {
-                    let _ = app_clone.emit("sync-progress", &progress);
+                    token = sess.token.clone();
+                    if let Ok(mut latest) = store.get_settings() {
+                        latest.auth_token = sess.token;
+                        let _ = store.set_settings(&latest);
+                    }
+                } else if auth_mode == "oidc" {
+                    return Err("请先在“选项 → 同步”中使用 OIDC / SSO 登录".to_string());
+                } else {
+                    return Err("请在“选项 → 同步”中填写服务器邮箱和密码".to_string());
+                }
+            }
+
+            let client = SyncClient::with_net_options(&server_url, &token, net.clone())
+                .map_err(|e| e.to_string())?;
+            let first_try = client
+                .sync_once(store, {
+                    let app_p = app_clone.clone();
+                    move |progress| {
+                        let _ = app_p.emit("sync-progress", &progress);
+                    }
                 })
+                .await;
+
+            // If token expired (401) in password mode, transparently renew session and retry once.
+            if matches!(first_try, Err(jot_core::CoreError::Unauthorized)) && can_auto_login {
+                let sess = SyncClient::login_with_net_options(
+                    &server_url,
+                    settings.email.trim(),
+                    &settings.server_password,
+                    &net,
+                )
                 .await
+                .map_err(|e| e.to_string())?;
+                if let Ok(mut latest) = store.get_settings() {
+                    latest.auth_token = sess.token.clone();
+                    let _ = store.set_settings(&latest);
+                }
+                let retry_client = SyncClient::with_net_options(&server_url, &sess.token, net)
+                    .map_err(|e| e.to_string())?;
+                retry_client
+                    .sync_once(store, move |progress| {
+                        let _ = app_clone.emit("sync-progress", &progress);
+                    })
+                    .await
+            } else {
+                first_try
+            }
         }
         _ => return Err("当前未启用同步目标（请在“选项 → 同步”中配置）".to_string()),
     };
@@ -1660,7 +1787,11 @@ fn spawn_background_sync(
                 .map(|s| match s.effective_sync_target() {
                     "webdav" => !s.webdav_url.trim().is_empty(),
                     "jot_server" => {
-                        !s.server_url.trim().is_empty() && !s.auth_token.trim().is_empty()
+                        !s.server_url.trim().is_empty()
+                            && (!s.auth_token.trim().is_empty()
+                                || (s.effective_server_auth_mode() == "password"
+                                    && !s.email.trim().is_empty()
+                                    && !s.server_password.is_empty()))
                     }
                     _ => false,
                 })
