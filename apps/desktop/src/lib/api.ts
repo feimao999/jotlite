@@ -386,3 +386,24 @@ export async function listNoteShares(noteId: string | null = null): Promise<Shar
 export async function unshareNote(shareId: string): Promise<void> {
   return invoke<void>('unshare_note', { shareId });
 }
+
+// External Editor (Desktop)
+export async function openInExternalEditor(noteId: string): Promise<string> {
+  return invoke<string>('open_in_external_editor', { noteId });
+}
+
+export async function stopExternalEditor(noteId: string): Promise<void> {
+  return invoke<void>('stop_external_editor', { noteId });
+}
+
+export async function listExternalEditing(): Promise<string[]> {
+  return invoke<string[]>('list_external_editing');
+}
+
+export async function onExternalEditorUpdated(
+  handler: (payload: { note_id: string; body: string }) => void,
+): Promise<UnlistenFn> {
+  return listen<{ note_id: string; body: string }>('external-editor-updated', (event) => {
+    handler(event.payload);
+  });
+}

@@ -41,6 +41,7 @@
   let clipperEnabled = $state(true);
   let clipperPort = $state(41184);
   let clipperToken = $state('');
+  let externalEditorPath = $state('');
   let clipperStatus = $state<ClipperStatus | null>(null);
   let clipperCopyMsg = $state('');
 
@@ -70,6 +71,7 @@
     clipperEnabled = settings.clipper_enabled;
     clipperPort = settings.clipper_port;
     clipperToken = settings.clipper_token;
+    externalEditorPath = settings.external_editor_path ?? '';
   });
 
   function stopOidcPolling() {
@@ -236,6 +238,7 @@
         clipper_enabled: clipperEnabled,
         clipper_port: Math.max(1024, Math.min(65535, Number(clipperPort) || 41184)),
         clipper_token: clipperToken,
+        external_editor_path: externalEditorPath.trim(),
       });
       onSettingsUpdated(updated);
       try {
@@ -508,6 +511,33 @@
                 <option value="zh-CN">简体中文</option>
                 <option value="en-US">English</option>
               </select>
+            </label>
+          </section>
+
+          <section class="group">
+            <h2>{t('settings.editorSection')}</h2>
+            <label class="field">
+              <span>{t('settings.externalEditorPath')}</span>
+              <div class="inline-row">
+                <input
+                  type="text"
+                  bind:value={externalEditorPath}
+                  placeholder={t('settings.externalEditorPlaceholder')}
+                />
+                <button
+                  type="button"
+                  class="btn-outline"
+                  onclick={async () => {
+                    const selected = await open({ multiple: false });
+                    if (typeof selected === 'string') {
+                      externalEditorPath = selected;
+                    }
+                  }}
+                >
+                  {t('settings.browse')}
+                </button>
+              </div>
+              <small class="field-hint">{t('settings.externalEditorHint')}</small>
             </label>
           </section>
         {:else if activeTab === 'sync'}
@@ -922,6 +952,23 @@
   .field select {
     height: 32px;
     padding: 0 9px;
+  }
+
+  .inline-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .inline-row input {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .field-hint {
+    font-size: 11.5px;
+    color: var(--j-color-faded);
+    line-height: 1.45;
   }
 
   .checkbox-field {

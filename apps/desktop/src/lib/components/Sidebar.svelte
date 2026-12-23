@@ -22,6 +22,8 @@
     onDeleteFolder: (node: FolderTreeItem) => void;
     onRenameTag: (tag: TagSummary) => void;
     onDeleteTag: (tag: TagSummary) => void;
+    onFolderContextMenu?: (e: MouseEvent, node: FolderTreeItem) => void;
+    onTagContextMenu?: (e: MouseEvent, tag: TagSummary) => void;
     onSyncNow: () => void;
     onOpenSettings: () => void;
   }
@@ -45,6 +47,8 @@
     onDeleteFolder,
     onRenameTag,
     onDeleteTag,
+    onFolderContextMenu,
+    onTagContextMenu,
     onSyncNow,
     onOpenSettings,
   }: Props = $props();
@@ -136,6 +140,7 @@
             onCreateSub={(pid) => onCreateFolder(pid)}
             onRename={onRenameFolder}
             onDelete={onDeleteFolder}
+            onContextMenu={onFolderContextMenu}
           />
         {/each}
 
@@ -184,7 +189,15 @@
     {#if tagsExpanded && tags.length > 0}
       <div class="tag-list">
         {#each tags as tag (tag.id)}
-          <div class={['tag-row', { selected: filter.kind === 'tag' && filter.id === tag.id }]}>
+          <!-- svelte-ignore a11y_no_static_element_interactions -->
+          <div
+            class={['tag-row', { selected: filter.kind === 'tag' && filter.id === tag.id }]}
+            oncontextmenu={(e) => {
+              if (!onTagContextMenu) return;
+              e.preventDefault();
+              onTagContextMenu(e, tag);
+            }}
+          >
             <button
               type="button"
               class="tag-label"

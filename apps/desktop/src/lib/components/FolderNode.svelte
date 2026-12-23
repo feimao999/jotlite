@@ -12,16 +12,32 @@
     onCreateSub: (parentId: string) => void;
     onRename: (node: FolderTreeItem) => void;
     onDelete: (node: FolderTreeItem) => void;
+    onContextMenu?: (e: MouseEvent, node: FolderTreeItem) => void;
   }
 
-  let { node, depth, selectedFolderId, t, onSelect, onCreateSub, onRename, onDelete }: Props =
-    $props();
+  let {
+    node,
+    depth,
+    selectedFolderId,
+    t,
+    onSelect,
+    onCreateSub,
+    onRename,
+    onDelete,
+    onContextMenu,
+  }: Props = $props();
   let expanded = $state(true);
 </script>
 
+<!-- svelte-ignore a11y_no_static_element_interactions -->
 <div
   class={['folder-row', { selected: selectedFolderId === node.id }]}
   style="padding-left: {12 + depth * 16}px"
+  oncontextmenu={(e) => {
+    if (!onContextMenu) return;
+    e.preventDefault();
+    onContextMenu(e, node);
+  }}
 >
   <button
     type="button"
@@ -99,6 +115,7 @@
       {onCreateSub}
       {onRename}
       {onDelete}
+      {onContextMenu}
     />
   {/each}
 {/if}

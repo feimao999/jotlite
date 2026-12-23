@@ -59,6 +59,26 @@ function serializeInline(node: Node): string {
       const inner = Array.from(el.childNodes).map(serializeInline).join('');
       return inner.trim() ? `~~${inner}~~` : '';
     }
+    case 'mark': {
+      const inner = Array.from(el.childNodes).map(serializeInline).join('');
+      return inner.trim() ? `==${inner}==` : '';
+    }
+    case 'ins':
+    case 'u': {
+      const inner = Array.from(el.childNodes).map(serializeInline).join('');
+      return inner.trim() ? `++${inner}++` : '';
+    }
+    case 'sub': {
+      const inner = Array.from(el.childNodes).map(serializeInline).join('');
+      return inner.trim() ? `~${inner}~` : '';
+    }
+    case 'sup': {
+      if (el.querySelector('a[data-footnote-ref]')) {
+        return Array.from(el.childNodes).map(serializeInline).join('');
+      }
+      const inner = Array.from(el.childNodes).map(serializeInline).join('');
+      return inner.trim() ? `^${inner}^` : '';
+    }
     case 'code': {
       const raw = el.textContent ?? '';
       if (raw.includes('`')) {
@@ -231,6 +251,11 @@ function serializeNode(node: Node, listDepth = 0): string {
       return serializeList(el, false, listDepth);
     case 'ol':
       return serializeList(el, true, listDepth);
+    case 'nav':
+      if (el.classList.contains('table-of-contents')) {
+        return `[toc]\n\n`;
+      }
+      return serializeChildren(el, listDepth);
     case 'hr':
       return `---\n\n`;
     case 'table':

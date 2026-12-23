@@ -125,6 +125,13 @@
     const target = (e.target as HTMLElement | null)?.closest('a');
     if (!target) return;
     const href = target.getAttribute('href') ?? '';
+    if (href.startsWith('#') && containerEl) {
+      e.preventDefault();
+      const id = decodeURIComponent(href.slice(1));
+      const heading = containerEl.querySelector(`[id="${CSS.escape(id)}"]`);
+      heading?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
     if (href.startsWith('jot://')) {
       e.preventDefault();
       onOpenInternalLink(href.slice('jot://'.length));

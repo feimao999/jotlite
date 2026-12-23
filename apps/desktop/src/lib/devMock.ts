@@ -32,6 +32,7 @@ let mockSettings: AppSettings = {
   clipper_enabled: true,
   clipper_port: 41184,
   clipper_token: 'jl_preview_8f92a01c4b77d2e1',
+  external_editor_path: '',
 };
 
 const mockFolders: FolderSummary[] = [
@@ -47,7 +48,7 @@ const mockNotes: Note[] = [
     id: 'n1',
     parent_id: 'f1',
     title: '欢迎使用 JotLite（Joplin 经典布局）',
-    body: `# 欢迎使用 JotLite\n\n这套 Windows 桌面端界面已对齐 **Joplin Desktop** 经典布局与交互习惯：\n\n- **顶部菜单栏**：文件 / 编辑 / 视图 / 笔记 / 工具 / 帮助，支持快捷键 \`Ctrl+N\`、\`F10\`、\`F11\`、\`Ctrl+L\`\n- **深色侧边栏**：经典 Joplin 深蓝灰配色，左侧可折叠笔记本树与标签，底部固定同步按钮\n- **紧凑笔记列表**：顶部「新建笔记 / 新建待办」双按钮、搜索栏与排序双联按钮\n- **双栏编辑与工具栏**：上方格式化工具栏 + 右侧 Markdown / 富文本一键切换，标签栏位于底部\n\n## 任务清单示例\n\n- [x] 拉取 Joplin Desktop 源码核对配色与布局\n- [x] 还原 3 栏可拖拽布局与底部标签栏\n- [ ] 在 Windows 客户端验证实际体验\n\n> 提示：可拖拽任意两栏之间的分隔线调整宽度，也可点击右上角布局图标在「分栏 / 仅编辑 / 仅预览」间切换。\n\n\`\`\`rust\nfn main() {\n    println!("JotLite — fast, native, Joplin-compatible!");\n}\n\`\`\`\n`,
+    body: `[toc]\n\n# 欢迎使用 JotLite\n\n这套 Windows 桌面端界面已对齐 **Joplin Desktop** 经典布局与交互习惯，支持 ==重点高亮==、++下划线++、H~2~O、x^2^ 与行内公式 $E = mc^2$：\n\n- **顶部菜单栏**：文件 / 编辑 / 视图 / 笔记 / 工具 / 帮助，支持快捷键 \`Ctrl+N\`、\`F10\`、\`F11\`、\`Ctrl+L\`、\`Ctrl+E\`\n- **深色侧边栏**：经典 Joplin 深蓝灰配色，左侧可折叠笔记本树与标签，底部固定同步按钮\n- **紧凑笔记列表**：顶部「新建笔记 / 新建待办」双按钮、搜索栏与排序双联按钮\n- **完整编辑器工具栏**：标题级别下拉（H1–H6）、高亮/上下标、数学公式、目录 \`[toc]\`、外部编辑器与右侧 Markdown / 富文本一键切换\n\n## 任务清单示例\n\n- [x] 拉取 Joplin Desktop 源码核对配色与布局\n- [x] 补齐编辑器工具栏、笔记属性、字数统计与外置编辑器\n- [ ] 在 Windows 客户端下载 v0.1.1 体验\n\n> 提示：可拖拽任意两栏之间的分隔线调整宽度，也可点击底部字数统计或右上角信息图标查看「笔记属性」。\n\n\`\`\`rust\nfn main() {\n    println!("JotLite — fast, native, Joplin-compatible!");\n}\n\`\`\`\n`,
     created_time: now - 24 * hour,
     updated_time: now - 15 * 60_000,
     user_created_time: now - 24 * hour,
@@ -170,8 +171,27 @@ function simpleMarkdownToHtml(md: string): string {
   const inline = (s: string) =>
     esc(s)
       .replace(/`([^`]+)`/g, '<code>$1</code>')
+      .replace(/\$([^$\n]+)\$/g, '<span data-math-style="inline">$1</span>')
+      .replace(/==([^=\n]+)==/g, '<mark>$1</mark>')
+      .replace(/\+\+([^+\n]+)\+\+/g, '<ins>$1</ins>')
+      .replace(/~~([^~\n]+)~~/g, '<del>$1</del>')
       .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-      .replace(/\*([^*]+)\*/g, '<em>$1</em>');
+      .replace(/\*([^*]+)\*/g, '<em>$1</em>')
+      .replace(/\^([^^\s]+)\^/g, '<sup>$1</sup>')
+      .replace(/(?<!~)~([^~\s]+)~(?!~)/g, '<sub>$1</sub>');
+
+  const headings: Array<{ level: number; id: string; text: string }> = [];
+  for (const l of lines) {
+    const hm = l.match(/^(#{1,6})\s+(.+)$/);
+    if (hm) {
+      const text = hm[2].trim();
+      headings.push({
+        level: hm[1].length,
+        id: `heading-${text.toLowerCase().replace(/\s+/g, '-')}`,
+        text,
+      });
+    }
+  }
 
   for (const line of lines) {
     if (line.startsWith('```')) {
@@ -241,10 +261,22 @@ function simpleMarkdownToHtml(md: string): string {
       html += '</ul>';
       inUl = false;
     }
-    if (line.startsWith('# ')) html += `<h1>${inline(line.slice(2))}</h1>`;
-    else if (line.startsWith('## ')) html += `<h2>${inline(line.slice(3))}</h2>`;
-    else if (line.startsWith('### ')) html += `<h3>${inline(line.slice(4))}</h3>`;
-    else if (line.startsWith('> ')) html += `<blockquote><p>${inline(line.slice(2))}</p></blockquote>`;
+    if (/^\[{1,2}toc\]{1,2}$/i.test(line.trim())) {
+      const minLvl = headings.length ? Math.min(...headings.map((h) => h.level)) : 1;
+      const items = headings
+        .map(
+          (h) =>
+            `<li class="toc-item toc-level-${Math.max(0, h.level - minLvl)}"><a href="#${h.id}">${esc(h.text)}</a></li>`,
+        )
+        .join('');
+      html += `<nav class="table-of-contents"><ul>${items || '<li class="toc-empty">[TOC]</li>'}</ul></nav>`;
+    } else if (/^(#{1,6})\s+/.test(line)) {
+      const hm = line.match(/^(#{1,6})\s+(.+)$/)!;
+      const lvl = hm[1].length;
+      const txt = hm[2].trim();
+      const hid = `heading-${txt.toLowerCase().replace(/\s+/g, '-')}`;
+      html += `<h${lvl} id="${hid}">${inline(txt)}</h${lvl}>`;
+    } else if (line.startsWith('> ')) html += `<blockquote><p>${inline(line.slice(2))}</p></blockquote>`;
     else if (line.trim() === '---') html += '<hr />';
     else if (line.trim()) html += `<p>${inline(line)}</p>`;
   }
@@ -297,10 +329,11 @@ export async function devInvoke<T>(cmd: string, args: Record<string, unknown> = 
       return (noteTagsMap.get(args.noteId as string) ?? []) as T;
     case 'render_markdown_cmd': {
       const md = String(args.markdown ?? '');
+      const html = simpleMarkdownToHtml(md);
       const res: RenderedMarkdown = {
-        html: simpleMarkdownToHtml(md),
-        has_math: false,
-        has_mermaid: false,
+        html,
+        has_math: html.includes('data-math-style='),
+        has_mermaid: md.includes('```mermaid'),
       };
       return res as T;
     }
@@ -387,6 +420,12 @@ export async function devInvoke<T>(cmd: string, args: Record<string, unknown> = 
       return null as Revision | null as T;
     case 'list_note_shares':
       return [] as ShareInfo[] as T;
+    case 'open_in_external_editor':
+      return `/tmp/jotlite-ext/${String(args.noteId ?? 'note')}.md` as T;
+    case 'stop_external_editor':
+      return undefined as T;
+    case 'list_external_editing':
+      return [] as string[] as T;
     default:
       return undefined as T;
   }

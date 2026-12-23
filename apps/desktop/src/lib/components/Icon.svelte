@@ -29,7 +29,12 @@
     | 'layout-preview'
     | 'bold'
     | 'italic'
+    | 'underline'
     | 'strike'
+    | 'highlight'
+    | 'superscript'
+    | 'subscript'
+    | 'clear-format'
     | 'link'
     | 'code'
     | 'code-block'
@@ -41,6 +46,9 @@
     | 'hr'
     | 'quote'
     | 'table'
+    | 'math'
+    | 'toc'
+    | 'mermaid'
     | 'calendar'
     | 'history'
     | 'share'
@@ -59,7 +67,9 @@
     | 'info'
     | 'clipper'
     | 'database'
-    | 'palette';
+    | 'palette'
+    | 'copy'
+    | 'more';
 
   interface Props {
     name: IconName;
@@ -184,6 +194,46 @@
     <line x1="4" y1="12" x2="20" y2="12" />
     <path d="M17.5 7.5C17.5 5.2 15.2 4 12 4S6.5 5.2 6.5 7.5c0 2 1.8 3 4.5 3.6" />
     <path d="M6.5 16.5C6.5 18.8 8.8 20 12 20s5.5-1.2 5.5-3.5c0-1.2-.6-2.1-1.7-2.7" />
+  {:else if name === 'underline'}
+    <path d="M6 4v6a6 6 0 0 0 12 0V4" />
+    <line x1="4" y1="20" x2="20" y2="20" />
+  {:else if name === 'highlight'}
+    <path d="M9 11l-6 6v3h9l3-3" />
+    <path d="M22 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4" />
+  {:else if name === 'superscript'}
+    <path d="M4 19l8-8" />
+    <path d="M12 19l-8-8" />
+    <path d="M20 9h-4c0-1.5.44-2 1.5-2.5S20 5.33 20 4a2 2 0 0 0-3.5-1.3" />
+  {:else if name === 'subscript'}
+    <path d="M4 5l8 8" />
+    <path d="M12 5l-8 8" />
+    <path d="M20 19h-4c0-1.5.44-2 1.5-2.5S20 15.33 20 14a2 2 0 0 0-3.5-1.3" />
+  {:else if name === 'clear-format'}
+    <path d="M4 7V4h16v3" />
+    <path d="M12 4l-3 16" />
+    <line x1="15" y1="15" x2="21" y2="21" />
+    <line x1="21" y1="15" x2="15" y2="21" />
+  {:else if name === 'math'}
+    <path d="M18 5H6l6 7-6 7h12" />
+  {:else if name === 'toc'}
+    <line x1="4" y1="6" x2="15" y2="6" />
+    <line x1="8" y1="12" x2="20" y2="12" />
+    <line x1="8" y1="18" x2="18" y2="18" />
+    <line x1="4" y1="12" x2="4.01" y2="12" />
+    <line x1="4" y1="18" x2="4.01" y2="18" />
+  {:else if name === 'mermaid'}
+    <rect x="3" y="4" width="6" height="5" rx="1" />
+    <rect x="15" y="4" width="6" height="5" rx="1" />
+    <rect x="9" y="15" width="6" height="5" rx="1" />
+    <path d="M6 9v2a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V9" />
+    <line x1="12" y1="12" x2="12" y2="15" />
+  {:else if name === 'copy'}
+    <rect x="9" y="9" width="13" height="13" rx="2" />
+    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+  {:else if name === 'more'}
+    <circle cx="12" cy="5" r="1.4" fill="currentColor" stroke="none" />
+    <circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none" />
+    <circle cx="12" cy="19" r="1.4" fill="currentColor" stroke="none" />
   {:else if name === 'link'}
     <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
     <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />

@@ -11,7 +11,9 @@
   import SettingsModal from './lib/components/SettingsModal.svelte';
   import HistoryModal from './lib/components/HistoryModal.svelte';
   import ShareModal from './lib/components/ShareModal.svelte';
+  import NotePropertiesModal from './lib/components/NotePropertiesModal.svelte';
   import Icon from './lib/components/Icon.svelte';
+  import { computeTextStats } from './lib/textStats';
   import * as api from './lib/api';
   import { translate } from './i18n';
   import type {
@@ -61,6 +63,9 @@
   let showSettings = $state(false);
   let showHistory = $state(false);
   let showShare = $state(false);
+  let showProperties = $state(false);
+  let propertiesRevisionCount = $state(0);
+  let externalEditingIds = $state<string[]>([]);
   let infoDialog = $state<'shortcuts' | 'about' | null>(null);
 
   // Desktop 3-pane Joplin layout state (resizable + toggleable)
@@ -76,8 +81,10 @@
   let navIndex = $state(-1);
   let navigatingHistory = false;
 
-  // Note list right-click context menu
+  // Right-click context menus (Note, Notebook, Tag)
   let noteContextMenu = $state<{ x: number; y: number; note: NoteSummary } | null>(null);
+  let folderContextMenu = $state<{ x: number; y: number; folder: FolderTreeItem } | null>(null);
+  let tagContextMenu = $state<{ x: number; y: number; tag: TagSummary } | null>(null);
 
   let isMobile = $state(false);
   let mobilePane = $state<'sidebar' | 'list' | 'editor'>('list');
@@ -96,6 +103,7 @@
     | {
         insertAtCursor: (s: string) => void | Promise<void>;
         execFormat?: (action: EditorFormatAction) => void;
+        openFind?: (withReplace?: boolean) => void;
         focus?: () => void;
       }
     | undefined = $state();
@@ -112,6 +120,7 @@
     clipper_enabled: true,
     clipper_port: 41184,
     clipper_token: '',
+    external_editor_path: '',
   });
 
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -126,7 +135,10 @@
   let isWysiwyg = $derived(editorMode === 'wysiwyg');
   let canGoBack = $derived(navIndex > 0);
   let canGoForward = $derived(navIndex >= 0 && navIndex < navHistory.length - 1);
-  let bodyCharCount = $derived(editBody.replace(/\s+/g, '').length);
+  let bodyStats = $derived(computeTextStats(editBody));
+  let isActiveExternalEditing = $derived(
+    activeNote ? externalEditingIds.includes(activeNote.id) : false,
+  );
 
   function applyTheme(theme: AppSettings['theme']) {
     document.documentElement.dataset.theme = theme;
@@ -384,6 +396,86 @@
       return;
     }
     editorRef?.execFormat?.(action);
+  }
+
+  function handleOpenFindInNote(withReplace = false) {
+    if (!activeNote) return;
+    if (editorMode === 'preview' || editorMode === 'wysiwyg') {
+      handleModeChange(isMobile ? 'edit' : 'split');
+      queueMicrotask(() => editorRef?.openFind?.(withReplace));
+      return;
+    }
+    editorRef?.openFind?.(withReplace);
+  }
+
+  async function handleOpenProperties() {
+    if (!activeNote) return;
+    await flushPendingSave();
+    try {
+      const revs = await api.listRevisions(activeNote.id);
+      propertiesRevisionCount = revs.length;
+    } catch {
+      propertiesRevisionCount = 0;
+    }
+    showProperties = true;
+  }
+
+  async function handleMoveActiveNoteToFolder(folderId: string | null) {
+    if (!activeNote) return;
+    const updated = await api.saveNote({
+      id: activeNote.id,
+      parent_id: folderId,
+    });
+    activeNote = updated;
+    await refreshAll(true);
+  }
+
+  async function handleCopyMarkdownLink(noteId?: string, title?: string) {
+    const id = noteId ?? activeNote?.id;
+    if (!id) return;
+    const label = (title ?? editTitle).trim() || t('list.untitled');
+    const mdLink = `[${label}](:/${id})`;
+    try {
+      await navigator.clipboard.writeText(mdLink);
+      syncStatusText = t('properties.linkCopied');
+    } catch {
+      // ignore
+    }
+  }
+
+  async function handleToggleExternalEditor(noteId?: string) {
+    const id = noteId ?? activeNote?.id;
+    if (!id) return;
+    await flushPendingSave();
+    const isWatching = externalEditingIds.includes(id);
+    try {
+      if (isWatching) {
+        await api.stopExternalEditor(id);
+        externalEditingIds = externalEditingIds.filter((x) => x !== id);
+        syncStatusText = t('editor.externalStopped');
+      } else {
+        await api.openInExternalEditor(id);
+        if (!externalEditingIds.includes(id)) {
+          externalEditingIds = [...externalEditingIds, id];
+        }
+        syncStatusText = t('editor.externalStarted');
+      }
+    } catch (err) {
+      syncError = true;
+      syncStatusText = String(err);
+    }
+  }
+
+  async function handleExportFolder(folderId: string) {
+    await flushPendingSave();
+    const selected = await open({ directory: true, multiple: false });
+    if (!selected || typeof selected !== 'string') return;
+    const rep = await api.exportAllMd(selected, folderId);
+    syncStatusText = t('settings.exportResult', {
+      notes: rep.notes,
+      resources: rep.resources,
+      dir: rep.output_dir,
+    });
   }
 
   async function handleSetTheme(nextTheme: AppSettings['theme']) {
@@ -779,11 +871,33 @@
   }
 
   function openNoteContextMenu(e: MouseEvent, note: NoteSummary) {
-    const menuWidth = 180;
-    const menuHeight = 165;
+    folderContextMenu = null;
+    tagContextMenu = null;
+    const menuWidth = 200;
+    const menuHeight = 250;
     const x = Math.min(e.clientX, window.innerWidth - menuWidth - 8);
     const y = Math.min(e.clientY, window.innerHeight - menuHeight - 8);
     noteContextMenu = { x: Math.max(8, x), y: Math.max(8, y), note };
+  }
+
+  function openFolderContextMenu(e: MouseEvent, folder: FolderTreeItem) {
+    noteContextMenu = null;
+    tagContextMenu = null;
+    const menuWidth = 190;
+    const menuHeight = 160;
+    const x = Math.min(e.clientX, window.innerWidth - menuWidth - 8);
+    const y = Math.min(e.clientY, window.innerHeight - menuHeight - 8);
+    folderContextMenu = { x: Math.max(8, x), y: Math.max(8, y), folder };
+  }
+
+  function openTagContextMenu(e: MouseEvent, tag: TagSummary) {
+    noteContextMenu = null;
+    folderContextMenu = null;
+    const menuWidth = 170;
+    const menuHeight = 90;
+    const x = Math.min(e.clientX, window.innerWidth - menuWidth - 8);
+    const y = Math.min(e.clientY, window.innerHeight - menuHeight - 8);
+    tagContextMenu = { x: Math.max(8, x), y: Math.max(8, y), tag };
   }
 
   function handleGlobalKeydown(e: KeyboardEvent) {
@@ -798,10 +912,34 @@
       showNoteList = !showNoteList;
       return;
     }
-    if (e.key === 'F6' || (ctrl && e.key.toLowerCase() === 'f' && !e.shiftKey)) {
+    if (e.key === 'F6' || (ctrl && e.shiftKey && e.key.toLowerCase() === 'f')) {
       e.preventDefault();
       showNoteList = true;
       queueMicrotask(() => noteListRef?.focusSearch());
+      return;
+    }
+    if (ctrl && !e.shiftKey && e.key.toLowerCase() === 'f') {
+      e.preventDefault();
+      if (activeNote) {
+        handleOpenFindInNote(false);
+      } else {
+        showNoteList = true;
+        queueMicrotask(() => noteListRef?.focusSearch());
+      }
+      return;
+    }
+    if (ctrl && !e.shiftKey && e.key.toLowerCase() === 'e') {
+      e.preventDefault();
+      if (activeNote && !isMobile) {
+        void handleToggleExternalEditor();
+      }
+      return;
+    }
+    if (ctrl && e.shiftKey && e.key.toLowerCase() === 'i') {
+      e.preventDefault();
+      if (activeNote) {
+        void handleOpenProperties();
+      }
       return;
     }
     if (ctrl && e.key.toLowerCase() === 'n') {
@@ -841,6 +979,8 @@
     }
     if (e.key === 'Escape') {
       noteContextMenu = null;
+      folderContextMenu = null;
+      tagContextMenu = null;
       infoDialog = null;
     }
   }
@@ -849,6 +989,7 @@
     loadLayoutPrefs();
     let unlisten: (() => void) | undefined;
     let unlistenClipper: (() => void) | undefined;
+    let unlistenExternal: (() => void) | undefined;
     const mq = window.matchMedia('(max-width: 820px)');
     const syncMobile = () => {
       isMobile = mq.matches;
@@ -860,10 +1001,12 @@
     mq.addEventListener('change', syncMobile);
 
     const onPointerDown = (e: PointerEvent) => {
-      if (noteContextMenu) {
+      if (noteContextMenu || folderContextMenu || tagContextMenu) {
         const target = e.target as HTMLElement | null;
         if (!target?.closest('.note-context-menu')) {
           noteContextMenu = null;
+          folderContextMenu = null;
+          tagContextMenu = null;
         }
       }
     };
@@ -884,6 +1027,20 @@
       unlistenClipper = await api.onClipperNoteCreated(() => {
         void refreshAll(true);
       });
+
+      unlistenExternal = await api.onExternalEditorUpdated((payload) => {
+        if (activeNote && activeNote.id === payload.note_id) {
+          editBody = payload.body;
+          void updatePreview(payload.body);
+        }
+        void refreshAll(true);
+      });
+
+      try {
+        externalEditingIds = await api.listExternalEditing();
+      } catch {
+        // ignore
+      }
 
       unlisten = await api.onSyncProgress((progress) => {
         switch (progress.stage) {
@@ -926,6 +1083,7 @@
       document.removeEventListener('pointerdown', onPointerDown);
       unlisten?.();
       unlistenClipper?.();
+      unlistenExternal?.();
     };
   });
 </script>
@@ -959,6 +1117,7 @@
       onSyncNow={() => void handleSyncNow()}
       onFormat={handleFormatAction}
       onAttachFile={() => void handlePickAttachment()}
+      onOpenFind={() => handleOpenFindInNote(false)}
       onFocusSearch={() => {
         showNoteList = true;
         queueMicrotask(() => noteListRef?.focusSearch());
@@ -973,6 +1132,9 @@
       }}
       onSetTheme={(th) => void handleSetTheme(th)}
       onToggleTodo={() => void handleToggleActiveIsTodo()}
+      onToggleExternalEditor={() => void handleToggleExternalEditor()}
+      onCopyMarkdownLink={() => void handleCopyMarkdownLink()}
+      onOpenProperties={() => void handleOpenProperties()}
       onOpenShare={async () => {
         await flushPendingSave();
         showShare = true;
@@ -1021,6 +1183,8 @@
           onDeleteFolder={handleDeleteFolder}
           onRenameTag={handleRenameTag}
           onDeleteTag={handleDeleteTag}
+          onFolderContextMenu={openFolderContextMenu}
+          onTagContextMenu={openTagContextMenu}
           onSyncNow={handleSyncNow}
           onOpenSettings={() => (showSettings = true)}
         />
@@ -1298,6 +1462,16 @@
 
                 <button
                   type="button"
+                  class="nt-btn"
+                  title={`${t('properties.title')} (Ctrl+Shift+I)`}
+                  aria-label={t('properties.title')}
+                  onclick={() => void handleOpenProperties()}
+                >
+                  <Icon name="info" size={15} />
+                </button>
+
+                <button
+                  type="button"
                   class="nt-btn danger"
                   title={t('editor.deleteNote')}
                   aria-label={t('editor.deleteNote')}
@@ -1314,12 +1488,16 @@
             {isWysiwyg}
             {canGoBack}
             {canGoForward}
+            isExternalEditing={isActiveExternalEditing}
+            showExternalEditor={!isMobile}
             disabled={editorMode === 'preview'}
             {t}
             onBack={() => void goHistory(-1)}
             onForward={() => void goHistory(1)}
+            onToggleExternalEditor={() => void handleToggleExternalEditor()}
             onFormat={handleFormatAction}
             onAttachFile={() => void handlePickAttachment()}
+            onOpenFind={() => handleOpenFindInNote(false)}
             onToggleWysiwyg={toggleWysiwygMode}
           />
 
@@ -1354,6 +1532,7 @@
                   noteId={activeNote.id}
                   value={editBody}
                   dropHint={t('editor.dropHint')}
+                  {t}
                   onChange={handleBodyChange}
                   onSaveShortcut={() => void flushPendingSave()}
                   onAttachFiles={handleAttachDroppedOrPastedFiles}
@@ -1422,7 +1601,29 @@
             </div>
 
             <div class="status-meta">
-              <span class="status-chars">{t('editor.wordsChars', { chars: bodyCharCount })}</span>
+              {#if isActiveExternalEditing}
+                <button
+                  type="button"
+                  class="ext-badge"
+                  title={t('editor.stopExternalEditor')}
+                  onclick={() => void handleToggleExternalEditor()}
+                >
+                  <Icon name="external" size={11} />
+                  <span>{t('editor.externalBadge')}</span>
+                </button>
+                <span class="status-sep">·</span>
+              {/if}
+              <button
+                type="button"
+                class="status-stats-btn"
+                title={t('properties.title')}
+                onclick={() => void handleOpenProperties()}
+              >
+                <span class="stat-words">{t('editor.statsWords', { words: bodyStats.words })}</span>
+                <span class="stat-detail">
+                  · {t('editor.statsCharsLines', { chars: bodyStats.charsNoSpaces, lines: bodyStats.lines })}
+                </span>
+              </button>
               <span class="status-sep">·</span>
               <span class="save-indicator">
                 {saving ? t('editor.saving') : t('editor.saved')}
@@ -1523,6 +1724,49 @@
         const target = noteContextMenu?.note;
         noteContextMenu = null;
         if (!target) return;
+        await handleCopyMarkdownLink(target.id, target.title);
+      }}
+    >
+      <Icon name="link" size={13} />
+      <span>{t('properties.copyMarkdownLink')}</span>
+    </button>
+    {#if !isMobile}
+      <button
+        type="button"
+        role="menuitem"
+        onclick={async () => {
+          const target = noteContextMenu?.note;
+          noteContextMenu = null;
+          if (!target) return;
+          await selectNote(target.id);
+          await handleToggleExternalEditor(target.id);
+        }}
+      >
+        <Icon name="external" size={13} />
+        <span>{t('editor.externalEditor')}</span>
+      </button>
+    {/if}
+    <button
+      type="button"
+      role="menuitem"
+      onclick={async () => {
+        const target = noteContextMenu?.note;
+        noteContextMenu = null;
+        if (!target) return;
+        await selectNote(target.id);
+        await handleOpenProperties();
+      }}
+    >
+      <Icon name="info" size={13} />
+      <span>{t('properties.title')}</span>
+    </button>
+    <button
+      type="button"
+      role="menuitem"
+      onclick={async () => {
+        const target = noteContextMenu?.note;
+        noteContextMenu = null;
+        if (!target) return;
         await selectNote(target.id);
         await handleExportActiveNote();
       }}
@@ -1544,6 +1788,105 @@
     >
       <Icon name="trash" size={13} />
       <span>{t('editor.deleteNote')}</span>
+    </button>
+  </div>
+{/if}
+
+{#if folderContextMenu}
+  <div
+    class="note-context-menu"
+    role="menu"
+    style="left: {folderContextMenu.x}px; top: {folderContextMenu.y}px"
+  >
+    <button
+      type="button"
+      role="menuitem"
+      onclick={async () => {
+        const target = folderContextMenu?.folder;
+        folderContextMenu = null;
+        if (!target) return;
+        await handleCreateFolder(target.id);
+      }}
+    >
+      <Icon name="plus" size={13} />
+      <span>{t('sidebar.newSubNotebook')}</span>
+    </button>
+    <button
+      type="button"
+      role="menuitem"
+      onclick={async () => {
+        const target = folderContextMenu?.folder;
+        folderContextMenu = null;
+        if (!target) return;
+        await handleRenameFolder(target);
+      }}
+    >
+      <Icon name="edit" size={13} />
+      <span>{t('sidebar.renameNotebook')}</span>
+    </button>
+    <button
+      type="button"
+      role="menuitem"
+      onclick={async () => {
+        const target = folderContextMenu?.folder;
+        folderContextMenu = null;
+        if (!target) return;
+        await handleExportFolder(target.id);
+      }}
+    >
+      <Icon name="export" size={13} />
+      <span>{t('sidebar.exportNotebook')}</span>
+    </button>
+    <div class="ctx-sep" role="separator"></div>
+    <button
+      type="button"
+      role="menuitem"
+      class="danger"
+      onclick={async () => {
+        const target = folderContextMenu?.folder;
+        folderContextMenu = null;
+        if (!target) return;
+        await handleDeleteFolder(target);
+      }}
+    >
+      <Icon name="trash" size={13} />
+      <span>{t('sidebar.deleteNotebook')}</span>
+    </button>
+  </div>
+{/if}
+
+{#if tagContextMenu}
+  <div
+    class="note-context-menu"
+    role="menu"
+    style="left: {tagContextMenu.x}px; top: {tagContextMenu.y}px"
+  >
+    <button
+      type="button"
+      role="menuitem"
+      onclick={async () => {
+        const target = tagContextMenu?.tag;
+        tagContextMenu = null;
+        if (!target) return;
+        await handleRenameTag(target);
+      }}
+    >
+      <Icon name="edit" size={13} />
+      <span>{t('sidebar.renameTag')}</span>
+    </button>
+    <button
+      type="button"
+      role="menuitem"
+      class="danger"
+      onclick={async () => {
+        const target = tagContextMenu?.tag;
+        tagContextMenu = null;
+        if (!target) return;
+        await handleDeleteTag(target);
+      }}
+    >
+      <Icon name="trash" size={13} />
+      <span>{t('sidebar.deleteTag')}</span>
     </button>
   </div>
 {/if}
@@ -1589,6 +1932,23 @@
     {e2eeStatus}
     {t}
     onClose={() => (showShare = false)}
+  />
+{/if}
+
+{#if showProperties && activeNote}
+  <NotePropertiesModal
+    note={activeNote}
+    body={editBody}
+    title={editTitle}
+    {folders}
+    revisionCount={propertiesRevisionCount}
+    {t}
+    onClose={() => (showProperties = false)}
+    onMoveToFolder={handleMoveActiveNoteToFolder}
+    onOpenHistory={() => {
+      showProperties = false;
+      showHistory = true;
+    }}
   />
 {/if}
 
@@ -1974,6 +2334,43 @@
 
   .status-sep {
     opacity: 0.6;
+  }
+
+  .status-stats-btn {
+    color: var(--j-color-faded);
+    padding: 2px 5px;
+    border-radius: 3px;
+    font-size: 11.5px;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .status-stats-btn:hover {
+    background: var(--j-hover-3-dim);
+    color: var(--j-color-1);
+  }
+
+  @media (max-width: 1020px) {
+    .stat-detail {
+      display: none;
+    }
+  }
+
+  .ext-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2px 7px;
+    border-radius: 100px;
+    background: var(--j-bg-4-dimmed);
+    color: var(--j-color-4);
+    font-size: 11px;
+    font-weight: 500;
+  }
+
+  .ext-badge:hover {
+    background: var(--j-hover-3);
   }
 
   .empty-editor {

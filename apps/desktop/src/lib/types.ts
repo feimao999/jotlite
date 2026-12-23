@@ -162,6 +162,7 @@ export interface AppSettings {
   clipper_enabled: boolean;
   clipper_port: number;
   clipper_token: string;
+  external_editor_path: string;
 }
 
 export interface ClipperStatus {

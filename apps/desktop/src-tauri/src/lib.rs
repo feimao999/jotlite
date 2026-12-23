@@ -3,6 +3,7 @@
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod clipper;
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -47,6 +48,8 @@ struct DesktopState {
     edit_notify: Arc<Notify>,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     clipper: Arc<ClipperController>,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    external_watchers: Arc<AsyncMutex<HashMap<String, tauri::async_runtime::JoinHandle<()>>>>,
 }
 
 fn generate_clipper_token() -> String {
@@ -855,6 +858,163 @@ fn open_external_url(url: String) -> Result<(), String> {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+struct ExternalEditorUpdateEvent {
+    note_id: String,
+    body: String,
+}
+
+#[tauri::command]
+async fn open_in_external_editor(
+    app: AppHandle,
+    state: State<'_, DesktopState>,
+    note_id: String,
+) -> Result<String, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (app, state, note_id);
+        return Err("外部编辑器仅支持桌面端".to_string());
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let nid = parse_id(&note_id)?;
+        let note = state
+            .store
+            .get_note(nid)
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "笔记不存在".to_string())?;
+        let settings = state.store.get_settings().map_err(|e| e.to_string())?;
+
+        let dir = std::env::temp_dir().join("jotlite-external");
+        std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建临时目录: {e}"))?;
+        let file_path = dir.join(format!("{note_id}.md"));
+        std::fs::write(&file_path, note.body.as_bytes())
+            .map_err(|e| format!("无法写入临时文件: {e}"))?;
+
+        let path_str = file_path.to_string_lossy().to_string();
+        let custom_editor = settings.external_editor_path.trim().to_string();
+
+        if !custom_editor.is_empty() {
+            std::process::Command::new(&custom_editor)
+                .arg(&file_path)
+                .spawn()
+                .map_err(|e| format!("无法启动外部编辑器 ({custom_editor}): {e}"))?;
+        } else {
+            #[cfg(target_os = "windows")]
+            {
+                std::process::Command::new("cmd")
+                    .args(["/C", "start", "", &path_str])
+                    .spawn()
+                    .map_err(|e| format!("无法使用默认程序打开文件: {e}"))?;
+            }
+            #[cfg(target_os = "macos")]
+            {
+                std::process::Command::new("open")
+                    .arg(&file_path)
+                    .spawn()
+                    .map_err(|e| format!("无法使用默认程序打开文件: {e}"))?;
+            }
+            #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+            {
+                std::process::Command::new("xdg-open")
+                    .arg(&file_path)
+                    .spawn()
+                    .map_err(|e| format!("无法使用默认程序打开文件: {e}"))?;
+            }
+        }
+
+        // Start or replace file-change watcher for this note
+        let mut watchers = state.external_watchers.lock().await;
+        if let Some(old) = watchers.remove(&note_id) {
+            old.abort();
+        }
+
+        let store = state.store.clone();
+        let edit_notify = state.edit_notify.clone();
+        let watch_path = file_path.clone();
+        let watch_note_id = note_id.clone();
+        let mut last_body = note.body;
+        let mut last_mtime = std::fs::metadata(&watch_path)
+            .and_then(|m| m.modified())
+            .ok();
+
+        let handle = tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                let Ok(meta) = std::fs::metadata(&watch_path) else {
+                    break;
+                };
+                let cur_mtime = meta.modified().ok();
+                if cur_mtime == last_mtime {
+                    continue;
+                }
+                last_mtime = cur_mtime;
+                if let Ok(content) = std::fs::read_to_string(&watch_path) {
+                    if content != last_body {
+                        last_body = content.clone();
+                        let updated = store.update_note(
+                            nid,
+                            NoteUpdate {
+                                body: Some(content.clone()),
+                                ..Default::default()
+                            },
+                        );
+                        if updated.is_ok() {
+                            edit_notify.notify_one();
+                            let _ = app.emit(
+                                "external-editor-updated",
+                                ExternalEditorUpdateEvent {
+                                    note_id: watch_note_id.clone(),
+                                    body: content,
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+        });
+
+        watchers.insert(note_id, handle);
+        Ok(path_str)
+    }
+}
+
+#[tauri::command]
+async fn stop_external_editor(
+    state: State<'_, DesktopState>,
+    note_id: String,
+) -> Result<(), String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let mut watchers = state.external_watchers.lock().await;
+        if let Some(handle) = watchers.remove(&note_id) {
+            handle.abort();
+        }
+        let file_path = std::env::temp_dir()
+            .join("jotlite-external")
+            .join(format!("{note_id}.md"));
+        let _ = std::fs::remove_file(file_path);
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let _ = (state, note_id);
+    Ok(())
+}
+
+#[tauri::command]
+async fn list_external_editing(state: State<'_, DesktopState>) -> Result<Vec<String>, String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let watchers = state.external_watchers.lock().await;
+        Ok(watchers.keys().cloned().collect())
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = state;
+        Ok(Vec::new())
+    }
+}
+
 // ============================================================================
 // Public Note Sharing (P5)
 // ============================================================================
@@ -1187,6 +1347,8 @@ pub fn run() {
                 edit_notify,
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 clipper,
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                external_watchers: Arc::new(AsyncMutex::new(HashMap::new())),
             });
             Ok(())
         })
@@ -1249,6 +1411,9 @@ pub fn run() {
             oidc_start_login,
             oidc_poll_login,
             open_external_url,
+            open_in_external_editor,
+            stop_external_editor,
+            list_external_editing,
             share_note,
             list_note_shares,
             unshare_note,

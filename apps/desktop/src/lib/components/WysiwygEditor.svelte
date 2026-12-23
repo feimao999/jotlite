@@ -140,22 +140,31 @@
     scheduleEmitMarkdown();
   }
 
-  function toggleInlineCode() {
+  function wrapInlineTag(tagName: string, fallbackText: string, attrs?: Record<string, string>) {
     if (!surfaceEl) return;
     surfaceEl.focus();
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0) return;
     const range = sel.getRangeAt(0);
-    const selectedText = range.toString() || 'code';
-    const codeEl = document.createElement('code');
-    codeEl.textContent = selectedText;
+    const selectedText = range.toString() || fallbackText;
+    const el = document.createElement(tagName);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        el.setAttribute(k, v);
+      }
+    }
+    el.textContent = selectedText;
     range.deleteContents();
-    range.insertNode(codeEl);
-    range.setStartAfter(codeEl);
+    range.insertNode(el);
+    range.setStartAfter(el);
     range.collapse(true);
     sel.removeAllRanges();
     sel.addRange(range);
     scheduleEmitMarkdown();
+  }
+
+  function toggleInlineCode() {
+    wrapInlineTag('code', 'code');
   }
 
   function insertBlockElement(el: HTMLElement) {
@@ -189,8 +198,23 @@
       case 'italic':
         runCommand('italic');
         return;
+      case 'underline':
+        runCommand('underline');
+        return;
       case 'strike':
         runCommand('strikeThrough');
+        return;
+      case 'highlight':
+        wrapInlineTag('mark', 'highlight');
+        return;
+      case 'superscript':
+        runCommand('superscript');
+        return;
+      case 'subscript':
+        runCommand('subscript');
+        return;
+      case 'clearFormat':
+        runCommand('removeFormat');
         return;
       case 'link': {
         const url = window.prompt(t('wysiwyg.promptLinkUrl'), 'https://');
@@ -232,6 +256,58 @@
           .replace(/[<>]/g, '');
         const next = cur === 'h2' ? 'H3' : cur === 'h3' ? 'P' : 'H2';
         runCommand('formatBlock', next);
+        return;
+      }
+      case 'heading0':
+        runCommand('formatBlock', 'P');
+        return;
+      case 'heading1':
+        runCommand('formatBlock', 'H1');
+        return;
+      case 'heading2':
+        runCommand('formatBlock', 'H2');
+        return;
+      case 'heading3':
+        runCommand('formatBlock', 'H3');
+        return;
+      case 'heading4':
+        runCommand('formatBlock', 'H4');
+        return;
+      case 'heading5':
+        runCommand('formatBlock', 'H5');
+        return;
+      case 'heading6':
+        runCommand('formatBlock', 'H6');
+        return;
+      case 'mathInline':
+        wrapInlineTag('span', 'E = mc^2', { 'data-math-style': 'inline' });
+        return;
+      case 'mathBlock': {
+        surfaceEl.focus();
+        const div = document.createElement('div');
+        div.setAttribute('data-math-style', 'display');
+        div.textContent = '\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}';
+        insertBlockElement(div);
+        return;
+      }
+      case 'mermaid': {
+        surfaceEl.focus();
+        const pre = document.createElement('pre');
+        const code = document.createElement('code');
+        code.className = 'language-mermaid';
+        code.textContent = 'flowchart LR\n  A[Start] --> B[End]';
+        pre.append(code);
+        insertBlockElement(pre);
+        return;
+      }
+      case 'toc': {
+        surfaceEl.focus();
+        const nav = document.createElement('nav');
+        nav.className = 'table-of-contents';
+        const p = document.createElement('p');
+        p.textContent = '[TOC]';
+        nav.append(p);
+        insertBlockElement(nav);
         return;
       }
       case 'hr':

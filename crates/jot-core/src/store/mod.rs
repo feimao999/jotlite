@@ -46,6 +46,8 @@ pub struct AppSettings {
     pub clipper_port: u16,
     #[serde(default)]
     pub clipper_token: String,
+    #[serde(default)]
+    pub external_editor_path: String,
 }
 
 fn default_sync_interval() -> u64 {
@@ -80,6 +82,7 @@ impl Default for AppSettings {
             clipper_enabled: default_clipper_enabled(),
             clipper_port: default_clipper_port(),
             clipper_token: String::new(),
+            external_editor_path: String::new(),
         }
     }
 }

@@ -499,3 +499,68 @@ mark {
   padding: 0 2px;
   border-radius: 2px;
 }
+
+.markdown-body ins,
+.markdown-body u {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.markdown-body sub,
+.markdown-body sup {
+  font-size: 0.78em;
+  line-height: 0;
+  position: relative;
+  vertical-align: baseline;
+}
+
+.markdown-body sup {
+  top: -0.45em;
+}
+
+.markdown-body sub {
+  bottom: -0.22em;
+}
+
+.markdown-body .table-of-contents {
+  background: var(--j-bg-3);
+  border: 1px solid var(--j-divider);
+  border-radius: 4px;
+  padding: 10px 14px;
+  margin: 0.9em 0 1.2em;
+  font-size: 13.5px;
+}
+
+.markdown-body .table-of-contents ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.markdown-body .table-of-contents li {
+  margin: 3px 0;
+  line-height: 1.5;
+}
+
+.markdown-body .table-of-contents li.toc-level-1 {
+  padding-left: 14px;
+}
+
+.markdown-body .table-of-contents li.toc-level-2 {
+  padding-left: 28px;
+}
+
+.markdown-body .table-of-contents li.toc-level-3 {
+  padding-left: 42px;
+}
+
+.markdown-body .table-of-contents li.toc-level-4,
+.markdown-body .table-of-contents li.toc-level-5 {
+  padding-left: 56px;
+}
+
+.markdown-body .table-of-contents .toc-empty {
+  margin: 0;
+  color: var(--j-color-faded);
+  font-style: italic;
+}

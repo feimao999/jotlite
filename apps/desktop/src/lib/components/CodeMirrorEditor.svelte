@@ -14,18 +14,20 @@
   import { languages } from '@codemirror/language-data';
   import { HighlightStyle, syntaxHighlighting } from '@codemirror/language';
   import { tags } from '@lezer/highlight';
+  import Icon from './Icon.svelte';
   import type { EditorFormatAction } from './EditorToolbar.svelte';
 
   interface Props {
     noteId: string;
     value: string;
     dropHint: string;
+    t: (key: string, vars?: Record<string, string | number>) => string;
     onChange: (nextValue: string) => void;
     onSaveShortcut: () => void;
     onAttachFiles: (files: FileList | File[]) => Promise<string[]>;
   }
 
-  let { noteId, value, dropHint, onChange, onSaveShortcut, onAttachFiles }: Props = $props();
+  let { noteId, value, dropHint, t, onChange, onSaveShortcut, onAttachFiles }: Props = $props();
 
   let hostEl: HTMLDivElement | undefined = $state();
   let view: EditorView | undefined;
@@ -33,8 +35,111 @@
   let applyingExternal = false;
   let dragOver = $state(false);
 
+  // Lightweight in-note Find & Replace state
+  let findOpen = $state(false);
+  let showReplace = $state(false);
+  let findQuery = $state('');
+  let replaceText = $state('');
+  let caseSensitive = $state(false);
+  let matchRanges = $state<Array<{ from: number; to: number }>>([]);
+  let activeMatchIdx = $state(-1);
+  let findInputEl: HTMLInputElement | undefined = $state();
+
   export function focus() {
     view?.focus();
+  }
+
+  export function openFind(withReplace = false) {
+    findOpen = true;
+    if (withReplace) showReplace = true;
+    if (view) {
+      const { from, to } = view.state.selection.main;
+      if (to > from && to - from < 120) {
+        const sel = view.state.sliceDoc(from, to);
+        if (!sel.includes('\n')) {
+          findQuery = sel;
+        }
+      }
+    }
+    recomputeMatches(false);
+    queueMicrotask(() => {
+      findInputEl?.focus();
+      findInputEl?.select();
+    });
+  }
+
+  function closeFind() {
+    findOpen = false;
+    view?.focus();
+  }
+
+  function recomputeMatches(jumpToNearest = false) {
+    if (!view || !findQuery) {
+      matchRanges = [];
+      activeMatchIdx = -1;
+      return;
+    }
+    const doc = view.state.doc.toString();
+    const hay = caseSensitive ? doc : doc.toLowerCase();
+    const needle = caseSensitive ? findQuery : findQuery.toLowerCase();
+    const found: Array<{ from: number; to: number }> = [];
+    let start = 0;
+    while (start <= hay.length) {
+      const idx = hay.indexOf(needle, start);
+      if (idx === -1) break;
+      found.push({ from: idx, to: idx + needle.length });
+      start = idx + Math.max(1, needle.length);
+      if (found.length >= 2000) break;
+    }
+    matchRanges = found;
+    if (found.length === 0) {
+      activeMatchIdx = -1;
+      return;
+    }
+    const cursor = view.state.selection.main.from;
+    let nearest = found.findIndex((r) => r.from >= cursor);
+    if (nearest === -1) nearest = 0;
+    activeMatchIdx = nearest;
+    if (jumpToNearest) {
+      selectMatch(nearest, false);
+    }
+  }
+
+  function selectMatch(idx: number, focusEditor = false) {
+    if (!view || matchRanges.length === 0) return;
+    const clamped = ((idx % matchRanges.length) + matchRanges.length) % matchRanges.length;
+    activeMatchIdx = clamped;
+    const r = matchRanges[clamped];
+    view.dispatch({
+      selection: { anchor: r.from, head: r.to },
+      effects: EditorView.scrollIntoView(r.from, { y: 'center' }),
+    });
+    if (focusEditor) view.focus();
+  }
+
+  function findStep(delta: 1 | -1) {
+    if (matchRanges.length === 0) {
+      recomputeMatches(true);
+      return;
+    }
+    selectMatch(activeMatchIdx + delta, false);
+  }
+
+  function replaceCurrent() {
+    if (!view || matchRanges.length === 0 || activeMatchIdx < 0) return;
+    const r = matchRanges[activeMatchIdx];
+    view.dispatch({
+      changes: { from: r.from, to: r.to, insert: replaceText },
+      selection: { anchor: r.from + replaceText.length },
+    });
+    recomputeMatches(true);
+  }
+
+  function replaceAll() {
+    if (!view || matchRanges.length === 0) return;
+    const changes = matchRanges.map((r) => ({ from: r.from, to: r.to, insert: replaceText }));
+    view.dispatch({ changes });
+    recomputeMatches(false);
   }
 
   export function insertAtCursor(snippet: string) {
@@ -50,11 +155,27 @@
   function wrapSelection(prefix: string, suffix: string, fallback = '') {
     if (!view) return;
     const { from, to } = view.state.selection.main;
-    const selected = view.state.sliceDoc(from, to) || fallback;
-    const inserted = `${prefix}${selected}${suffix}`;
+    const selected = view.state.sliceDoc(from, to);
+    // Toggle off if already wrapped with identical markers
+    if (
+      selected &&
+      from >= prefix.length &&
+      to + suffix.length <= view.state.doc.length &&
+      view.state.sliceDoc(from - prefix.length, from) === prefix &&
+      view.state.sliceDoc(to, to + suffix.length) === suffix
+    ) {
+      view.dispatch({
+        changes: { from: from - prefix.length, to: to + suffix.length, insert: selected },
+        selection: { anchor: from - prefix.length, head: from - prefix.length + selected.length },
+      });
+      view.focus();
+      return;
+    }
+    const inner = selected || fallback;
+    const inserted = `${prefix}${inner}${suffix}`;
     view.dispatch({
       changes: { from, to, insert: inserted },
-      selection: { anchor: from + prefix.length, head: from + prefix.length + selected.length },
+      selection: { anchor: from + prefix.length, head: from + prefix.length + inner.length },
     });
     view.focus();
   }
@@ -79,24 +200,71 @@
     view.focus();
   }
 
+  function setHeadingLevel(level: number) {
+    if (!view) return;
+    const { from, to } = view.state.selection.main;
+    const startLine = view.state.doc.lineAt(from);
+    const endLine = view.state.doc.lineAt(to);
+    const changes: Array<{ from: number; to: number; insert: string }> = [];
+    const targetPrefix = level > 0 ? `${'#'.repeat(level)} ` : '';
+    for (let ln = startLine.number; ln <= endLine.number; ln++) {
+      const line = view.state.doc.line(ln);
+      const match = line.text.match(/^(#{1,6})\s+/);
+      if (match) {
+        changes.push({ from: line.from, to: line.from + match[0].length, insert: targetPrefix });
+      } else if (targetPrefix) {
+        changes.push({ from: line.from, to: line.from, insert: targetPrefix });
+      }
+    }
+    if (changes.length > 0) {
+      view.dispatch({ changes });
+    }
+    view.focus();
+  }
+
   function cycleHeading() {
     if (!view) return;
     const { from } = view.state.selection.main;
     const line = view.state.doc.lineAt(from);
     const match = line.text.match(/^(#{1,6})\s+/);
     if (!match) {
-      view.dispatch({ changes: { from: line.from, to: line.from, insert: '## ' } });
+      setHeadingLevel(2);
     } else if (match[1].length >= 4) {
-      view.dispatch({ changes: { from: line.from, to: line.from + match[0].length, insert: '' } });
+      setHeadingLevel(0);
     } else {
-      view.dispatch({
-        changes: {
-          from: line.from,
-          to: line.from + match[0].length,
-          insert: `${match[1]}# `,
-        },
-      });
+      setHeadingLevel(match[1].length + 1);
     }
+  }
+
+  function clearInlineFormatting() {
+    if (!view) return;
+    const { from, to } = view.state.selection.main;
+    if (to === from) {
+      // Clear heading/quote/list prefix on current line
+      const line = view.state.doc.lineAt(from);
+      const cleaned = line.text
+        .replace(/^(?:#{1,6}\s+|>\s+|-\s+\[[ xX]\]\s+|[-*+]\s+|\d+\.\s+)/, '')
+        .replace(/(\*\*|__|~~|==|\+\+|`|\^|~)([^`]+?)\1/g, '$2');
+      view.dispatch({ changes: { from: line.from, to: line.to, insert: cleaned } });
+      view.focus();
+      return;
+    }
+    const selected = view.state.sliceDoc(from, to);
+    const cleaned = selected
+      .replace(/^(?:#{1,6}\s+|>\s+|-\s+\[[ xX]\]\s+|[-*+]\s+|\d+\.\s+)/gm, '')
+      .replace(/\*\*([^*]+)\*\*/g, '$1')
+      .replace(/__([^_]+)__/g, '$1')
+      .replace(/\*([^*]+)\*/g, '$1')
+      .replace(/~~([^~]+)~~/g, '$1')
+      .replace(/==([^=]+)==/g, '$1')
+      .replace(/\+\+([^+]+)\+\+/g, '$1')
+      .replace(/`([^`]+)`/g, '$1')
+      .replace(/\^([^^\s]+)\^/g, '$1')
+      .replace(/~([^~\s]+)~/g, '$1');
+    view.dispatch({
+      changes: { from, to, insert: cleaned },
+      selection: { anchor: from, head: from + cleaned.length },
+    });
     view.focus();
   }
 
@@ -117,8 +285,23 @@
       case 'italic':
         wrapSelection('*', '*', 'italic');
         return;
+      case 'underline':
+        wrapSelection('++', '++', 'text');
+        return;
       case 'strike':
         wrapSelection('~~', '~~', 'text');
+        return;
+      case 'highlight':
+        wrapSelection('==', '==', 'highlight');
+        return;
+      case 'superscript':
+        wrapSelection('^', '^', '2');
+        return;
+      case 'subscript':
+        wrapSelection('~', '~', '2');
+        return;
+      case 'clearFormat':
+        clearInlineFormatting();
         return;
       case 'link': {
         const { from, to } = view.state.selection.main;
@@ -149,6 +332,27 @@
       case 'heading':
         cycleHeading();
         return;
+      case 'heading0':
+        setHeadingLevel(0);
+        return;
+      case 'heading1':
+        setHeadingLevel(1);
+        return;
+      case 'heading2':
+        setHeadingLevel(2);
+        return;
+      case 'heading3':
+        setHeadingLevel(3);
+        return;
+      case 'heading4':
+        setHeadingLevel(4);
+        return;
+      case 'heading5':
+        setHeadingLevel(5);
+        return;
+      case 'heading6':
+        setHeadingLevel(6);
+        return;
       case 'hr':
         insertAtCursor('\n---\n');
         return;
@@ -157,6 +361,18 @@
         return;
       case 'table':
         insertAtCursor('\n| Column 1 | Column 2 |\n| --- | --- |\n|  |  |\n');
+        return;
+      case 'mathInline':
+        wrapSelection('$', '$', 'E = mc^2');
+        return;
+      case 'mathBlock':
+        wrapSelection('\n$$\n', '\n$$\n', '\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}');
+        return;
+      case 'mermaid':
+        insertAtCursor('\n```mermaid\nflowchart LR\n  A[Start] --> B[End]\n```\n');
+        return;
+      case 'toc':
+        insertAtCursor('\n[toc]\n\n');
         return;
       case 'dateTime': {
         const d = new Date();
@@ -252,6 +468,34 @@
               return true;
             },
           },
+          {
+            key: 'Mod-u',
+            run: () => {
+              execFormat('underline');
+              return true;
+            },
+          },
+          {
+            key: 'Mod-k',
+            run: () => {
+              execFormat('link');
+              return true;
+            },
+          },
+          {
+            key: 'Mod-f',
+            run: () => {
+              openFind(false);
+              return true;
+            },
+          },
+          {
+            key: 'Mod-h',
+            run: () => {
+              openFind(true);
+              return true;
+            },
+          },
           indentWithTab,
           ...defaultKeymap,
           ...historyKeymap,
@@ -291,6 +535,9 @@
         EditorView.updateListener.of((update) => {
           if (update.docChanged && !applyingExternal) {
             onChange(update.state.doc.toString());
+            if (findOpen && findQuery) {
+              recomputeMatches(false);
+            }
           }
         }),
       ],
@@ -316,11 +563,131 @@
       });
       applyingExternal = false;
       lastNoteId = currentId;
+      if (findOpen && findQuery) {
+        recomputeMatches(false);
+      }
     }
   });
 </script>
 
 <div class={['cm-wrap', { 'drag-over': dragOver }]}>
+  {#if findOpen}
+    <div class="find-bar" role="search" aria-label={t('editor.findInNote')}>
+      <div class="find-row">
+        <button
+          type="button"
+          class="find-icon-btn"
+          title={t('editor.toggleReplace')}
+          aria-label={t('editor.toggleReplace')}
+          aria-expanded={showReplace}
+          onclick={() => (showReplace = !showReplace)}
+        >
+          <Icon name={showReplace ? 'chevron-down' : 'chevron-right'} size={12} />
+        </button>
+        <input
+          bind:this={findInputEl}
+          type="search"
+          class="find-input"
+          placeholder={t('editor.findPlaceholder')}
+          bind:value={findQuery}
+          oninput={() => recomputeMatches(true)}
+          onkeydown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              findStep(e.shiftKey ? -1 : 1);
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              closeFind();
+            }
+          }}
+        />
+        <span class="find-count">
+          {#if findQuery}
+            {matchRanges.length > 0 ? `${activeMatchIdx + 1} / ${matchRanges.length}` : '0 / 0'}
+          {/if}
+        </span>
+        <button
+          type="button"
+          class={['find-case-btn', { active: caseSensitive }]}
+          title={t('editor.matchCase')}
+          aria-pressed={caseSensitive}
+          onclick={() => {
+            caseSensitive = !caseSensitive;
+            recomputeMatches(true);
+          }}
+        >
+          Aa
+        </button>
+        <button
+          type="button"
+          class="find-icon-btn"
+          disabled={matchRanges.length === 0}
+          title={t('editor.findPrev')}
+          aria-label={t('editor.findPrev')}
+          onclick={() => findStep(-1)}
+        >
+          <Icon name="chevron-up" size={13} />
+        </button>
+        <button
+          type="button"
+          class="find-icon-btn"
+          disabled={matchRanges.length === 0}
+          title={t('editor.findNext')}
+          aria-label={t('editor.findNext')}
+          onclick={() => findStep(1)}
+        >
+          <Icon name="chevron-down" size={13} />
+        </button>
+        <button
+          type="button"
+          class="find-icon-btn"
+          title={t('settings.close')}
+          aria-label={t('settings.close')}
+          onclick={closeFind}
+        >
+          <Icon name="close" size={13} />
+        </button>
+      </div>
+
+      {#if showReplace}
+        <div class="find-row replace-row">
+          <span class="replace-spacer"></span>
+          <input
+            type="text"
+            class="find-input"
+            placeholder={t('editor.replacePlaceholder')}
+            bind:value={replaceText}
+            onkeydown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                replaceCurrent();
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                closeFind();
+              }
+            }}
+          />
+          <button
+            type="button"
+            class="find-text-btn"
+            disabled={matchRanges.length === 0}
+            onclick={replaceCurrent}
+          >
+            {t('editor.replaceOne')}
+          </button>
+          <button
+            type="button"
+            class="find-text-btn"
+            disabled={matchRanges.length === 0}
+            onclick={replaceAll}
+          >
+            {t('editor.replaceAll')}
+          </button>
+        </div>
+      {/if}
+    </div>
+  {/if}
+
   <div class="cm-host" bind:this={hostEl}></div>
   {#if dragOver}
     <div class="drop-overlay">{dropHint}</div>
@@ -330,15 +697,106 @@
 <style>
   .cm-wrap {
     position: relative;
+    display: flex;
+    flex-direction: column;
     width: 100%;
     height: 100%;
     overflow: hidden;
     background: var(--j-bg-1);
   }
 
+  .find-bar {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    padding: 6px 10px;
+    background: var(--j-bg-3);
+    border-bottom: 1px solid var(--j-divider);
+    flex-shrink: 0;
+  }
+
+  .find-row {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+
+  .replace-spacer {
+    width: 22px;
+    flex-shrink: 0;
+  }
+
+  .find-input {
+    flex: 1;
+    min-width: 100px;
+    height: 24px;
+    padding: 0 7px;
+    font-size: 12px;
+    background: var(--j-bg-1);
+    border: 1px solid var(--j-divider);
+    border-radius: 3px;
+  }
+
+  .find-count {
+    font-size: 11px;
+    color: var(--j-color-faded);
+    min-width: 38px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .find-icon-btn,
+  .find-case-btn,
+  .find-text-btn {
+    height: 24px;
+    border-radius: 3px;
+    color: var(--j-color-3);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 11.5px;
+    flex-shrink: 0;
+  }
+
+  .find-icon-btn {
+    width: 24px;
+  }
+
+  .find-case-btn {
+    padding: 0 6px;
+    font-weight: 600;
+    border: 1px solid transparent;
+  }
+
+  .find-case-btn.active {
+    background: var(--j-bg-4-dimmed);
+    color: var(--j-color-4);
+    border-color: var(--j-color-4);
+  }
+
+  .find-text-btn {
+    padding: 0 8px;
+    background: var(--j-bg-1);
+    border: 1px solid var(--j-divider);
+    color: var(--j-color-1);
+  }
+
+  .find-icon-btn:hover:not(:disabled),
+  .find-case-btn:hover:not(:disabled),
+  .find-text-btn:hover:not(:disabled) {
+    background: var(--j-hover-3);
+    color: var(--j-color-1);
+  }
+
+  .find-icon-btn:disabled,
+  .find-text-btn:disabled {
+    opacity: 0.4;
+  }
+
   .cm-host {
+    flex: 1;
+    min-height: 0;
     width: 100%;
-    height: 100%;
     overflow: hidden;
   }
 

@@ -39,6 +39,7 @@
     onSyncNow: () => void;
     onFormat: (action: EditorFormatAction) => void;
     onAttachFile: () => void;
+    onOpenFind: () => void;
     onFocusSearch: () => void;
     onToggleSidebar: () => void;
     onToggleNoteList: () => void;
@@ -47,6 +48,9 @@
     onSetListDensity: (density: 'compact' | 'detailed') => void;
     onSetTheme: (theme: AppSettings['theme']) => void;
     onToggleTodo: () => void;
+    onToggleExternalEditor: () => void;
+    onCopyMarkdownLink: () => void;
+    onOpenProperties: () => void;
     onOpenShare: () => void;
     onOpenHistory: () => void;
     onDeleteNote: () => void;
@@ -74,6 +78,7 @@
     onSyncNow,
     onFormat,
     onAttachFile,
+    onOpenFind,
     onFocusSearch,
     onToggleSidebar,
     onToggleNoteList,
@@ -82,6 +87,9 @@
     onSetListDensity,
     onSetTheme,
     onToggleTodo,
+    onToggleExternalEditor,
+    onCopyMarkdownLink,
+    onOpenProperties,
     onOpenShare,
     onOpenHistory,
     onDeleteNote,
@@ -152,7 +160,21 @@
         },
         {
           kind: 'item',
+          label: t('editor.underline'),
+          shortcut: 'Ctrl+U',
+          disabled: !hasActiveNote,
+          action: () => onFormat('underline'),
+        },
+        {
+          kind: 'item',
+          label: t('editor.highlight'),
+          disabled: !hasActiveNote,
+          action: () => onFormat('highlight'),
+        },
+        {
+          kind: 'item',
           label: t('wysiwyg.link'),
+          shortcut: 'Ctrl+K',
           disabled: !hasActiveNote,
           action: () => onFormat('link'),
         },
@@ -161,6 +183,18 @@
           label: t('wysiwyg.codeBlock'),
           disabled: !hasActiveNote,
           action: () => onFormat('codeBlock'),
+        },
+        {
+          kind: 'item',
+          label: t('editor.mathInline'),
+          disabled: !hasActiveNote,
+          action: () => onFormat('mathInline'),
+        },
+        {
+          kind: 'item',
+          label: t('editor.insertToc'),
+          disabled: !hasActiveNote,
+          action: () => onFormat('toc'),
         },
         {
           kind: 'item',
@@ -177,8 +211,15 @@
         { kind: 'separator' },
         {
           kind: 'item',
-          label: t('list.searchShort'),
+          label: t('editor.findInNote'),
           shortcut: 'Ctrl+F',
+          disabled: !hasActiveNote,
+          action: onOpenFind,
+        },
+        {
+          kind: 'item',
+          label: t('menu.searchAllNotes'),
+          shortcut: 'F6',
           action: onFocusSearch,
         },
       ],
@@ -277,6 +318,27 @@
           disabled: !hasActiveNote,
           action: onToggleTodo,
         },
+        {
+          kind: 'item',
+          label: t('editor.externalEditor'),
+          shortcut: 'Ctrl+E',
+          disabled: !hasActiveNote,
+          action: onToggleExternalEditor,
+        },
+        {
+          kind: 'item',
+          label: t('properties.copyMarkdownLink'),
+          disabled: !hasActiveNote,
+          action: onCopyMarkdownLink,
+        },
+        {
+          kind: 'item',
+          label: t('properties.title'),
+          shortcut: 'Ctrl+Shift+I',
+          disabled: !hasActiveNote,
+          action: onOpenProperties,
+        },
+        { kind: 'separator' },
         {
           kind: 'item',
           label: t('editor.history'),
