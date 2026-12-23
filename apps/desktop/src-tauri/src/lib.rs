@@ -1,19 +1,26 @@
 //! Tauri 2 command bridge and background sync scheduler delegating all logic to `jot-core`.
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod clipper;
+
 use std::path::Path;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use jot_core::{
     export_all_markdown, export_note_markdown, import_jex, import_joplin_database, render_markdown,
     AppSettings, NoteUpdate, RenderedMarkdown, Store, SyncClient, SyncProgress, SyncReport,
 };
 use jot_model::{
-    E2eeStatus, ExportReport, Folder, FolderSummary, ImportReport, JotId, Note, NoteSort,
-    NoteSummary, Resource, Revision, RevisionSummary, SearchHit, Tag, TagSummary,
-    TrashedNoteSummary,
+    extract_joplin_link_ids, AuthProvidersResponse, CreateShareRequest, E2eeStatus, ExportReport,
+    Folder, FolderSummary, ImportReport, JotId, Note, NoteSort, NoteSummary, OidcPollResponse,
+    OidcStartResponse, Resource, Revision, RevisionSummary, SearchHit, ShareInfo,
+    SharedResourceUpload, Tag, TagSummary, TrashedNoteSummary,
 };
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
@@ -22,10 +29,43 @@ use tracing::{error, info, warn};
 const EDIT_SYNC_DEBOUNCE_SECS: u64 = 10;
 const MAX_BACKOFF_SECS: u64 = 1800;
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClipperStatus {
+    pub enabled: bool,
+    pub running: bool,
+    pub port: u16,
+    pub error: Option<String>,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use clipper::{ClipperController, ClipperStatus};
+
 struct DesktopState {
     store: Arc<Store>,
     sync_lock: Arc<AsyncMutex<()>>,
     edit_notify: Arc<Notify>,
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    clipper: Arc<ClipperController>,
+}
+
+fn generate_clipper_token() -> String {
+    let mut bytes = [0u8; 24];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
+fn ensure_clipper_token(store: &Store) -> AppSettings {
+    let mut settings = store.get_settings().unwrap_or_default();
+    if settings.clipper_token.trim().is_empty() {
+        settings.clipper_token = generate_clipper_token();
+        let _ = store.set_settings(&settings);
+    }
+    if settings.clipper_port == 0 {
+        settings.clipper_port = 41184;
+        let _ = store.set_settings(&settings);
+    }
+    settings
 }
 
 fn parse_id(raw: &str) -> Result<JotId, String> {
@@ -666,19 +706,230 @@ fn render_markdown_cmd(markdown: String) -> RenderedMarkdown {
 
 #[tauri::command]
 fn get_settings(state: State<'_, DesktopState>) -> Result<AppSettings, String> {
-    state.store.get_settings().map_err(|e| e.to_string())
+    Ok(ensure_clipper_token(&state.store))
 }
 
 #[tauri::command]
-fn set_settings(
+async fn set_settings(
+    app: AppHandle,
     state: State<'_, DesktopState>,
-    settings: AppSettings,
+    mut settings: AppSettings,
 ) -> Result<AppSettings, String> {
+    if settings.clipper_token.trim().is_empty() {
+        settings.clipper_token = generate_clipper_token();
+    }
+    if settings.clipper_port < 1024 {
+        settings.clipper_port = 41184;
+    }
+    state
+        .store
+        .set_settings(&settings)
+        .map_err(|e| e.to_string())?;
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = state
+            .clipper
+            .reconfigure(
+                app,
+                state.store.clone(),
+                state.edit_notify.clone(),
+                settings.clipper_enabled,
+                settings.clipper_port,
+            )
+            .await;
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let _ = app;
+
+    Ok(settings)
+}
+
+#[tauri::command]
+fn clipper_status(state: State<'_, DesktopState>) -> Result<ClipperStatus, String> {
+    let settings = ensure_clipper_token(&state.store);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        Ok(state
+            .clipper
+            .status(settings.clipper_enabled, settings.clipper_port))
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        Ok(ClipperStatus {
+            enabled: false,
+            running: false,
+            port: settings.clipper_port,
+            error: Some("Web Clipper 仅支持桌面端".to_string()),
+        })
+    }
+}
+
+#[tauri::command]
+fn regenerate_clipper_token(state: State<'_, DesktopState>) -> Result<AppSettings, String> {
+    let mut settings = ensure_clipper_token(&state.store);
+    settings.clipper_token = generate_clipper_token();
     state
         .store
         .set_settings(&settings)
         .map_err(|e| e.to_string())?;
     Ok(settings)
+}
+
+// ============================================================================
+// Authentik / OIDC Login & External Browser Launcher (P5)
+// ============================================================================
+
+#[tauri::command]
+async fn get_auth_providers(server_url: String) -> Result<AuthProvidersResponse, String> {
+    SyncClient::get_auth_providers(&server_url)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn oidc_start_login(server_url: String) -> Result<OidcStartResponse, String> {
+    SyncClient::oidc_start(&server_url)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn oidc_poll_login(
+    state: State<'_, DesktopState>,
+    server_url: String,
+    flow_id: String,
+) -> Result<OidcPollResponse, String> {
+    let resp = SyncClient::oidc_poll(&server_url, &flow_id)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    if let OidcPollResponse::Completed { ref session } = resp {
+        let mut settings = ensure_clipper_token(&state.store);
+        settings.server_url = server_url.trim_end_matches('/').to_string();
+        settings.email = session.email.clone();
+        settings.auth_token = session.token.clone();
+        state
+            .store
+            .set_settings(&settings)
+            .map_err(|e| e.to_string())?;
+    }
+
+    Ok(resp)
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("仅支持打开 http:// 或 https:// 链接".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", trimmed])
+            .spawn()
+            .map_err(|e| format!("无法打开浏览器: {e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("无法打开浏览器: {e}"))?;
+        Ok(())
+    }
+    #[cfg(all(unix, not(target_os = "macos"), not(target_os = "android")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("无法打开浏览器: {e}"))?;
+        Ok(())
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        Err("mobile_use_window_open".to_string())
+    }
+}
+
+// ============================================================================
+// Public Note Sharing (P5)
+// ============================================================================
+
+#[tauri::command]
+async fn share_note(
+    state: State<'_, DesktopState>,
+    note_id: String,
+    expires_in_secs: Option<i64>,
+) -> Result<ShareInfo, String> {
+    let nid = parse_id(&note_id)?;
+    let settings = state.store.get_settings().map_err(|e| e.to_string())?;
+    if settings.server_url.trim().is_empty() || settings.auth_token.trim().is_empty() {
+        return Err("尚未登录同步服务器，无法发布公开分享".to_string());
+    }
+
+    let note = state
+        .store
+        .get_note(nid)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "笔记不存在".to_string())?;
+
+    let mut resources = Vec::new();
+    for res_id in extract_joplin_link_ids(&note.body) {
+        if let Ok(Some((res, bytes))) = state.store.read_resource_blob(res_id) {
+            resources.push(SharedResourceUpload {
+                id: res.id,
+                filename: res.filename,
+                mime: res.mime,
+                data_base64: STANDARD.encode(bytes),
+            });
+        }
+    }
+
+    let client =
+        SyncClient::new(&settings.server_url, &settings.auth_token).map_err(|e| e.to_string())?;
+    client
+        .create_share(&CreateShareRequest {
+            note_id: note.id,
+            title: note.title,
+            body_md: note.body,
+            expires_in_secs,
+            resources,
+        })
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn list_note_shares(
+    state: State<'_, DesktopState>,
+    note_id: Option<String>,
+) -> Result<Vec<ShareInfo>, String> {
+    let settings = state.store.get_settings().map_err(|e| e.to_string())?;
+    if settings.server_url.trim().is_empty() || settings.auth_token.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let nid = parse_opt_id(note_id)?;
+    let client =
+        SyncClient::new(&settings.server_url, &settings.auth_token).map_err(|e| e.to_string())?;
+    client.list_shares(nid).await.map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn unshare_note(state: State<'_, DesktopState>, share_id: String) -> Result<(), String> {
+    let settings = state.store.get_settings().map_err(|e| e.to_string())?;
+    if settings.server_url.trim().is_empty() || settings.auth_token.trim().is_empty() {
+        return Err("尚未登录同步服务器".to_string());
+    }
+    let client =
+        SyncClient::new(&settings.server_url, &settings.auth_token).map_err(|e| e.to_string())?;
+    client
+        .delete_share(&share_id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Serialize)]
@@ -901,6 +1152,7 @@ pub fn run() {
 
             let sync_lock = Arc::new(AsyncMutex::new(()));
             let edit_notify = Arc::new(Notify::new());
+            let initial_settings = ensure_clipper_token(&store);
 
             spawn_background_sync(
                 app.handle().clone(),
@@ -909,10 +1161,32 @@ pub fn run() {
                 edit_notify.clone(),
             );
 
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let clipper = {
+                let ctrl = Arc::new(ClipperController::new());
+                let ctrl_bg = ctrl.clone();
+                let handle = app.handle().clone();
+                let store_bg = store.clone();
+                let notify_bg = edit_notify.clone();
+                let enabled = initial_settings.clipper_enabled;
+                let port = initial_settings.clipper_port;
+                tauri::async_runtime::spawn(async move {
+                    let _ = ctrl_bg
+                        .reconfigure(handle, store_bg, notify_bg, enabled, port)
+                        .await;
+                });
+                ctrl
+            };
+
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            let _ = initial_settings;
+
             app.manage(DesktopState {
                 store,
                 sync_lock,
                 edit_notify,
+                #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                clipper,
             });
             Ok(())
         })
@@ -969,6 +1243,15 @@ pub fn run() {
             render_markdown_cmd,
             get_settings,
             set_settings,
+            clipper_status,
+            regenerate_clipper_token,
+            get_auth_providers,
+            oidc_start_login,
+            oidc_poll_login,
+            open_external_url,
+            share_note,
+            list_note_shares,
+            unshare_note,
             login,
             logout,
             sync_now,

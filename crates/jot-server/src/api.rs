@@ -5,28 +5,49 @@ use std::sync::Arc;
 
 use axum::body::Bytes;
 use axum::extract::{FromRequestParts, Path, Query, State};
-use axum::http::header::{HeaderMap, IF_MATCH};
+use axum::http::header::{
+    HeaderMap, CONTENT_SECURITY_POLICY, CONTENT_TYPE, IF_MATCH, X_CONTENT_TYPE_OPTIONS,
+};
 use axum::http::request::Parts;
 use axum::http::{HeaderValue, Method, StatusCode};
-use axum::response::{IntoResponse, Response};
+use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use base64::Engine;
 use jot_model::{
-    BatchItemResult, BatchOp, BatchRequest, BatchResponse, ConflictResponse, DeleteItemResponse,
-    DeltaResponse, GetItemResponse, ItemEnvelope, JotId, LoginRequest, PutItemResponse,
-    SessionResponse, SyncInfo,
+    now_ms, AuthProvidersResponse, BatchItemResult, BatchOp, BatchRequest, BatchResponse,
+    ConflictResponse, CreateShareRequest, DeleteItemResponse, DeltaResponse, GetItemResponse,
+    ItemEnvelope, JotId, LoginRequest, OidcPollResponse, OidcProviderInfo, OidcStartResponse,
+    PutItemResponse, SessionResponse, ShareInfo, SyncInfo,
 };
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use tower_http::cors::{Any, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
 
 use crate::config::Config;
-use crate::db::{ServerDbError, ServerStore, UserRecord};
+use crate::db::{ServerDbError, ServerStore, ShareResourceData, UserRecord};
+use crate::oidc::{render_callback_html, OidcManager};
+use crate::shares::{render_not_found_page, render_public_share_page, render_shared_markdown};
 
 #[derive(Clone)]
 pub struct AppState {
     pub store: Arc<ServerStore>,
+    pub oidc: Option<Arc<OidcManager>>,
+}
+
+impl AppState {
+    pub fn new(store: Arc<ServerStore>, cfg: &Config) -> Self {
+        let oidc = cfg
+            .oidc
+            .as_ref()
+            .filter(|o| o.is_enabled())
+            .cloned()
+            .map(|o| Arc::new(OidcManager::new(o)));
+        Self { store, oidc }
+    }
 }
 
 /// Authenticated user extracted from the `X-API-AUTH` request header.
@@ -125,6 +146,10 @@ pub fn build_router(state: AppState, cfg: &Config) -> Router {
 
     let mut router = Router::new()
         .route("/api/ping", get(ping))
+        .route("/api/auth/providers", get(auth_providers))
+        .route("/api/auth/oidc/start", post(oidc_start))
+        .route("/api/auth/oidc/callback", get(oidc_callback))
+        .route("/api/auth/oidc/poll/{flow_id}", get(oidc_poll))
         .route("/api/sessions", post(login))
         .route("/api/sessions/current", delete(logout))
         .route("/api/info", get(get_info).put(put_info))
@@ -138,6 +163,10 @@ pub fn build_router(state: AppState, cfg: &Config) -> Router {
             "/api/blobs/{id}",
             get(get_blob).put(put_blob).delete(delete_blob),
         )
+        .route("/api/shares", get(list_shares).post(create_share))
+        .route("/api/shares/{share_id}", delete(delete_share))
+        .route("/s/{share_id}", get(public_share_page))
+        .route("/s/{share_id}/r/{resource_id}", get(public_share_resource))
         .layer(RequestBodyLimitLayer::new(body_limit))
         .layer(TraceLayer::new_for_http())
         .with_state(state);
@@ -164,6 +193,236 @@ pub fn build_router(state: AppState, cfg: &Config) -> Router {
 
 async fn ping() -> &'static str {
     "JotLite Server OK"
+}
+
+// ----------------------------------------------------------------------------
+// Authentik / OIDC Auth Endpoints (P5)
+// ----------------------------------------------------------------------------
+
+async fn auth_providers(State(state): State<AppState>) -> Json<AuthProvidersResponse> {
+    let oidc = match &state.oidc {
+        Some(mgr) => OidcProviderInfo {
+            enabled: true,
+            display_name: Some(mgr.display_name()),
+        },
+        None => OidcProviderInfo {
+            enabled: false,
+            display_name: None,
+        },
+    };
+    Json(AuthProvidersResponse {
+        password: true,
+        oidc,
+    })
+}
+
+async fn oidc_start(State(state): State<AppState>) -> Result<Json<OidcStartResponse>, ApiError> {
+    let Some(mgr) = &state.oidc else {
+        return Err(ApiError::BadRequest(
+            "OIDC login is not configured on this server".to_string(),
+        ));
+    };
+    let resp = mgr.start_flow().await.map_err(ApiError::Internal)?;
+    Ok(Json(resp))
+}
+
+#[derive(Deserialize)]
+struct OidcCallbackQuery {
+    code: Option<String>,
+    state: Option<String>,
+    error: Option<String>,
+    error_description: Option<String>,
+}
+
+async fn oidc_callback(
+    State(state): State<AppState>,
+    Query(q): Query<OidcCallbackQuery>,
+) -> Response {
+    let Some(mgr) = &state.oidc else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Html(render_callback_html(
+                false,
+                "未启用 OIDC 登录",
+                "服务器未配置 Authentik / OIDC 参数。",
+            )),
+        )
+            .into_response();
+    };
+
+    match mgr
+        .handle_callback(
+            &state.store,
+            q.code.as_deref(),
+            q.state.as_deref(),
+            q.error.as_deref(),
+            q.error_description.as_deref(),
+        )
+        .await
+    {
+        Ok(email) => (
+            StatusCode::OK,
+            Html(render_callback_html(
+                true,
+                "登录成功",
+                &format!("已通过 SSO 登录为 {email}，可以关闭此页面并返回 JotLite。"),
+            )),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Html(render_callback_html(false, "登录失败", &err)),
+        )
+            .into_response(),
+    }
+}
+
+async fn oidc_poll(
+    State(state): State<AppState>,
+    Path(flow_id): Path<String>,
+) -> Result<Json<OidcPollResponse>, ApiError> {
+    let Some(mgr) = &state.oidc else {
+        return Err(ApiError::BadRequest(
+            "OIDC login is not configured on this server".to_string(),
+        ));
+    };
+    Ok(Json(mgr.poll(&flow_id)))
+}
+
+// ----------------------------------------------------------------------------
+// Public Note Sharing Endpoints (P5)
+// ----------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct ListSharesQuery {
+    note_id: Option<String>,
+}
+
+async fn list_shares(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Query(q): Query<ListSharesQuery>,
+) -> Result<Json<Vec<ShareInfo>>, ApiError> {
+    let note_id = match q.note_id.as_deref().filter(|s| !s.is_empty()) {
+        Some(raw) => Some(JotId::from_str(raw).map_err(|e| ApiError::BadRequest(e.to_string()))?),
+        None => None,
+    };
+    let shares = state
+        .store
+        .list_shares(&auth.user.id, note_id)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    Ok(Json(shares))
+}
+
+async fn create_share(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Json(req): Json<CreateShareRequest>,
+) -> Result<Json<ShareInfo>, ApiError> {
+    let share_id = match state
+        .store
+        .find_share_id_for_note(&auth.user.id, req.note_id)
+        .map_err(|e| ApiError::Internal(e.to_string()))?
+    {
+        Some(existing) => existing,
+        None => {
+            let mut bytes = [0u8; 12];
+            rand::rngs::OsRng.fill_bytes(&mut bytes);
+            URL_SAFE_NO_PAD.encode(bytes)
+        }
+    };
+
+    let (rendered_html, has_math, has_mermaid) = render_shared_markdown(&share_id, &req.body_md);
+
+    let mut resources = Vec::with_capacity(req.resources.len());
+    for res in req.resources {
+        let decoded = STANDARD.decode(res.data_base64.trim()).map_err(|e| {
+            ApiError::BadRequest(format!("invalid base64 for resource {}: {e}", res.id))
+        })?;
+        resources.push(ShareResourceData {
+            id: res.id,
+            filename: res.filename,
+            mime: res.mime,
+            bytes: decoded,
+        });
+    }
+
+    let expires_at = req
+        .expires_in_secs
+        .filter(|secs| *secs > 0)
+        .map(|secs| now_ms().saturating_add(secs.saturating_mul(1000)));
+
+    let info = state
+        .store
+        .upsert_share(
+            &auth.user.id,
+            &share_id,
+            req.note_id,
+            &req.title,
+            &req.body_md,
+            &rendered_html,
+            has_math,
+            has_mermaid,
+            expires_at,
+            &resources,
+        )
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    Ok(Json(info))
+}
+
+async fn delete_share(
+    State(state): State<AppState>,
+    auth: AuthUser,
+    Path(share_id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    state
+        .store
+        .delete_share(&auth.user.id, &share_id)
+        .map_err(|e| match e {
+            ServerDbError::NotFound(m) => ApiError::NotFound(m),
+            other => ApiError::Internal(other.to_string()),
+        })?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn public_share_page(
+    State(state): State<AppState>,
+    Path(share_id): Path<String>,
+) -> Response {
+    match state.store.get_public_share(&share_id) {
+        Ok(record) => (StatusCode::OK, Html(render_public_share_page(&record))).into_response(),
+        Err(_) => (StatusCode::NOT_FOUND, Html(render_not_found_page())).into_response(),
+    }
+}
+
+async fn public_share_resource(
+    State(state): State<AppState>,
+    Path((share_id, raw_res_id)): Path<(String, String)>,
+) -> Response {
+    let Ok(res_id) = JotId::from_str(&raw_res_id) else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    match state.store.get_public_share_resource(&share_id, res_id) {
+        Ok((_filename, mime, bytes)) => {
+            let ct = HeaderValue::from_str(&mime)
+                .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+            (
+                StatusCode::OK,
+                [
+                    (CONTENT_TYPE, ct),
+                    (X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff")),
+                    (
+                        CONTENT_SECURITY_POLICY,
+                        HeaderValue::from_static("default-src 'none'; sandbox"),
+                    ),
+                ],
+                Bytes::from(bytes),
+            )
+                .into_response()
+        }
+        Err(_) => StatusCode::NOT_FOUND.into_response(),
+    }
 }
 
 async fn login(

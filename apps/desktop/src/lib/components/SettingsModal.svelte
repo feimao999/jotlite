@@ -1,7 +1,8 @@
 <script lang="ts">
+  import { onDestroy, onMount } from 'svelte';
   import { open } from '@tauri-apps/plugin-dialog';
   import * as api from '../api';
-  import type { AppSettings, E2eeStatus } from '../types';
+  import type { AppSettings, AuthProvidersResponse, ClipperStatus, E2eeStatus } from '../types';
 
   interface Props {
     settings: AppSettings;
@@ -31,6 +32,17 @@
   let syncInterval = $state(300);
   let theme = $state<'system' | 'light' | 'dark'>('system');
   let locale = $state<'zh-CN' | 'en-US'>('zh-CN');
+  let clipperEnabled = $state(true);
+  let clipperPort = $state(41184);
+  let clipperToken = $state('');
+  let clipperStatus = $state<ClipperStatus | null>(null);
+  let clipperCopyMsg = $state('');
+
+  // Authentik / OIDC state
+  let authProviders = $state<AuthProvidersResponse | null>(null);
+  let oidcPolling = $state(false);
+  let oidcPollTimer: ReturnType<typeof setInterval> | undefined;
+  let providerCheckTimer: ReturnType<typeof setTimeout> | undefined;
 
   // E2EE form fields
   let e2eePass = $state('');
@@ -49,7 +61,121 @@
     syncInterval = settings.sync_interval_secs;
     theme = settings.theme;
     locale = settings.locale;
+    clipperEnabled = settings.clipper_enabled;
+    clipperPort = settings.clipper_port;
+    clipperToken = settings.clipper_token;
   });
+
+  function stopOidcPolling() {
+    if (oidcPollTimer) {
+      clearInterval(oidcPollTimer);
+      oidcPollTimer = undefined;
+    }
+    oidcPolling = false;
+  }
+
+  async function probeAuthProviders(url: string) {
+    const trimmed = url.trim();
+    if (!trimmed.startsWith('http://') && !trimmed.startsWith('https://')) {
+      authProviders = null;
+      return;
+    }
+    try {
+      authProviders = await api.getAuthProviders(trimmed);
+    } catch {
+      authProviders = null;
+    }
+  }
+
+  onMount(() => {
+    void (async () => {
+      try {
+        clipperStatus = await api.getClipperStatus();
+      } catch {
+        clipperStatus = null;
+      }
+      if (settings.server_url) {
+        await probeAuthProviders(settings.server_url);
+      }
+    })();
+  });
+
+  onDestroy(() => {
+    stopOidcPolling();
+    clearTimeout(providerCheckTimer);
+  });
+
+  async function handleOidcLogin() {
+    const url = serverUrl.trim();
+    if (!url) return;
+    busy = true;
+    feedback = '';
+    isError = false;
+    try {
+      const started = await api.oidcStartLogin(url);
+      await api.openExternalUrl(started.auth_url);
+      oidcPolling = true;
+      feedback = t('oidc.waiting');
+
+      oidcPollTimer = setInterval(async () => {
+        try {
+          const res = await api.oidcPollLogin(url, started.flow_id);
+          if (res.status === 'completed') {
+            stopOidcPolling();
+            const fresh = await api.getSettings();
+            onSettingsUpdated(fresh);
+            feedback = t('settings.loginSuccess');
+            onLoginCompleted();
+          } else if (res.status === 'expired') {
+            stopOidcPolling();
+            isError = true;
+            feedback = t('oidc.expired');
+          } else if (res.status === 'error') {
+            stopOidcPolling();
+            isError = true;
+            feedback = res.message;
+          }
+        } catch (err) {
+          stopOidcPolling();
+          isError = true;
+          feedback = String(err);
+        }
+      }, 1500);
+    } catch (err) {
+      isError = true;
+      feedback = String(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleCopyClipperToken() {
+    if (!clipperToken) return;
+    try {
+      await navigator.clipboard.writeText(clipperToken);
+      clipperCopyMsg = t('clipper.tokenCopied');
+      setTimeout(() => {
+        clipperCopyMsg = '';
+      }, 2000);
+    } catch {
+      clipperCopyMsg = t('share.copyFailed');
+    }
+  }
+
+  async function handleRegenerateClipperToken() {
+    busy = true;
+    try {
+      const fresh = await api.regenerateClipperToken();
+      onSettingsUpdated(fresh);
+      clipperToken = fresh.clipper_token;
+      feedback = t('settings.saved');
+    } catch (err) {
+      isError = true;
+      feedback = String(err);
+    } finally {
+      busy = false;
+    }
+  }
 
   async function handleLogin() {
     busy = true;
@@ -98,8 +224,16 @@
         sync_interval_secs: Math.max(30, Number(syncInterval) || 300),
         theme,
         locale,
+        clipper_enabled: clipperEnabled,
+        clipper_port: Math.max(1024, Math.min(65535, Number(clipperPort) || 41184)),
+        clipper_token: clipperToken,
       });
       onSettingsUpdated(updated);
+      try {
+        clipperStatus = await api.getClipperStatus();
+      } catch {
+        // ignore
+      }
       feedback = t('settings.saved');
     } catch (err) {
       isError = true;
@@ -297,6 +431,12 @@
             type="url"
             bind:value={serverUrl}
             placeholder={t('settings.serverUrlPlaceholder')}
+            oninput={() => {
+              clearTimeout(providerCheckTimer);
+              providerCheckTimer = setTimeout(() => {
+                void probeAuthProviders(serverUrl);
+              }, 450);
+            }}
           />
         </label>
 
@@ -321,10 +461,25 @@
               placeholder={t('settings.passwordPlaceholder')}
             />
           </label>
-          <div class="row-right">
+          <div class="row-right btn-row">
+            {#if authProviders?.oidc.enabled}
+              {#if oidcPolling}
+                <button class="btn-outline" onclick={stopOidcPolling}>
+                  {t('oidc.cancel')}
+                </button>
+              {:else}
+                <button
+                  class="btn-outline"
+                  disabled={busy || !serverUrl.trim()}
+                  onclick={() => void handleOidcLogin()}
+                >
+                  🔐 {t('oidc.loginBtn', { name: authProviders.oidc.display_name ?? 'OIDC' })}
+                </button>
+              {/if}
+            {/if}
             <button
               class="btn-primary"
-              disabled={busy || !serverUrl.trim() || !email.trim() || !password}
+              disabled={busy || oidcPolling || !serverUrl.trim() || !email.trim() || !password}
               onclick={handleLogin}
             >
               {t('settings.login')}
@@ -438,6 +593,51 @@
           <button class="btn-outline" disabled={busy} onclick={handleExportMarkdown}>
             📤 {t('settings.exportMarkdown')}
           </button>
+        </div>
+      </section>
+
+      <section class="group">
+        <h3>📎 {t('clipper.section')}</h3>
+
+        {#if clipperStatus}
+          <div class="status-pill">
+            {#if clipperStatus.running}
+              🟢 {t('clipper.statusRunning', { port: clipperStatus.port })}
+            {:else if clipperStatus.error}
+              ⚠ {clipperStatus.error}
+            {:else}
+              ⚪ {t('clipper.statusStopped')}
+            {/if}
+          </div>
+        {/if}
+
+        <label class="checkbox-field">
+          <input type="checkbox" bind:checked={clipperEnabled} />
+          <span>{t('clipper.enable')}</span>
+        </label>
+
+        <label class="field">
+          <span>{t('clipper.port')}</span>
+          <input type="number" min="1024" max="65535" bind:value={clipperPort} />
+        </label>
+
+        <div class="field">
+          <span>{t('clipper.token')}</span>
+          <div class="token-row">
+            <input type="text" readonly value={clipperToken} class="mono-input" />
+            <button type="button" class="btn-outline" onclick={() => void handleCopyClipperToken()}>
+              {t('clipper.copyToken')}
+            </button>
+            <button
+              type="button"
+              class="btn-outline"
+              disabled={busy}
+              onclick={() => void handleRegenerateClipperToken()}
+            >
+              {t('clipper.regenerate')}
+            </button>
+          </div>
+          <span class="copy-hint" role="status">{clipperCopyMsg}</span>
         </div>
       </section>
 
@@ -592,6 +792,33 @@
   .field input,
   .field select {
     padding: 7px 10px;
+  }
+
+  .checkbox-field {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .token-row {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+
+  .mono-input {
+    flex: 1;
+    min-width: 160px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+  }
+
+  .copy-hint {
+    min-height: 16px;
+    font-size: 12px;
+    color: var(--accent);
   }
 
   .logged-in-bar {

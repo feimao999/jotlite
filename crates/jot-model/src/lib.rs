@@ -573,7 +573,7 @@ pub struct LoginRequest {
 }
 
 /// Login response body (`POST /api/sessions`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionResponse {
     pub token: String,
     pub user_id: String,
@@ -708,6 +708,106 @@ impl Default for SyncInfo {
             master_keys: Vec::new(),
         }
     }
+}
+
+// ============================================================================
+// P5: Authentik / OIDC Authentication & Public Note Sharing DTOs
+// ============================================================================
+
+/// Advertised authentication methods from `GET /api/auth/providers`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthProvidersResponse {
+    pub password: bool,
+    pub oidc: OidcProviderInfo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OidcProviderInfo {
+    pub enabled: bool,
+    #[serde(default)]
+    pub display_name: Option<String>,
+}
+
+/// Response from `POST /api/auth/oidc/start`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OidcStartResponse {
+    pub flow_id: String,
+    pub auth_url: String,
+    pub expires_at: i64,
+}
+
+/// Polling status from `GET /api/auth/oidc/poll/{flow_id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum OidcPollResponse {
+    Pending,
+    Completed { session: SessionResponse },
+    Expired,
+    Error { message: String },
+}
+
+/// Embedded attachment payload uploaded alongside a public note share.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedResourceUpload {
+    pub id: JotId,
+    pub filename: String,
+    pub mime: String,
+    /// Standard base64-encoded binary content.
+    pub data_base64: String,
+}
+
+/// Request body for `POST /api/shares` to publish or refresh a public note snapshot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateShareRequest {
+    pub note_id: JotId,
+    pub title: String,
+    pub body_md: String,
+    #[serde(default)]
+    pub expires_in_secs: Option<i64>,
+    #[serde(default)]
+    pub resources: Vec<SharedResourceUpload>,
+}
+
+/// Metadata returned for a published note share.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareInfo {
+    pub share_id: String,
+    pub note_id: JotId,
+    pub title: String,
+    /// Relative public URL path on the server (e.g. `/s/<share_id>`).
+    pub url_path: String,
+    pub created: i64,
+    pub updated: i64,
+    #[serde(default)]
+    pub expires_at: Option<i64>,
+}
+
+/// Extracts unique Joplin-style `:/<id>` resource/note IDs referenced in Markdown links.
+pub fn extract_joplin_link_ids(markdown: &str) -> Vec<JotId> {
+    let bytes = markdown.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'(' && i + 3 < bytes.len() && bytes[i + 1] == b':' && bytes[i + 2] == b'/' {
+            let start = i + 3;
+            let mut end = start;
+            while end < bytes.len() && (bytes[end].is_ascii_hexdigit() || bytes[end] == b'-') {
+                end += 1;
+            }
+            if end - start >= 32 {
+                if let Ok(id) = JotId::from_str(&markdown[start..end]) {
+                    if !out.contains(&id) {
+                        out.push(id);
+                    }
+                }
+            }
+            i = end;
+            continue;
+        }
+        let ch = markdown[i..].chars().next().unwrap();
+        i += ch.len_utf8();
+    }
+    out
 }
 
 #[cfg(test)]

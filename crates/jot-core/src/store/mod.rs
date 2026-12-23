@@ -40,6 +40,12 @@ pub struct AppSettings {
     pub theme: String,
     #[serde(default = "default_locale")]
     pub locale: String,
+    #[serde(default = "default_clipper_enabled")]
+    pub clipper_enabled: bool,
+    #[serde(default = "default_clipper_port")]
+    pub clipper_port: u16,
+    #[serde(default)]
+    pub clipper_token: String,
 }
 
 fn default_sync_interval() -> u64 {
@@ -54,6 +60,14 @@ fn default_locale() -> String {
     "zh-CN".to_string()
 }
 
+fn default_clipper_enabled() -> bool {
+    true
+}
+
+fn default_clipper_port() -> u16 {
+    41184
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -63,6 +77,9 @@ impl Default for AppSettings {
             sync_interval_secs: default_sync_interval(),
             theme: default_theme(),
             locale: default_locale(),
+            clipper_enabled: default_clipper_enabled(),
+            clipper_port: default_clipper_port(),
+            clipper_token: String::new(),
         }
     }
 }
@@ -351,6 +368,38 @@ impl Store {
         upsert_note_tx(&tx, &note)?;
         mark_dirty_tx(&tx, note.id, ItemType::Note, false)?;
         tx.commit()?;
+        Ok(note)
+    }
+
+    /// Creates a note imported from Web Clipper with optional `source_url`, todo flag, and tags.
+    pub fn create_clipped_note(
+        &self,
+        parent_id: Option<JotId>,
+        title: impl Into<String>,
+        body: impl Into<String>,
+        source_url: Option<String>,
+        is_todo: bool,
+        tags: &[String],
+    ) -> CoreResult<Note> {
+        let mut note = Note::new(parent_id, title, body);
+        note.source_url = source_url.filter(|s| !s.trim().is_empty());
+        note.is_todo = is_todo;
+
+        {
+            let mut conn = self.lock()?;
+            let tx = conn.transaction()?;
+            upsert_note_tx(&tx, &note)?;
+            mark_dirty_tx(&tx, note.id, ItemType::Note, false)?;
+            tx.commit()?;
+        }
+
+        for raw_tag in tags {
+            let trimmed = raw_tag.trim();
+            if !trimmed.is_empty() {
+                let _ = self.add_tag_to_note(note.id, trimmed)?;
+            }
+        }
+
         Ok(note)
     }
 

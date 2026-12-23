@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use futures::stream::{self, StreamExt};
 use jot_model::{
-    BatchItemResult, BatchOp, BatchRequest, BatchResponse, ChangeKind, DeltaChange, DeltaResponse,
-    GetItemResponse, ItemEnvelope, ItemType, JotId, LoginRequest, SessionResponse, SyncInfo,
+    AuthProvidersResponse, BatchItemResult, BatchOp, BatchRequest, BatchResponse, ChangeKind,
+    CreateShareRequest, DeltaChange, DeltaResponse, GetItemResponse, ItemEnvelope, ItemType, JotId,
+    LoginRequest, OidcPollResponse, OidcStartResponse, SessionResponse, ShareInfo, SyncInfo,
 };
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -103,6 +104,150 @@ impl SyncClient {
         resp.json::<SessionResponse>()
             .await
             .map_err(|e| CoreError::Sync(format!("invalid login response: {e}")))
+    }
+
+    /// Queries enabled authentication providers (`GET /api/auth/providers`).
+    pub async fn get_auth_providers(base_url: &str) -> CoreResult<AuthProvidersResponse> {
+        let normalized = base_url.trim_end_matches('/');
+        if normalized.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "server URL cannot be empty".to_string(),
+            ));
+        }
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .map_err(|e| CoreError::Sync(format!("HTTP client error: {e}")))?;
+
+        let resp = http
+            .get(format!("{normalized}/api/auth/providers"))
+            .send()
+            .await
+            .map_err(|e| CoreError::Sync(format!("GET /api/auth/providers failed: {e}")))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(CoreError::Sync(format!(
+                "GET /api/auth/providers failed ({status}): {text}"
+            )));
+        }
+        resp.json::<AuthProvidersResponse>()
+            .await
+            .map_err(|e| CoreError::Sync(format!("invalid auth providers response: {e}")))
+    }
+
+    /// Starts an Authentik/OIDC login flow (`POST /api/auth/oidc/start`).
+    pub async fn oidc_start(base_url: &str) -> CoreResult<OidcStartResponse> {
+        let normalized = base_url.trim_end_matches('/');
+        if normalized.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "server URL cannot be empty".to_string(),
+            ));
+        }
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|e| CoreError::Sync(format!("HTTP client error: {e}")))?;
+
+        let resp = http
+            .post(format!("{normalized}/api/auth/oidc/start"))
+            .send()
+            .await
+            .map_err(|e| CoreError::Sync(format!("POST /api/auth/oidc/start failed: {e}")))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(CoreError::Sync(format!(
+                "OIDC start failed ({status}): {text}"
+            )));
+        }
+        resp.json::<OidcStartResponse>()
+            .await
+            .map_err(|e| CoreError::Sync(format!("invalid OIDC start response: {e}")))
+    }
+
+    /// Polls an in-flight OIDC login (`GET /api/auth/oidc/poll/{flow_id}`).
+    pub async fn oidc_poll(base_url: &str, flow_id: &str) -> CoreResult<OidcPollResponse> {
+        let normalized = base_url.trim_end_matches('/');
+        if normalized.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "server URL cannot be empty".to_string(),
+            ));
+        }
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|e| CoreError::Sync(format!("HTTP client error: {e}")))?;
+
+        let resp = http
+            .get(format!("{normalized}/api/auth/oidc/poll/{flow_id}"))
+            .send()
+            .await
+            .map_err(|e| CoreError::Sync(format!("GET /api/auth/oidc/poll failed: {e}")))?;
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(CoreError::Sync(format!(
+                "OIDC poll failed ({status}): {text}"
+            )));
+        }
+        resp.json::<OidcPollResponse>()
+            .await
+            .map_err(|e| CoreError::Sync(format!("invalid OIDC poll response: {e}")))
+    }
+
+    /// Publishes or refreshes a public note snapshot (`POST /api/shares`).
+    pub async fn create_share(&self, req: &CreateShareRequest) -> CoreResult<ShareInfo> {
+        let resp = self
+            .http
+            .post(format!("{}/api/shares", self.base_url))
+            .header("X-API-AUTH", &self.token)
+            .json(req)
+            .send()
+            .await
+            .map_err(|e| CoreError::Sync(format!("POST /api/shares failed: {e}")))?;
+        self.parse_json_response(resp).await
+    }
+
+    /// Lists active public note shares for the authenticated user (`GET /api/shares`).
+    pub async fn list_shares(&self, note_id: Option<JotId>) -> CoreResult<Vec<ShareInfo>> {
+        let url = match note_id {
+            Some(id) => format!("{}/api/shares?note_id={}", self.base_url, id.to_hex()),
+            None => format!("{}/api/shares", self.base_url),
+        };
+        let resp = self
+            .http
+            .get(url)
+            .header("X-API-AUTH", &self.token)
+            .send()
+            .await
+            .map_err(|e| CoreError::Sync(format!("GET /api/shares failed: {e}")))?;
+        self.parse_json_response(resp).await
+    }
+
+    /// Revokes a published note share (`DELETE /api/shares/{share_id}`).
+    pub async fn delete_share(&self, share_id: &str) -> CoreResult<()> {
+        let resp = self
+            .http
+            .delete(format!("{}/api/shares/{share_id}", self.base_url))
+            .header("X-API-AUTH", &self.token)
+            .send()
+            .await
+            .map_err(|e| CoreError::Sync(format!("DELETE /api/shares/{share_id} failed: {e}")))?;
+        if resp.status() == StatusCode::UNAUTHORIZED {
+            return Err(CoreError::Unauthorized);
+        }
+        if resp.status() == StatusCode::NOT_FOUND || resp.status().is_success() {
+            return Ok(());
+        }
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        Err(CoreError::Sync(format!(
+            "DELETE /api/shares/{share_id} failed ({status}): {body}"
+        )))
     }
 
     /// Revokes the current session token on the server (`DELETE /api/sessions/current`).

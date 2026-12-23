@@ -6,8 +6,10 @@
 #   3. Create user:    docker compose -f deploy/docker-compose.example.yml exec jot-server /jot-server user add you@example.com
 #
 # Note:
-#   `/api` routes bypass Authentik forward-auth because JotLite clients authenticate directly
-#   using `POST /api/sessions` and the `X-API-AUTH` session header (Authentik OIDC is planned for P5).
+#   - `/api` bypasses Authentik forward-auth because JotLite clients authenticate via
+#     `X-API-AUTH` (obtained either by password login or Authentik OIDC SSO below).
+#   - `/s` bypasses Authentik forward-auth so publicly shared note links (`/s/<id>`)
+#     can be opened directly by external visitors.
 
 services:
   jot-server:
@@ -24,6 +26,13 @@ services:
       JOT_SESSION_TTL_DAYS: "90"
       JOT_MAX_BODY_MB: "50"
       RUST_LOG: "info"
+      # Optional: Authentik OIDC SSO (redirect URI in Authentik: https://notes.example.com/api/auth/oidc/callback)
+      # JOT_OIDC_ISSUER: "https://auth.example.com/application/o/jotlite/"
+      # JOT_OIDC_CLIENT_ID: "your-authentik-client-id"
+      # JOT_OIDC_CLIENT_SECRET: "your-authentik-client-secret"
+      # JOT_OIDC_PUBLIC_BASE_URL: "https://notes.example.com"
+      # JOT_OIDC_DISPLAY_NAME: "Authentik SSO"
+      # JOT_OIDC_AUTO_PROVISION: "true"
     volumes:
       - jot_data:/data
     networks:
@@ -32,8 +41,8 @@ services:
       - "traefik.enable=true"
       - "traefik.http.services.jotlite.loadbalancer.server.port=22300"
 
-      # Higher-priority router for `/api` (no Authentik middleware; client uses X-API-AUTH)
-      - "traefik.http.routers.jotlite-api.rule=Host(`notes.example.com`) && PathPrefix(`/api`)"
+      # Higher-priority router for `/api` and public note shares `/s` (no Authentik forward-auth)
+      - "traefik.http.routers.jotlite-api.rule=Host(`notes.example.com`) && (PathPrefix(`/api`) || PathPrefix(`/s`))"
       - "traefik.http.routers.jotlite-api.entrypoints=websecure"
       - "traefik.http.routers.jotlite-api.tls=true"
       - "traefik.http.routers.jotlite-api.tls.certresolver=letsencrypt"

@@ -4,9 +4,11 @@
   import Sidebar from './lib/components/Sidebar.svelte';
   import NoteList from './lib/components/NoteList.svelte';
   import CodeMirrorEditor from './lib/components/CodeMirrorEditor.svelte';
+  import WysiwygEditor from './lib/components/WysiwygEditor.svelte';
   import MarkdownPreview from './lib/components/MarkdownPreview.svelte';
   import SettingsModal from './lib/components/SettingsModal.svelte';
   import HistoryModal from './lib/components/HistoryModal.svelte';
+  import ShareModal from './lib/components/ShareModal.svelte';
   import * as api from './lib/api';
   import { translate } from './i18n';
   import type {
@@ -51,6 +53,7 @@
   let syncStatusText = $state('');
   let showSettings = $state(false);
   let showHistory = $state(false);
+  let showShare = $state(false);
   let isMobile = $state(false);
   let mobilePane = $state<'sidebar' | 'list' | 'editor'>('list');
   let mobileFileInput: HTMLInputElement | undefined = $state();
@@ -63,7 +66,7 @@
     active_key_checksum: null,
     master_key_count: 0,
   });
-  let editorRef: { insertAtCursor: (s: string) => void } | undefined = $state();
+  let editorRef: { insertAtCursor: (s: string) => void | Promise<void> } | undefined = $state();
 
   let settings = $state<AppSettings>({
     server_url: '',
@@ -72,6 +75,9 @@
     sync_interval_secs: 300,
     theme: 'system',
     locale: 'zh-CN',
+    clipper_enabled: true,
+    clipper_port: 41184,
+    clipper_token: '',
   });
 
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
@@ -205,7 +211,7 @@
   function handleBodyChange(nextBody: string) {
     editBody = nextBody;
     scheduleSave();
-    if (editorMode !== 'edit') {
+    if (editorMode === 'split' || editorMode === 'preview') {
       if (renderTimer) clearTimeout(renderTimer);
       renderTimer = setTimeout(() => {
         void updatePreview(nextBody);
@@ -550,6 +556,7 @@
 
   onMount(() => {
     let unlisten: (() => void) | undefined;
+    let unlistenClipper: (() => void) | undefined;
     const mq = window.matchMedia('(max-width: 820px)');
     const syncMobile = () => {
       isMobile = mq.matches;
@@ -569,6 +576,10 @@
       if (!isMobile && notes.length > 0 && !selectedNoteId) {
         await selectNote(notes[0].id, false);
       }
+
+      unlistenClipper = await api.onClipperNoteCreated(() => {
+        void refreshAll(true);
+      });
 
       unlisten = await api.onSyncProgress((progress) => {
         switch (progress.stage) {
@@ -603,6 +614,7 @@
     return () => {
       mq.removeEventListener('change', syncMobile);
       unlisten?.();
+      unlistenClipper?.();
     };
   });
 </script>
@@ -796,6 +808,17 @@
               🕒
             </button>
 
+            <button
+              class="tool-btn"
+              title={t('editor.share')}
+              onclick={async () => {
+                await flushPendingSave();
+                showShare = true;
+              }}
+            >
+              🔗
+            </button>
+
             {#if !isMobile}
               <button
                 class="tool-btn"
@@ -821,6 +844,12 @@
                   {t('editor.mode.split')}
                 </button>
               {/if}
+              <button
+                class={{ active: editorMode === 'wysiwyg' }}
+                onclick={() => handleModeChange('wysiwyg')}
+              >
+                {t('editor.mode.wysiwyg')}
+              </button>
               <button
                 class={{ active: editorMode === 'preview' }}
                 onclick={() => handleModeChange('preview')}
@@ -873,6 +902,22 @@
       </div>
 
       <div class={['editor-workspace', { split: editorMode === 'split' }]}>
+        {#if editorMode === 'wysiwyg'}
+          <div class="pane-col editor-col">
+            <WysiwygEditor
+              bind:this={editorRef}
+              noteId={activeNote.id}
+              value={editBody}
+              {rendered}
+              dropHint={t('editor.dropHint')}
+              {t}
+              onChange={handleBodyChange}
+              onSaveShortcut={() => void flushPendingSave()}
+              onAttachFiles={handleAttachDroppedOrPastedFiles}
+            />
+          </div>
+        {/if}
+
         {#if editorMode === 'edit' || editorMode === 'split'}
           <div class="pane-col editor-col">
             <CodeMirrorEditor
@@ -934,6 +979,18 @@
       if (activeNote) void selectNote(activeNote.id);
       void refreshAll(true);
     }}
+  />
+{/if}
+
+{#if showShare && activeNote}
+  <ShareModal
+    noteId={activeNote.id}
+    noteTitle={editTitle}
+    serverUrl={settings.server_url}
+    loggedIn={Boolean(settings.auth_token)}
+    {e2eeStatus}
+    {t}
+    onClose={() => (showShare = false)}
   />
 {/if}
 

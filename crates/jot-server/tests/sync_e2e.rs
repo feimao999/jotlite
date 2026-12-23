@@ -2,9 +2,14 @@
 
 use std::sync::Arc;
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use jot_core::{NoteUpdate, Store, SyncClient, CONFLICTS_FOLDER_TITLE};
-use jot_model::{ItemEnvelope, JotId, Note, NoteSort, SyncInfo};
-use jot_server::{build_router, AppState, Config, ServerStore};
+use jot_model::{
+    CreateShareRequest, ItemEnvelope, JotId, Note, NoteSort, OidcPollResponse,
+    SharedResourceUpload, SyncInfo,
+};
+use jot_server::{build_router, AppState, Config, OidcConfig, ServerStore};
 use reqwest::StatusCode;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
@@ -16,6 +21,10 @@ struct TestServer {
 }
 
 async fn spawn_test_server() -> TestServer {
+    spawn_test_server_with_oidc(None).await
+}
+
+async fn spawn_test_server_with_oidc(oidc: Option<OidcConfig>) -> TestServer {
     let dir = TempDir::new().unwrap();
     let cfg = Config {
         listen: "127.0.0.1:0".to_string(),
@@ -23,16 +32,12 @@ async fn spawn_test_server() -> TestServer {
         session_ttl_days: 30,
         max_body_mb: 16,
         cors_origin: None,
+        oidc,
     };
     let store = Arc::new(
         ServerStore::open(&cfg.db_path(), &cfg.blobs_dir(), cfg.session_ttl_days).unwrap(),
     );
-    let app = build_router(
-        AppState {
-            store: store.clone(),
-        },
-        &cfg,
-    );
+    let app = build_router(AppState::new(store.clone(), &cfg), &cfg);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
 
@@ -506,4 +511,219 @@ async fn dual_client_e2ee_sync_encrypts_items_blobs_and_revisions() {
         store_c.get_note(note.id).unwrap().unwrap().title,
         "绝密终稿"
     );
+}
+
+#[tokio::test]
+async fn public_note_sharing_renders_html_resources_and_supports_revocation() {
+    let srv = spawn_test_server().await;
+    srv.store
+        .create_user("sharer@example.com", "share-pass-123")
+        .unwrap();
+
+    let sess = SyncClient::login(&srv.base_url, "sharer@example.com", "share-pass-123")
+        .await
+        .unwrap();
+    let client = SyncClient::new(&srv.base_url, &sess.token).unwrap();
+
+    let note_id = JotId::new();
+    let res_id = JotId::new();
+    let img_bytes = b"\x89PNG\r\n\x1a\nfake-png-bytes".to_vec();
+
+    let body_md = format!(
+        "# 公开文档\n\n内嵌图片：![示意图](:/{})\n\n<script>alert('xss')</script>\n\n- [x] 已完成",
+        res_id.to_hex()
+    );
+
+    let created = client
+        .create_share(&CreateShareRequest {
+            note_id,
+            title: "公开分享测试".to_string(),
+            body_md,
+            expires_in_secs: Some(3600),
+            resources: vec![SharedResourceUpload {
+                id: res_id,
+                filename: "diagram.png".to_string(),
+                mime: "image/png".to_string(),
+                data_base64: STANDARD.encode(&img_bytes),
+            }],
+        })
+        .await
+        .unwrap();
+
+    assert!(created.url_path.starts_with("/s/"));
+    assert!(created.expires_at.is_some());
+
+    // Public reading page accessible without auth header, sanitizes XSS, rewrites image URL.
+    let http = reqwest::Client::new();
+    let page_resp = http
+        .get(format!("{}{}", srv.base_url, created.url_path))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page_resp.status(), StatusCode::OK);
+    let html = page_resp.text().await.unwrap();
+    assert!(html.contains("公开分享测试"));
+    assert!(html.contains(&format!("/s/{}/r/{}", created.share_id, res_id.to_hex())));
+    assert!(!html.contains("<script>alert"));
+
+    // Embedded resource accessible without auth and carries security headers.
+    let res_resp = http
+        .get(format!(
+            "{}/s/{}/r/{}",
+            srv.base_url,
+            created.share_id,
+            res_id.to_hex()
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res_resp.status(), StatusCode::OK);
+    assert_eq!(
+        res_resp
+            .headers()
+            .get("content-type")
+            .unwrap()
+            .to_str()
+            .unwrap(),
+        "image/png"
+    );
+    assert_eq!(
+        res_resp.bytes().await.unwrap().as_ref(),
+        img_bytes.as_slice()
+    );
+
+    // Listing shares returns the active share; revoking makes public page return 404.
+    let list = client.list_shares(Some(note_id)).await.unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].share_id, created.share_id);
+
+    client.delete_share(&created.share_id).await.unwrap();
+    let after_revoke = http
+        .get(format!("{}{}", srv.base_url, created.url_path))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(after_revoke.status(), StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn oidc_pkce_login_flow_provisions_user_and_issues_session() {
+    use axum::routing::{get, post};
+    use axum::{Json, Router};
+
+    // Spin up a minimal mock Authentik OIDC provider locally.
+    let mock_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = mock_listener.local_addr().unwrap();
+    let mock_base = format!("http://{mock_addr}");
+    let mock_base_for_disc = mock_base.clone();
+
+    let mock_app = Router::new()
+        .route(
+            "/.well-known/openid-configuration",
+            get(move || {
+                let base = mock_base_for_disc.clone();
+                async move {
+                    Json(serde_json::json!({
+                        "issuer": base,
+                        "authorization_endpoint": format!("{base}/authorize"),
+                        "token_endpoint": format!("{base}/token"),
+                        "userinfo_endpoint": format!("{base}/userinfo"),
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/token",
+            post(|| async {
+                Json(serde_json::json!({
+                    "access_token": "mock-access-token-xyz",
+                    "token_type": "Bearer"
+                }))
+            }),
+        )
+        .route(
+            "/userinfo",
+            get(|| async {
+                Json(serde_json::json!({
+                    "sub": "authentik-user-001",
+                    "email": "sso-user@example.com",
+                    "preferred_username": "sso-user"
+                }))
+            }),
+        );
+
+    tokio::spawn(async move {
+        axum::serve(mock_listener, mock_app).await.unwrap();
+    });
+
+    let srv = spawn_test_server_with_oidc(Some(OidcConfig {
+        issuer: mock_base,
+        client_id: "jotlite-client".to_string(),
+        client_secret: Some("jotlite-secret".to_string()),
+        public_base_url: "http://127.0.0.1:22300".to_string(),
+        display_name: "Authentik".to_string(),
+        scopes: "openid email profile".to_string(),
+        auto_provision: true,
+    }))
+    .await;
+
+    // 1. Discover providers
+    let providers = SyncClient::get_auth_providers(&srv.base_url).await.unwrap();
+    assert!(providers.password);
+    assert!(providers.oidc.enabled);
+    assert_eq!(providers.oidc.display_name.as_deref(), Some("Authentik"));
+
+    // 2. Start OIDC login flow -> pending on poll
+    let started = SyncClient::oidc_start(&srv.base_url).await.unwrap();
+    assert!(started.auth_url.contains("code_challenge_method=S256"));
+    assert_eq!(
+        SyncClient::oidc_poll(&srv.base_url, &started.flow_id)
+            .await
+            .unwrap(),
+        OidcPollResponse::Pending
+    );
+
+    // Extract `state` parameter from auth_url and invoke server callback like Authentik would.
+    let state_param = started
+        .auth_url
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("state="))
+        .unwrap()
+        .to_string();
+
+    let http = reqwest::Client::new();
+    let cb = http
+        .get(format!(
+            "{}/api/auth/oidc/callback?code=auth-code-123&state={state_param}",
+            srv.base_url
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cb.status(), StatusCode::OK);
+    let cb_html = cb.text().await.unwrap();
+    assert!(cb_html.contains("sso-user@example.com"));
+
+    // 3. Poll returns completed session and immediately consumes the flow.
+    let completed = SyncClient::oidc_poll(&srv.base_url, &started.flow_id)
+        .await
+        .unwrap();
+    let session = match completed {
+        OidcPollResponse::Completed { session } => session,
+        other => panic!("expected Completed, got {other:?}"),
+    };
+    assert_eq!(session.email, "sso-user@example.com");
+
+    // Re-polling the consumed flow returns Expired.
+    assert_eq!(
+        SyncClient::oidc_poll(&srv.base_url, &started.flow_id)
+            .await
+            .unwrap(),
+        OidcPollResponse::Expired
+    );
+
+    // 4. Returned session token works for normal sync API calls!
+    let client = SyncClient::new(&srv.base_url, &session.token).unwrap();
+    let info = client.get_info().await.unwrap();
+    assert_eq!(info.version, 1);
 }

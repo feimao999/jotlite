@@ -3,7 +3,9 @@
 pub mod api;
 pub mod config;
 pub mod db;
+pub mod oidc;
+pub mod shares;
 
 pub use api::{build_router, AppState};
-pub use config::Config;
+pub use config::{Config, OidcConfig};
 pub use db::ServerStore;

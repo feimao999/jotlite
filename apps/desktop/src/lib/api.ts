@@ -2,6 +2,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   AppSettings,
+  AuthProvidersResponse,
+  ClipperStatus,
   E2eeStatus,
   ExportReport,
   FolderSummary,
@@ -9,12 +11,15 @@ import type {
   Note,
   NoteSort,
   NoteSummary,
+  OidcPollResponse,
+  OidcStartResponse,
   RenderedMarkdown,
   Resource,
   ResourceBlobDto,
   Revision,
   RevisionSummary,
   SearchHit,
+  ShareInfo,
   SyncProgress,
   SyncReport,
   Tag,
@@ -303,4 +308,59 @@ export async function onSyncProgress(
   return listen<SyncProgress>('sync-progress', (event) => {
     handler(event.payload);
   });
+}
+
+// Web Clipper (P5)
+export async function getClipperStatus(): Promise<ClipperStatus> {
+  return invoke<ClipperStatus>('clipper_status');
+}
+
+export async function regenerateClipperToken(): Promise<AppSettings> {
+  return invoke<AppSettings>('regenerate_clipper_token');
+}
+
+export async function onClipperNoteCreated(handler: (note: Note) => void): Promise<UnlistenFn> {
+  return listen<Note>('clipper-note-created', (event) => {
+    handler(event.payload);
+  });
+}
+
+// Authentik / OIDC Login (P5)
+export async function getAuthProviders(serverUrl: string): Promise<AuthProvidersResponse> {
+  return invoke<AuthProvidersResponse>('get_auth_providers', { serverUrl });
+}
+
+export async function oidcStartLogin(serverUrl: string): Promise<OidcStartResponse> {
+  return invoke<OidcStartResponse>('oidc_start_login', { serverUrl });
+}
+
+export async function oidcPollLogin(
+  serverUrl: string,
+  flowId: string,
+): Promise<OidcPollResponse> {
+  return invoke<OidcPollResponse>('oidc_poll_login', { serverUrl, flowId });
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  try {
+    await invoke<void>('open_external_url', { url });
+  } catch {
+    window.open(url, '_blank', 'noopener,noreferrer');
+  }
+}
+
+// Public Note Sharing (P5)
+export async function shareNote(
+  noteId: string,
+  expiresInSecs: number | null = null,
+): Promise<ShareInfo> {
+  return invoke<ShareInfo>('share_note', { noteId, expiresInSecs });
+}
+
+export async function listNoteShares(noteId: string | null = null): Promise<ShareInfo[]> {
+  return invoke<ShareInfo[]>('list_note_shares', { noteId });
+}
+
+export async function unshareNote(shareId: string): Promise<void> {
+  return invoke<void>('unshare_note', { shareId });
 }

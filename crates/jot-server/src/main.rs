@@ -75,7 +75,7 @@ async fn main() -> anyhow::Result<()> {
 
     match cli.command.unwrap_or(Command::Serve) {
         Command::Serve => {
-            let state = AppState { store };
+            let state = AppState::new(store, &cfg);
             let app = build_router(state, &cfg);
             let listener = TcpListener::bind(&cfg.listen)
                 .await

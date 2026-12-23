@@ -2,9 +2,12 @@
 
 低资源占用的跨平台笔记系统（功能思路对标 Joplin），核心与服务端使用 **Rust** 编写，桌面端与移动端共享同一套 **Tauri 2 + Svelte 5 + CodeMirror 6** 代码库（支持 Windows / Linux / Android）。
 
-## 特性（P1 + P2 + P3 + P4）
+## 特性（P1 + P2 + P3 + P4 + P5）
 
-- **单文件低占用服务端（`jot-server`）**：Axum + SQLite（WAL）+ 本地文件存储 + Argon2id 账号认证 + 乐观并发增量同步协议（`If-Match` / `rev` + `delta` + `batch` + `/api/blobs` 附件流式传输）；开启 E2EE 后服务端仅存不可读密文。
+- **单文件低占用服务端（`jot-server`）**：
+  - Axum + SQLite（WAL）+ 本地文件存储 + Argon2id 账号认证 + **Authentik / 标准 OIDC（PKCE S256）单点登录**（支持首次登录自动建号）
+  - 乐观并发增量同步协议（`If-Match` / `rev` + `delta` + `batch` + `/api/blobs` 附件流式传输）；开启 E2EE 后服务端仅存不可读密文
+  - **公开笔记分享页（`/s/{share_id}`）**：显式明文快照发布、支持链接有效期与撤销、内嵌附件直出（`/s/{share_id}/r/{res_id}`），KaTeX / Mermaid 按需加载，普通分享页纯 HTML+CSS 零 JS
 - **Rust 客户端核心（`jot-core`）**：
   - 本地 SQLite + FTS5（`trigram` 分词 + 中文 1–2 字短词回退）全文检索
   - 列表只加载标题与摘要，正文按需加载以降低内存占用
@@ -15,7 +18,8 @@
   - **Joplin 迁移与导出**：支持导入 Joplin `.jex` 备份、只读直连迁移 Joplin `database.sqlite` + `resources/`，以及导出嵌套目录结构的 Markdown + `_resources/`
   - 双向增量同步引擎：批量上传、附件二进制流同步、并发拉取（4 并发）、412 冲突自动保留本地副本、带防抖（10s）与退避的自动后台同步
 - **跨平台轻量客户端（`apps/desktop` — Windows / Linux / Android）**：
-  - 桌面端三栏布局（嵌套笔记本树 / 待办 / 冲突 / 回收站 / 标签 | 虚拟滚动笔记列表 | CodeMirror 6 编辑 / 分栏 / 预览 + 图片粘贴与拖拽上传 + 历史版本弹窗 + E2EE 锁定/解锁条）
+  - 桌面端三栏布局 + **四种编辑视图（编辑 / 分栏 / 所见即所得 WYSIWYG / 预览）** + 图片粘贴与拖拽上传 + 历史版本弹窗 + 公开分享弹窗 + E2EE 锁定/解锁条
+  - **本地 Web Clipper 端口服务（`127.0.0.1:41184`）** + **Manifest V3 Chrome / Edge / Firefox 浏览器剪藏扩展（`apps/clipper`）**，支持正文简化、选中内容、完整页面与书签剪藏以及右键菜单快捷剪藏
   - 移动端自适应单栏导航（`<= 820px` 自动切换笔记本抽屉 / 笔记列表 / 编辑器视图，适配安全区 `safe-area-inset` 与移动端文件/相册上传）
   - KaTeX 与 Mermaid 仅在笔记中实际出现时按需懒加载，内置简体中文 / English 双语字典与深浅色主题
   - Linux 原生 `.deb`（~6.5 MB）与 `.AppImage` 打包，Android 基于 Tauri 2 Mobile 复用同一份 `jot-core` 与前端 UI
@@ -25,11 +29,12 @@
 ```text
 jotlite/
 ├─ crates/
-│  ├─ jot-model/       # 共享模型（Note/Folder/Tag/Resource/Revision）与 v1 同步协议 DTO
+│  ├─ jot-model/       # 共享模型（Note/Folder/Tag/Resource/Revision）与 v1 同步/分享/OIDC DTO
 │  ├─ jot-core/        # SQLite+FTS5 存储、E2EE、历史版本、Markdown 渲染、迁移与同步引擎
-│  └─ jot-server/      # Axum 服务端二进制与用户管理 CLI
+│  └─ jot-server/      # Axum 服务端二进制（同步 API、公开分享页、Authentik OIDC 与用户 CLI）
 ├─ apps/
-│  └─ desktop/         # Tauri 2 + Svelte 5 + CodeMirror 6 客户端（Windows / Linux / Android）
+│  ├─ desktop/         # Tauri 2 + Svelte 5 + CodeMirror 6 + WYSIWYG 客户端 + 本地 Clipper 服务
+│  └─ clipper/         # Manifest V3 Chrome / Edge / Firefox Web Clipper 浏览器扩展
 ├─ deploy/             # scratch 静态编译 Dockerfile、Traefik+Authentik compose 示例
 └─ docs/               # 同步协议说明（docs/sync-protocol.md）
 ```

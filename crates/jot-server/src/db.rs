@@ -8,7 +8,8 @@ use argon2::password_hash::rand_core::OsRng;
 use argon2::password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString};
 use argon2::Argon2;
 use jot_model::{
-    now_ms, ChangeKind, DeltaChange, DeltaResponse, ItemEnvelope, ItemType, JotId, SyncInfo,
+    now_ms, ChangeKind, DeltaChange, DeltaResponse, ItemEnvelope, ItemType, JotId, ShareInfo,
+    SyncInfo,
 };
 use rand::RngCore;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -71,6 +72,41 @@ CREATE TABLE IF NOT EXISTS blobs (
     updated   INTEGER NOT NULL,
     PRIMARY KEY(user_id, id)
 );
+
+CREATE TABLE IF NOT EXISTS oidc_identities (
+    issuer  TEXT NOT NULL,
+    sub     TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    PRIMARY KEY(issuer, sub)
+);
+
+CREATE INDEX IF NOT EXISTS idx_oidc_user ON oidc_identities(user_id);
+
+CREATE TABLE IF NOT EXISTS shares (
+    share_id      TEXT PRIMARY KEY,
+    user_id       TEXT NOT NULL,
+    note_id       TEXT NOT NULL,
+    title         TEXT NOT NULL,
+    body_md       TEXT NOT NULL,
+    rendered_html TEXT NOT NULL,
+    has_math      INTEGER NOT NULL DEFAULT 0,
+    has_mermaid   INTEGER NOT NULL DEFAULT 0,
+    created       INTEGER NOT NULL,
+    updated       INTEGER NOT NULL,
+    expires_at    INTEGER
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_shares_user_note ON shares(user_id, note_id);
+
+CREATE TABLE IF NOT EXISTS share_resources (
+    share_id    TEXT NOT NULL,
+    resource_id TEXT NOT NULL,
+    filename    TEXT NOT NULL,
+    mime        TEXT NOT NULL,
+    blob_path   TEXT NOT NULL,
+    PRIMARY KEY(share_id, resource_id)
+);
 "#;
 
 #[derive(Debug, Error)]
@@ -124,6 +160,27 @@ pub struct PutOutcome {
 pub struct DeleteOutcome {
     pub id: JotId,
     pub rev: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct PublicShareRecord {
+    pub share_id: String,
+    pub note_id: JotId,
+    pub title: String,
+    pub rendered_html: String,
+    pub has_math: bool,
+    pub has_mermaid: bool,
+    pub created: i64,
+    pub updated: i64,
+    pub expires_at: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ShareResourceData {
+    pub id: JotId,
+    pub filename: String,
+    pub mime: String,
+    pub bytes: Vec<u8>,
 }
 
 pub struct ServerStore {
@@ -247,6 +304,12 @@ impl ServerStore {
             return Err(ServerDbError::NotFound(format!("user {email_norm}")));
         };
         tx.execute("DELETE FROM sessions WHERE user_id = ?1", [&uid])?;
+        tx.execute("DELETE FROM oidc_identities WHERE user_id = ?1", [&uid])?;
+        tx.execute(
+            "DELETE FROM share_resources WHERE share_id IN (SELECT share_id FROM shares WHERE user_id = ?1)",
+            [&uid],
+        )?;
+        tx.execute("DELETE FROM shares WHERE user_id = ?1", [&uid])?;
         tx.execute("DELETE FROM items WHERE user_id = ?1", [&uid])?;
         tx.execute("DELETE FROM changes WHERE user_id = ?1", [&uid])?;
         tx.execute("DELETE FROM user_info WHERE user_id = ?1", [&uid])?;
@@ -342,6 +405,376 @@ impl ServerStore {
         let conn = self.lock()?;
         conn.execute("DELETE FROM sessions WHERE token = ?1", [token])?;
         Ok(())
+    }
+
+    /// Authenticates or auto-provisions a user coming from an OIDC provider (e.g. Authentik),
+    /// binding `(issuer, sub)` to the local user account and issuing a regular session token.
+    pub fn authenticate_oidc(
+        &self,
+        issuer: &str,
+        sub: &str,
+        email: &str,
+        auto_provision: bool,
+    ) -> DbResult<(UserRecord, String, i64)> {
+        let email_norm = email.trim().to_lowercase();
+        let now = now_ms();
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        // 1. Existing OIDC identity mapping
+        let mapped_user: Option<(String, String, i64)> = tx
+            .query_row(
+                "SELECT u.id, u.email, u.created
+                 FROM oidc_identities oi
+                 JOIN users u ON u.id = oi.user_id
+                 WHERE oi.issuer = ?1 AND oi.sub = ?2",
+                params![issuer, sub],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+
+        let user = if let Some((id, stored_email, created)) = mapped_user {
+            UserRecord {
+                id,
+                email: stored_email,
+                created,
+            }
+        } else {
+            // 2. Match existing user by email, or auto-provision if enabled.
+            let by_email: Option<(String, String, i64)> = tx
+                .query_row(
+                    "SELECT id, email, created FROM users WHERE email = ?1",
+                    [&email_norm],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+
+            let user = if let Some((id, stored_email, created)) = by_email {
+                UserRecord {
+                    id,
+                    email: stored_email,
+                    created,
+                }
+            } else if auto_provision {
+                let id = Uuid::new_v4().simple().to_string();
+                // Non-PHC placeholder ensures password login fails until explicitly set via CLI.
+                tx.execute(
+                    "INSERT INTO users(id, email, pw_hash, created) VALUES (?1, ?2, '!oidc-only', ?3)",
+                    params![id, email_norm, now],
+                )?;
+                UserRecord {
+                    id,
+                    email: email_norm,
+                    created: now,
+                }
+            } else {
+                return Err(ServerDbError::Unauthorized);
+            };
+
+            tx.execute(
+                "INSERT OR REPLACE INTO oidc_identities(issuer, sub, user_id, created)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![issuer, sub, user.id, now],
+            )?;
+            user
+        };
+
+        let mut token_bytes = [0u8; 32];
+        OsRng.fill_bytes(&mut token_bytes);
+        let token = hex::encode(token_bytes);
+        let expires = now.saturating_add(self.session_ttl_ms);
+
+        tx.execute(
+            "INSERT INTO sessions(token, user_id, expires) VALUES (?1, ?2, ?3)",
+            params![token, user.id, expires],
+        )?;
+        tx.commit()?;
+
+        Ok((user, token, expires))
+    }
+
+    // ------------------------------------------------------------------------
+    // Public Note Shares (P5)
+    // ------------------------------------------------------------------------
+
+    /// Looks up the existing `share_id` for `(user_id, note_id)` if the note is already shared.
+    pub fn find_share_id_for_note(
+        &self,
+        user_id: &str,
+        note_id: JotId,
+    ) -> DbResult<Option<String>> {
+        let conn = self.lock()?;
+        let found: Option<String> = conn
+            .query_row(
+                "SELECT share_id FROM shares WHERE user_id = ?1 AND note_id = ?2",
+                params![user_id, note_id.to_hex()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(found)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn upsert_share(
+        &self,
+        user_id: &str,
+        share_id: &str,
+        note_id: JotId,
+        title: &str,
+        body_md: &str,
+        rendered_html: &str,
+        has_math: bool,
+        has_mermaid: bool,
+        expires_at: Option<i64>,
+        resources: &[ShareResourceData],
+    ) -> DbResult<ShareInfo> {
+        let now = now_ms();
+        let note_hex = note_id.to_hex();
+
+        // Persist embedded resource snapshots on disk under `blobs_dir/shares/{share_id}/{res_id}`.
+        let mut written_resources = Vec::with_capacity(resources.len());
+        for res in resources {
+            let res_hex = res.id.to_hex();
+            let rel_path = PathBuf::from("shares").join(share_id).join(&res_hex);
+            let full_path = self.blobs_dir.join(&rel_path);
+            write_atomic(&full_path, &res.bytes)?;
+            written_resources.push((
+                res_hex,
+                res.filename.clone(),
+                res.mime.clone(),
+                rel_path.to_string_lossy().to_string(),
+            ));
+        }
+
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        let existing_created: Option<i64> = tx
+            .query_row(
+                "SELECT created FROM shares WHERE share_id = ?1 AND user_id = ?2",
+                params![share_id, user_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let created = existing_created.unwrap_or(now);
+
+        tx.execute(
+            "INSERT INTO shares(share_id, user_id, note_id, title, body_md, rendered_html, has_math, has_mermaid, created, updated, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(share_id) DO UPDATE SET
+                title = excluded.title,
+                body_md = excluded.body_md,
+                rendered_html = excluded.rendered_html,
+                has_math = excluded.has_math,
+                has_mermaid = excluded.has_mermaid,
+                updated = excluded.updated,
+                expires_at = excluded.expires_at",
+            params![
+                share_id,
+                user_id,
+                note_hex,
+                title,
+                body_md,
+                rendered_html,
+                if has_math { 1i64 } else { 0i64 },
+                if has_mermaid { 1i64 } else { 0i64 },
+                created,
+                now,
+                expires_at,
+            ],
+        )?;
+
+        tx.execute(
+            "DELETE FROM share_resources WHERE share_id = ?1",
+            [share_id],
+        )?;
+        for (res_hex, filename, mime, rel_str) in written_resources {
+            tx.execute(
+                "INSERT INTO share_resources(share_id, resource_id, filename, mime, blob_path)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![share_id, res_hex, filename, mime, rel_str],
+            )?;
+        }
+
+        tx.commit()?;
+
+        Ok(ShareInfo {
+            share_id: share_id.to_string(),
+            note_id,
+            title: title.to_string(),
+            url_path: format!("/s/{share_id}"),
+            created,
+            updated: now,
+            expires_at,
+        })
+    }
+
+    pub fn list_shares(&self, user_id: &str, note_id: Option<JotId>) -> DbResult<Vec<ShareInfo>> {
+        let conn = self.lock()?;
+        let mut out = Vec::new();
+        if let Some(nid) = note_id {
+            let mut stmt = conn.prepare(
+                "SELECT share_id, note_id, title, created, updated, expires_at
+                 FROM shares WHERE user_id = ?1 AND note_id = ?2 ORDER BY updated DESC",
+            )?;
+            let rows = stmt.query_map(params![user_id, nid.to_hex()], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, Option<i64>>(5)?,
+                ))
+            })?;
+            for row in rows {
+                let (share_id, note_hex, title, created, updated, expires_at) = row?;
+                out.push(ShareInfo {
+                    url_path: format!("/s/{share_id}"),
+                    share_id,
+                    note_id: JotId::from_str(&note_hex)?,
+                    title,
+                    created,
+                    updated,
+                    expires_at,
+                });
+            }
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT share_id, note_id, title, created, updated, expires_at
+                 FROM shares WHERE user_id = ?1 ORDER BY updated DESC",
+            )?;
+            let rows = stmt.query_map([user_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, Option<i64>>(5)?,
+                ))
+            })?;
+            for row in rows {
+                let (share_id, note_hex, title, created, updated, expires_at) = row?;
+                out.push(ShareInfo {
+                    url_path: format!("/s/{share_id}"),
+                    share_id,
+                    note_id: JotId::from_str(&note_hex)?,
+                    title,
+                    created,
+                    updated,
+                    expires_at,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn delete_share(&self, user_id: &str, share_id: &str) -> DbResult<()> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let affected = tx.execute(
+            "DELETE FROM shares WHERE share_id = ?1 AND user_id = ?2",
+            params![share_id, user_id],
+        )?;
+        if affected == 0 {
+            return Err(ServerDbError::NotFound(format!("share {share_id}")));
+        }
+        tx.execute(
+            "DELETE FROM share_resources WHERE share_id = ?1",
+            [share_id],
+        )?;
+        tx.commit()?;
+
+        let dir = self.blobs_dir.join("shares").join(share_id);
+        if dir.exists() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+        Ok(())
+    }
+
+    pub fn get_public_share(&self, share_id: &str) -> DbResult<PublicShareRecord> {
+        struct ShareRow {
+            note_hex: String,
+            title: String,
+            rendered_html: String,
+            has_math: i64,
+            has_mermaid: i64,
+            created: i64,
+            updated: i64,
+            expires_at: Option<i64>,
+        }
+
+        let conn = self.lock()?;
+        let row: Option<ShareRow> = conn
+            .query_row(
+                "SELECT note_id, title, rendered_html, has_math, has_mermaid, created, updated, expires_at
+                 FROM shares WHERE share_id = ?1",
+                [share_id],
+                |r| {
+                    Ok(ShareRow {
+                        note_hex: r.get(0)?,
+                        title: r.get(1)?,
+                        rendered_html: r.get(2)?,
+                        has_math: r.get(3)?,
+                        has_mermaid: r.get(4)?,
+                        created: r.get(5)?,
+                        updated: r.get(6)?,
+                        expires_at: r.get(7)?,
+                    })
+                },
+            )
+            .optional()?;
+
+        let Some(r) = row else {
+            return Err(ServerDbError::NotFound(format!("share {share_id}")));
+        };
+
+        if let Some(exp) = r.expires_at {
+            if exp <= now_ms() {
+                return Err(ServerDbError::NotFound(format!("share {share_id} expired")));
+            }
+        }
+
+        Ok(PublicShareRecord {
+            share_id: share_id.to_string(),
+            note_id: JotId::from_str(&r.note_hex)?,
+            title: r.title,
+            rendered_html: r.rendered_html,
+            has_math: r.has_math != 0,
+            has_mermaid: r.has_mermaid != 0,
+            created: r.created,
+            updated: r.updated,
+            expires_at: r.expires_at,
+        })
+    }
+
+    pub fn get_public_share_resource(
+        &self,
+        share_id: &str,
+        resource_id: JotId,
+    ) -> DbResult<(String, String, Vec<u8>)> {
+        // Ensure share still exists and is not expired.
+        let _ = self.get_public_share(share_id)?;
+
+        let row: Option<(String, String, String)> = {
+            let conn = self.lock()?;
+            conn.query_row(
+                "SELECT filename, mime, blob_path
+                 FROM share_resources WHERE share_id = ?1 AND resource_id = ?2",
+                params![share_id, resource_id.to_hex()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?
+        };
+
+        let Some((filename, mime, rel_path)) = row else {
+            return Err(ServerDbError::NotFound(format!(
+                "share resource {share_id}/{resource_id}"
+            )));
+        };
+        let bytes = std::fs::read(self.blobs_dir.join(rel_path))?;
+        Ok((filename, mime, bytes))
     }
 
     // ------------------------------------------------------------------------

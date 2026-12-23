@@ -5,7 +5,7 @@ export type NoteSort =
   | 'title_asc'
   | 'title_desc';
 
-export type EditorMode = 'edit' | 'split' | 'preview';
+export type EditorMode = 'edit' | 'split' | 'preview' | 'wysiwyg';
 
 export type SidebarFilter =
   | { kind: 'all' }
@@ -159,6 +159,49 @@ export interface AppSettings {
   sync_interval_secs: number;
   theme: 'system' | 'light' | 'dark';
   locale: 'zh-CN' | 'en-US';
+  clipper_enabled: boolean;
+  clipper_port: number;
+  clipper_token: string;
+}
+
+export interface ClipperStatus {
+  enabled: boolean;
+  running: boolean;
+  port: number;
+  error: string | null;
+}
+
+export interface AuthProvidersResponse {
+  password: boolean;
+  oidc: {
+    enabled: boolean;
+    display_name: string | null;
+  };
+}
+
+export interface OidcStartResponse {
+  flow_id: string;
+  auth_url: string;
+  expires_at: number;
+}
+
+export type OidcPollResponse =
+  | { status: 'pending' }
+  | {
+      status: 'completed';
+      session: { token: string; user_id: string; email: string; expires_at: number };
+    }
+  | { status: 'expired' }
+  | { status: 'error'; message: string };
+
+export interface ShareInfo {
+  share_id: string;
+  note_id: string;
+  title: string;
+  url_path: string;
+  created: number;
+  updated: number;
+  expires_at: number | null;
 }
 
 export interface SyncReport {

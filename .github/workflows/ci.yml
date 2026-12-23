@@ -182,3 +182,30 @@ jobs:
           path: apps/desktop/src-tauri/gen/android/app/build/outputs/apk/**/*.apk
           retention-days: 7
           if-no-files-found: error
+
+  web-clipper:
+    name: Web Clipper (Chrome & Firefox MV3)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Validate & build Chrome + Firefox extensions
+        run: |
+          node --check apps/clipper/lib/client.js
+          node --check apps/clipper/lib/extract.js
+          node --check apps/clipper/background/service-worker.js
+          node --check apps/clipper/popup/popup.js
+          node apps/clipper/build.mjs
+          (cd apps/clipper/dist/chrome && zip -r ../../jotlite-web-clipper-chrome-mv3.zip .)
+          (cd apps/clipper/dist/firefox && zip -r ../../jotlite-web-clipper-firefox-mv3.xpi .)
+      - name: Upload Web Clipper packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: jotlite-web-clipper-mv3
+          path: |
+            apps/clipper/jotlite-web-clipper-chrome-mv3.zip
+            apps/clipper/jotlite-web-clipper-firefox-mv3.xpi
+          retention-days: 7
+          if-no-files-found: error

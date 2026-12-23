@@ -5,6 +5,54 @@ use std::path::{Path, PathBuf};
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct OidcConfig {
+    /// OIDC issuer URL (e.g. `https://auth.example.com/application/o/jotlite/`).
+    #[serde(default)]
+    pub issuer: String,
+    #[serde(default)]
+    pub client_id: String,
+    #[serde(default)]
+    pub client_secret: Option<String>,
+    /// Public base URL of this jot-server instance (e.g. `https://notes.example.com`),
+    /// used to construct `{public_base_url}/api/auth/oidc/callback`.
+    #[serde(default)]
+    pub public_base_url: String,
+    #[serde(default = "default_oidc_display_name")]
+    pub display_name: String,
+    #[serde(default = "default_oidc_scopes")]
+    pub scopes: String,
+    #[serde(default = "default_oidc_auto_provision")]
+    pub auto_provision: bool,
+}
+
+fn default_oidc_display_name() -> String {
+    "Authentik SSO".to_string()
+}
+
+fn default_oidc_scopes() -> String {
+    "openid email profile".to_string()
+}
+
+fn default_oidc_auto_provision() -> bool {
+    true
+}
+
+impl OidcConfig {
+    pub fn is_enabled(&self) -> bool {
+        !self.issuer.trim().is_empty()
+            && !self.client_id.trim().is_empty()
+            && !self.public_base_url.trim().is_empty()
+    }
+
+    pub fn redirect_uri(&self) -> String {
+        format!(
+            "{}/api/auth/oidc/callback",
+            self.public_base_url.trim_end_matches('/')
+        )
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     #[serde(default = "default_listen")]
@@ -17,6 +65,8 @@ pub struct Config {
     pub max_body_mb: usize,
     #[serde(default)]
     pub cors_origin: Option<String>,
+    #[serde(default)]
+    pub oidc: Option<OidcConfig>,
 }
 
 fn default_listen() -> String {
@@ -43,6 +93,7 @@ impl Default for Config {
             session_ttl_days: default_session_ttl_days(),
             max_body_mb: default_max_body_mb(),
             cors_origin: None,
+            oidc: None,
         }
     }
 }
@@ -87,6 +138,60 @@ impl Config {
         if let Ok(cors) = std::env::var("JOT_CORS_ORIGIN") {
             if !cors.trim().is_empty() {
                 cfg.cors_origin = Some(cors);
+            }
+        }
+
+        // OIDC environment overrides (Authentik or any standard OIDC provider)
+        let env_issuer = std::env::var("JOT_OIDC_ISSUER").ok();
+        let env_client_id = std::env::var("JOT_OIDC_CLIENT_ID").ok();
+        let env_client_secret = std::env::var("JOT_OIDC_CLIENT_SECRET").ok();
+        let env_public_url = std::env::var("JOT_OIDC_PUBLIC_BASE_URL").ok();
+        let env_display_name = std::env::var("JOT_OIDC_DISPLAY_NAME").ok();
+        let env_scopes = std::env::var("JOT_OIDC_SCOPES").ok();
+        let env_auto_prov = std::env::var("JOT_OIDC_AUTO_PROVISION").ok();
+
+        if env_issuer.is_some()
+            || env_client_id.is_some()
+            || env_client_secret.is_some()
+            || env_public_url.is_some()
+            || env_display_name.is_some()
+            || env_scopes.is_some()
+            || env_auto_prov.is_some()
+        {
+            let oidc = cfg.oidc.get_or_insert_with(|| OidcConfig {
+                issuer: String::new(),
+                client_id: String::new(),
+                client_secret: None,
+                public_base_url: String::new(),
+                display_name: default_oidc_display_name(),
+                scopes: default_oidc_scopes(),
+                auto_provision: default_oidc_auto_provision(),
+            });
+            if let Some(v) = env_issuer.filter(|s| !s.trim().is_empty()) {
+                oidc.issuer = v;
+            }
+            if let Some(v) = env_client_id.filter(|s| !s.trim().is_empty()) {
+                oidc.client_id = v;
+            }
+            if let Some(v) = env_client_secret.filter(|s| !s.trim().is_empty()) {
+                oidc.client_secret = Some(v);
+            }
+            if let Some(v) = env_public_url.filter(|s| !s.trim().is_empty()) {
+                oidc.public_base_url = v;
+            }
+            if let Some(v) = env_display_name.filter(|s| !s.trim().is_empty()) {
+                oidc.display_name = v;
+            }
+            if let Some(v) = env_scopes.filter(|s| !s.trim().is_empty()) {
+                oidc.scopes = v;
+            }
+            if let Some(v) = env_auto_prov {
+                let low = v.trim().to_ascii_lowercase();
+                if matches!(low.as_str(), "0" | "false" | "no") {
+                    oidc.auto_provision = false;
+                } else if matches!(low.as_str(), "1" | "true" | "yes") {
+                    oidc.auto_provision = true;
+                }
             }
         }
 

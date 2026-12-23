@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>JotLite Web Clipper</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="header">
+      <div class="brand">
+        <img src="../icons/icon-48.png" alt="" width="20" height="20" />
+        <h1>JotLite 剪藏</h1>
+      </div>
+      <span id="conn-badge" class="badge">检测中…</span>
+    </header>
+
+    <main class="content">
+      <form id="clip-form" class="form">
+        <label class="field">
+          <span>笔记标题</span>
+          <input id="note-title" type="text" required placeholder="输入笔记标题…" />
+        </label>
+
+        <div class="row">
+          <label class="field flex-1">
+            <span>剪藏模式</span>
+            <select id="clip-mode">
+              <option value="article">正文简化（Markdown）</option>
+              <option value="selection">当前选中内容</option>
+              <option value="full">完整页面</option>
+              <option value="bookmark">仅书签链接</option>
+            </select>
+          </label>
+
+          <label class="field flex-1">
+            <span>目标笔记本</span>
+            <select id="folder-select">
+              <option value="">默认笔记本</option>
+            </select>
+          </label>
+        </div>
+
+        <label class="field">
+          <span>标签（逗号分隔）</span>
+          <input id="tags-input" type="text" list="known-tags" placeholder="例如：阅读, 技术" />
+          <datalist id="known-tags"></datalist>
+        </label>
+
+        <label class="check-row">
+          <input id="is-todo" type="checkbox" />
+          <span>保存为待办事项</span>
+        </label>
+
+        <button id="clip-btn" type="submit" class="btn-primary">剪藏到 JotLite</button>
+      </form>
+
+      <div id="status-box" class="status" role="status"></div>
+
+      <details id="settings-panel" class="settings">
+        <summary>连接设置（端口与 Token）</summary>
+        <div class="settings-body">
+          <label class="field">
+            <span>桌面端监听端口</span>
+            <input id="cfg-port" type="number" min="1024" max="65535" value="41184" />
+          </label>
+          <label class="field">
+            <span>Clipper Token（在 JotLite 设置中复制）</span>
+            <input id="cfg-token" type="password" placeholder="粘贴 48 位 Token…" />
+          </label>
+          <div class="settings-actions">
+            <button id="save-cfg-btn" type="button" class="btn-outline">保存并重连</button>
+          </div>
+        </div>
+      </details>
+    </main>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

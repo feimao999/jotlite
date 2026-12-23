@@ -166,3 +166,23 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: JotLite-${{ github.ref_name }}-android-arm64.apk
+
+  web-clipper:
+    name: Package Web Clipper Extensions (Chrome & Firefox MV3)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build & Package Chrome ZIP and Firefox XPI
+        run: |
+          node apps/clipper/build.mjs
+          (cd apps/clipper/dist/chrome && zip -r "../../../../JotLite-${{ github.ref_name }}-web-clipper-chrome-mv3.zip" .)
+          (cd apps/clipper/dist/firefox && zip -r "../../../../JotLite-${{ github.ref_name }}-web-clipper-firefox-mv3.xpi" .)
+      - name: Upload Web Clipper packages to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            JotLite-${{ github.ref_name }}-web-clipper-chrome-mv3.zip
+            JotLite-${{ github.ref_name }}-web-clipper-firefox-mv3.xpi
