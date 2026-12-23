@@ -1,6 +1,8 @@
 //! JotLite client core: local SQLite+FTS5 storage, Markdown rendering,
-//! incremental sync, Joplin importers (JEX & SQLite), and Markdown export.
+//! Argon2id+AES-256-GCM E2EE, note revision history, incremental sync,
+//! Joplin importers (JEX & SQLite), and Markdown export.
 
+pub mod crypto;
 pub mod export;
 pub mod import;
 pub mod render;
@@ -33,6 +35,10 @@ pub enum CoreError {
     InvalidInput(String),
     #[error("unauthorized: invalid or expired session token")]
     Unauthorized,
+    #[error("E2EE_LOCKED: master key {0} is locked; enter passphrase to unlock")]
+    E2eeLocked(String),
+    #[error("crypto error: {0}")]
+    Crypto(String),
     #[error("sync error: {0}")]
     Sync(String),
     #[error("internal error: {0}")]

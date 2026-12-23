@@ -41,6 +41,9 @@ toml = "0.8"
 tempfile = "3"
 futures = "0.3"
 tar = "0.4"
+aes-gcm = "0.10"
+base64 = "0.22"
+zeroize = { version = "1", features = ["derive"] }
 
 [profile.release]
 opt-level = "s"

@@ -2,6 +2,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   AppSettings,
+  E2eeStatus,
   ExportReport,
   FolderSummary,
   ImportReport,
@@ -11,6 +12,8 @@ import type {
   RenderedMarkdown,
   Resource,
   ResourceBlobDto,
+  Revision,
+  RevisionSummary,
   SearchHit,
   SyncProgress,
   SyncReport,
@@ -214,6 +217,51 @@ export async function exportAllMd(
   folderId: string | null = null,
 ): Promise<ExportReport> {
   return invoke<ExportReport>('export_all_md_cmd', { outputDir, folderId });
+}
+
+// Note Revision History (P3)
+export async function listRevisions(noteId: string): Promise<RevisionSummary[]> {
+  return invoke<RevisionSummary[]>('list_revisions', { noteId });
+}
+
+export async function getRevision(id: string): Promise<Revision | null> {
+  return invoke<Revision | null>('get_revision', { id });
+}
+
+export async function createRevisionSnapshot(noteId: string): Promise<Revision> {
+  return invoke<Revision>('create_revision_snapshot', { noteId });
+}
+
+export async function restoreRevision(id: string): Promise<Note> {
+  return invoke<Note>('restore_revision', { id });
+}
+
+// End-to-End Encryption (P3)
+export async function getE2eeStatus(): Promise<E2eeStatus> {
+  return invoke<E2eeStatus>('e2ee_status');
+}
+
+export async function enableE2ee(passphrase: string): Promise<E2eeStatus> {
+  return invoke<E2eeStatus>('enable_e2ee', { passphrase });
+}
+
+export async function unlockE2ee(passphrase: string): Promise<E2eeStatus> {
+  return invoke<E2eeStatus>('unlock_e2ee', { passphrase });
+}
+
+export async function lockE2ee(): Promise<E2eeStatus> {
+  return invoke<E2eeStatus>('lock_e2ee');
+}
+
+export async function changeE2eePassphrase(
+  oldPassphrase: string,
+  newPassphrase: string,
+): Promise<E2eeStatus> {
+  return invoke<E2eeStatus>('change_e2ee_passphrase', { oldPassphrase, newPassphrase });
+}
+
+export async function disableE2ee(): Promise<E2eeStatus> {
+  return invoke<E2eeStatus>('disable_e2ee');
 }
 
 // Search, Render, Settings, Auth & Sync

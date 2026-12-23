@@ -10,8 +10,9 @@ use jot_core::{
     AppSettings, NoteUpdate, RenderedMarkdown, Store, SyncClient, SyncProgress, SyncReport,
 };
 use jot_model::{
-    ExportReport, Folder, FolderSummary, ImportReport, JotId, Note, NoteSort, NoteSummary,
-    Resource, SearchHit, Tag, TagSummary, TrashedNoteSummary,
+    E2eeStatus, ExportReport, Folder, FolderSummary, ImportReport, JotId, Note, NoteSort,
+    NoteSummary, Resource, Revision, RevisionSummary, SearchHit, Tag, TagSummary,
+    TrashedNoteSummary,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -535,6 +536,114 @@ fn export_all_md_cmd(
 }
 
 // ============================================================================
+// Note Revision History (P3)
+// ============================================================================
+
+#[tauri::command]
+fn list_revisions(
+    state: State<'_, DesktopState>,
+    note_id: String,
+) -> Result<Vec<RevisionSummary>, String> {
+    let nid = parse_id(&note_id)?;
+    state.store.list_revisions(nid).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn get_revision(state: State<'_, DesktopState>, id: String) -> Result<Option<Revision>, String> {
+    let rid = parse_id(&id)?;
+    state.store.get_revision(rid).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn create_revision_snapshot(
+    state: State<'_, DesktopState>,
+    note_id: String,
+) -> Result<Revision, String> {
+    let nid = parse_id(&note_id)?;
+    let rev = state
+        .store
+        .create_revision_snapshot(nid)
+        .map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(rev)
+}
+
+#[tauri::command]
+fn restore_revision(state: State<'_, DesktopState>, id: String) -> Result<Note, String> {
+    let rid = parse_id(&id)?;
+    let note = state
+        .store
+        .restore_revision(rid)
+        .map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(note)
+}
+
+// ============================================================================
+// End-to-End Encryption (P3: Argon2id + AES-256-GCM)
+// ============================================================================
+
+#[tauri::command]
+fn e2ee_status(state: State<'_, DesktopState>) -> Result<E2eeStatus, String> {
+    state.store.e2ee_status().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn enable_e2ee(
+    state: State<'_, DesktopState>,
+    passphrase: String,
+) -> Result<E2eeStatus, String> {
+    let store = state.store.clone();
+    let st = tauri::async_runtime::spawn_blocking(move || store.enable_e2ee(&passphrase))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(st)
+}
+
+#[tauri::command]
+async fn unlock_e2ee(
+    state: State<'_, DesktopState>,
+    passphrase: String,
+) -> Result<E2eeStatus, String> {
+    let store = state.store.clone();
+    tauri::async_runtime::spawn_blocking(move || store.unlock_e2ee(&passphrase))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn lock_e2ee(state: State<'_, DesktopState>) -> Result<E2eeStatus, String> {
+    state.store.lock_e2ee().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn change_e2ee_passphrase(
+    state: State<'_, DesktopState>,
+    old_passphrase: String,
+    new_passphrase: String,
+) -> Result<E2eeStatus, String> {
+    let store = state.store.clone();
+    let st = tauri::async_runtime::spawn_blocking(move || {
+        store.change_e2ee_passphrase(&old_passphrase, &new_passphrase)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(st)
+}
+
+#[tauri::command]
+fn disable_e2ee(state: State<'_, DesktopState>) -> Result<E2eeStatus, String> {
+    let st = state.store.disable_e2ee().map_err(|e| e.to_string())?;
+    state.edit_notify.notify_one();
+    Ok(st)
+}
+
+// ============================================================================
 // Search, Render, Settings, Auth & Sync
 // ============================================================================
 
@@ -846,6 +955,16 @@ pub fn run() {
             import_joplin_db_cmd,
             export_note_md_cmd,
             export_all_md_cmd,
+            list_revisions,
+            get_revision,
+            create_revision_snapshot,
+            restore_revision,
+            e2ee_status,
+            enable_e2ee,
+            unlock_e2ee,
+            lock_e2ee,
+            change_e2ee_passphrase,
+            disable_e2ee,
             search,
             render_markdown_cmd,
             get_settings,

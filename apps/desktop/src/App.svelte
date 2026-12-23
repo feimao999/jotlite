@@ -6,10 +6,12 @@
   import CodeMirrorEditor from './lib/components/CodeMirrorEditor.svelte';
   import MarkdownPreview from './lib/components/MarkdownPreview.svelte';
   import SettingsModal from './lib/components/SettingsModal.svelte';
+  import HistoryModal from './lib/components/HistoryModal.svelte';
   import * as api from './lib/api';
   import { translate } from './i18n';
   import type {
     AppSettings,
+    E2eeStatus,
     EditorMode,
     FolderSummary,
     FolderTreeItem,
@@ -48,6 +50,16 @@
   let syncing = $state(false);
   let syncStatusText = $state('');
   let showSettings = $state(false);
+  let showHistory = $state(false);
+  let quickUnlockPass = $state('');
+  let quickUnlockBusy = $state(false);
+  let e2eeStatus = $state<E2eeStatus>({
+    enabled: false,
+    unlocked: false,
+    active_master_key_id: null,
+    active_key_checksum: null,
+    master_key_count: 0,
+  });
   let editorRef: { insertAtCursor: (s: string) => void } | undefined = $state();
 
   let settings = $state<AppSettings>({
@@ -461,6 +473,24 @@
     notes = await loadCurrentList();
   }
 
+  async function refreshE2eeStatus() {
+    e2eeStatus = await api.getE2eeStatus();
+  }
+
+  async function handleQuickUnlock() {
+    if (!quickUnlockPass || quickUnlockBusy) return;
+    quickUnlockBusy = true;
+    try {
+      e2eeStatus = await api.unlockE2ee(quickUnlockPass);
+      quickUnlockPass = '';
+      await handleSyncNow();
+    } catch (err) {
+      syncStatusText = t('sync.status.error', { message: String(err) });
+    } finally {
+      quickUnlockBusy = false;
+    }
+  }
+
   async function handleSyncNow() {
     if (syncing) return;
     await flushPendingSave();
@@ -472,7 +502,7 @@
         pulled: report.pulled,
         conflicts: report.conflicts,
       });
-      await refreshAll(true);
+      await Promise.all([refreshAll(true), refreshE2eeStatus()]);
       if (selectedNoteId) {
         const refreshed = await api.getNote(selectedNoteId);
         if (refreshed && refreshed.deleted_time === null) {
@@ -485,6 +515,7 @@
       }
     } catch (err) {
       syncStatusText = t('sync.status.error', { message: String(err) });
+      await refreshE2eeStatus();
     } finally {
       syncing = false;
     }
@@ -498,7 +529,7 @@
       applyTheme(settings.theme);
       syncStatusText = t('sync.status.idle');
 
-      await refreshAll(false);
+      await Promise.all([refreshAll(false), refreshE2eeStatus()]);
       if (notes.length > 0 && !selectedNoteId) {
         await selectNote(notes[0].id);
       }
@@ -522,11 +553,12 @@
               pulled: progress.report.pulled,
               conflicts: progress.report.conflicts,
             });
-            void refreshAll(true);
+            void Promise.all([refreshAll(true), refreshE2eeStatus()]);
             break;
           case 'failed':
             syncing = false;
             syncStatusText = t('sync.status.error', { message: progress.message });
+            void refreshE2eeStatus();
             break;
         }
       });
@@ -581,6 +613,33 @@
   />
 
   <section class="editor-pane">
+    {#if e2eeStatus.enabled && !e2eeStatus.unlocked}
+      <div class="e2ee-lock-banner">
+        <span>{t('e2ee.lockedBanner')}</span>
+        <div class="unlock-inline">
+          <input
+            type="password"
+            class="unlock-input"
+            bind:value={quickUnlockPass}
+            placeholder={t('e2ee.passphrase')}
+            onkeydown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                void handleQuickUnlock();
+              }
+            }}
+          />
+          <button
+            class="resolve-btn"
+            disabled={quickUnlockBusy || !quickUnlockPass}
+            onclick={() => void handleQuickUnlock()}
+          >
+            {t('e2ee.unlock')}
+          </button>
+        </div>
+      </div>
+    {/if}
+
     {#if activeNote}
       {#if activeNote.is_conflict}
         <div class="conflict-banner">
@@ -634,6 +693,17 @@
 
           <button class="tool-btn" title={t('editor.attachFile')} onclick={handlePickAttachment}>
             📎
+          </button>
+
+          <button
+            class="tool-btn"
+            title={t('editor.history')}
+            onclick={async () => {
+              await flushPendingSave();
+              showHistory = true;
+            }}
+          >
+            🕒
           </button>
 
           <button class="tool-btn" title={t('editor.exportNote')} onclick={handleExportActiveNote}>
@@ -739,18 +809,60 @@
 {#if showSettings}
   <SettingsModal
     {settings}
+    {e2eeStatus}
     {t}
     onClose={() => (showSettings = false)}
     onSettingsUpdated={(next) => {
       settings = next;
       applyTheme(next.theme);
     }}
+    onE2eeUpdated={(next, triggerSync) => {
+      e2eeStatus = next;
+      if (triggerSync) void handleSyncNow();
+    }}
     onLoginCompleted={() => void handleSyncNow()}
     onDataChanged={() => void refreshAll(false)}
   />
 {/if}
 
+{#if showHistory && activeNote}
+  <HistoryModal
+    noteId={activeNote.id}
+    noteTitle={editTitle}
+    {t}
+    onClose={() => (showHistory = false)}
+    onRestored={() => {
+      if (activeNote) void selectNote(activeNote.id);
+      void refreshAll(true);
+    }}
+  />
+{/if}
+
 <style>
+  .e2ee-lock-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 14px;
+    background: var(--bg-active);
+    color: var(--text-primary);
+    font-size: 12.5px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .unlock-inline {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .unlock-input {
+    padding: 4px 8px;
+    width: 190px;
+    font-size: 12px;
+  }
+
   .shell {
     display: flex;
     width: 100%;

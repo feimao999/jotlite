@@ -1,6 +1,7 @@
 //! Local SQLite + FTS5 storage layer for JotLite.
 
 mod p2;
+mod p3;
 pub(crate) use p2::guess_mime_from_ext;
 
 use std::collections::{HashMap, HashSet};
@@ -10,11 +11,12 @@ use std::sync::Mutex;
 
 use jot_model::{
     now_ms, Folder, FolderSummary, ItemEnvelope, ItemType, JotId, Note, NoteSort, NoteSummary,
-    NoteTag, Resource, SearchHit, Tag,
+    NoteTag, Resource, Revision, SearchHit, Tag,
 };
 use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
 use serde::{Deserialize, Serialize};
 
+use crate::crypto::KeyRing;
 use crate::{CoreError, CoreResult};
 
 const SCHEMA_SQL: &str = include_str!("schema.sql");
@@ -102,11 +104,13 @@ pub enum RemoteChange {
     },
 }
 
-/// Thread-safe local SQLite store with disk-backed (or in-memory) attachment blob storage.
+/// Thread-safe local SQLite store with disk-backed (or in-memory) attachment blob storage
+/// and an in-memory E2EE keyring.
 pub struct Store {
     conn: Mutex<Connection>,
     resources_dir: Option<PathBuf>,
     mem_blobs: Mutex<HashMap<JotId, Vec<u8>>>,
+    pub(super) keyring: Mutex<KeyRing>,
 }
 
 impl Store {
@@ -152,6 +156,7 @@ impl Store {
             conn: Mutex::new(conn),
             resources_dir,
             mem_blobs: Mutex::new(HashMap::new()),
+            keyring: Mutex::new(KeyRing::new()),
         })
     }
 
@@ -357,8 +362,9 @@ impl Store {
     pub fn update_note(&self, id: JotId, patch: NoteUpdate) -> CoreResult<Note> {
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
-        let mut note =
+        let old_note =
             get_note_tx(&tx, id)?.ok_or_else(|| CoreError::NotFound(format!("note {id}")))?;
+        let mut note = old_note.clone();
 
         if let Some(parent_id) = patch.parent_id {
             note.parent_id = parent_id;
@@ -380,6 +386,8 @@ impl Store {
         }
 
         let now = now_ms();
+        p3::maybe_record_note_revision_tx(&tx, &old_note, &note.title, &note.body, now)?;
+
         note.updated_time = now;
         note.user_updated_time = now;
 
@@ -856,7 +864,7 @@ pub(super) fn parse_opt_id(opt: Option<String>) -> CoreResult<Option<JotId>> {
     }
 }
 
-fn get_kv_tx(conn: &Connection, key: &str) -> CoreResult<Option<String>> {
+pub(super) fn get_kv_tx(conn: &Connection, key: &str) -> CoreResult<Option<String>> {
     let val = conn
         .query_row("SELECT value FROM kv WHERE key = ?1", [key], |row| {
             row.get::<_, String>(0)
@@ -865,7 +873,7 @@ fn get_kv_tx(conn: &Connection, key: &str) -> CoreResult<Option<String>> {
     Ok(val)
 }
 
-fn set_kv_tx(conn: &Connection, key: &str, value: &str) -> CoreResult<()> {
+pub(super) fn set_kv_tx(conn: &Connection, key: &str, value: &str) -> CoreResult<()> {
     conn.execute(
         "INSERT INTO kv(key, value) VALUES (?1, ?2)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -1290,6 +1298,9 @@ fn load_envelope_tx(
             }
         }
         ItemType::MasterKey => Ok(None),
+        ItemType::Revision => Ok(p3::get_revision_tx(conn, id)?
+            .map(|r| ItemEnvelope::from_revision(&r))
+            .transpose()?),
     }
 }
 
@@ -1384,10 +1395,14 @@ fn apply_envelope_tx(tx: &Transaction<'_>, envelope: &ItemEnvelope) -> CoreResul
                 Ok(())
             }
             ItemType::MasterKey => Ok(()),
+            ItemType::Revision => {
+                let rev: Revision = serde_json::from_value(data.clone())?;
+                p3::upsert_revision_tx(tx, &rev)
+            }
         },
-        ItemEnvelope::Encrypted { .. } => Err(CoreError::Sync(
-            "encrypted items require E2EE support (planned for P3)".to_string(),
-        )),
+        ItemEnvelope::Encrypted { master_key_id, .. } => {
+            Err(CoreError::E2eeLocked(master_key_id.to_hex()))
+        }
     }
 }
 
@@ -1410,6 +1425,9 @@ fn delete_entity_tx(tx: &Transaction<'_>, id: JotId, item_type: ItemType) -> Cor
             tx.execute("DELETE FROM resources WHERE id = ?1", [hex])?;
         }
         ItemType::MasterKey => {}
+        ItemType::Revision => {
+            tx.execute("DELETE FROM revisions WHERE id = ?1", [hex])?;
+        }
     }
     Ok(())
 }

@@ -109,6 +109,7 @@ pub enum ItemType {
     Tag = 5,
     NoteTag = 6,
     MasterKey = 9,
+    Revision = 13,
 }
 
 impl ItemType {
@@ -128,6 +129,7 @@ impl TryFrom<u8> for ItemType {
             5 => Ok(Self::Tag),
             6 => Ok(Self::NoteTag),
             9 => Ok(Self::MasterKey),
+            13 => Ok(Self::Revision),
             other => Err(ModelError::UnknownItemType(other)),
         }
     }
@@ -338,6 +340,40 @@ pub struct MasterKey {
     pub content: String,
 }
 
+/// Snapshot of a note's title and body at a point in time (note revision history).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revision {
+    pub id: JotId,
+    pub item_type: ItemType,
+    pub item_id: JotId,
+    pub title: String,
+    pub body: String,
+    pub created_time: i64,
+    pub updated_time: i64,
+    #[serde(default)]
+    pub encryption_applied: bool,
+}
+
+/// Lightweight summary of a revision for the history list (omits full body).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevisionSummary {
+    pub id: JotId,
+    pub item_id: JotId,
+    pub title: String,
+    pub body_len: usize,
+    pub created_time: i64,
+}
+
+/// Current E2EE state exposed to the UI.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct E2eeStatus {
+    pub enabled: bool,
+    pub unlocked: bool,
+    pub active_master_key_id: Option<JotId>,
+    pub active_key_checksum: Option<String>,
+    pub master_key_count: usize,
+}
+
 /// Lightweight note list entry (omits full `body` to minimize memory usage).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NoteSummary {
@@ -486,6 +522,13 @@ impl ItemEnvelope {
         Ok(Self::Plain {
             item_type: ItemType::Resource,
             data: serde_json::to_value(resource)?,
+        })
+    }
+
+    pub fn from_revision(revision: &Revision) -> serde_json::Result<Self> {
+        Ok(Self::Plain {
+            item_type: ItemType::Revision,
+            data: serde_json::to_value(revision)?,
         })
     }
 }

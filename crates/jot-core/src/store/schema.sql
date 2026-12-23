@@ -97,6 +97,29 @@ CREATE TABLE IF NOT EXISTS kv (
     value TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS revisions (
+    id                 TEXT PRIMARY KEY,
+    item_type          INTEGER NOT NULL,
+    item_id            TEXT NOT NULL,
+    title              TEXT NOT NULL,
+    body               TEXT NOT NULL,
+    created_time       INTEGER NOT NULL,
+    updated_time       INTEGER NOT NULL,
+    encryption_applied INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_revisions_item ON revisions(item_id, created_time DESC);
+
+CREATE TABLE IF NOT EXISTS master_keys (
+    id                 TEXT PRIMARY KEY,
+    created_time       INTEGER NOT NULL,
+    updated_time       INTEGER NOT NULL,
+    source_application TEXT NOT NULL,
+    encryption_method  INTEGER NOT NULL,
+    checksum           TEXT NOT NULL,
+    content            TEXT NOT NULL
+);
+
 -- FTS5 virtual table with trigram tokenizer for substring + CJK full-text search
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
     title,

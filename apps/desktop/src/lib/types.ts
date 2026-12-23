@@ -126,6 +126,32 @@ export interface ExportReport {
   output_dir: string;
 }
 
+export interface Revision {
+  id: string;
+  item_type: number;
+  item_id: string;
+  title: string;
+  body: string;
+  created_time: number;
+  updated_time: number;
+}
+
+export interface RevisionSummary {
+  id: string;
+  item_id: string;
+  title: string;
+  body_len: number;
+  created_time: number;
+}
+
+export interface E2eeStatus {
+  enabled: boolean;
+  unlocked: boolean;
+  active_master_key_id: string | null;
+  active_key_checksum: string | null;
+  master_key_count: number;
+}
+
 export interface AppSettings {
   server_url: string;
   email: string;

@@ -265,9 +265,9 @@ async fn dual_client_sync_create_update_delete_and_conflict() {
         )
         .unwrap();
 
-    // A syncs first -> succeeds and becomes authoritative rev 2.
+    // A syncs first -> succeeds and becomes authoritative rev 2 (plus 1 auto-saved revision snapshot).
     let rep_a3 = client_a.sync_once(&store_a, |_| {}).await.unwrap();
-    assert_eq!(rep_a3.pushed, 1);
+    assert_eq!(rep_a3.pushed, 2);
     assert_eq!(rep_a3.conflicts, 0);
 
     // B syncs second -> hits 412 conflict, preserves B's edit in "冲突" folder,
@@ -394,4 +394,116 @@ async fn dual_client_sync_resources_tags_todos_and_trash() {
         .list_notes(Some(folder.id), NoteSort::UpdatedDesc, 0, 20)
         .unwrap()
         .is_empty());
+}
+
+#[tokio::test]
+async fn dual_client_e2ee_sync_encrypts_items_blobs_and_revisions() {
+    let srv = spawn_test_server().await;
+    let user = srv
+        .store
+        .create_user("e2ee@example.com", "login-pass-123")
+        .unwrap();
+
+    let sess_a = SyncClient::login(&srv.base_url, "e2ee@example.com", "login-pass-123")
+        .await
+        .unwrap();
+    let sess_b = SyncClient::login(&srv.base_url, "e2ee@example.com", "login-pass-123")
+        .await
+        .unwrap();
+    let sess_c = SyncClient::login(&srv.base_url, "e2ee@example.com", "login-pass-123")
+        .await
+        .unwrap();
+
+    let client_a = SyncClient::new(&srv.base_url, &sess_a.token).unwrap();
+    let client_b = SyncClient::new(&srv.base_url, &sess_b.token).unwrap();
+    let client_c = SyncClient::new(&srv.base_url, &sess_c.token).unwrap();
+
+    let store_a = Store::open_in_memory().unwrap();
+    store_a.set_revision_interval_ms(0).unwrap();
+
+    let folder = store_a.create_folder("加密笔记本", None).unwrap();
+    let secret_bytes = b"\x89PNG\r\n\x1a\nTOP_SECRET_ATTACHMENT_BYTES_999".to_vec();
+    let res = store_a
+        .create_resource("secret.png", "image/png", &secret_bytes)
+        .unwrap();
+    let note = store_a
+        .create_note(Some(folder.id), "绝密初稿", "初稿内容：银行卡号与私钥")
+        .unwrap();
+    store_a
+        .update_note(
+            note.id,
+            NoteUpdate {
+                title: Some("绝密终稿".into()),
+                body: Some(format!("终稿内容：见附件 ![s](:/{})", res.id)),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // Enable E2EE on client A and sync.
+    let st_a = store_a.enable_e2ee("master-pass-v1").unwrap();
+    assert!(st_a.enabled && st_a.unlocked);
+
+    let rep_a = client_a.sync_once(&store_a, |_| {}).await.unwrap();
+    assert!(rep_a.pushed >= 4); // folder + resource + note + revision
+
+    // Zero-knowledge check: server ONLY stores opaque ciphertext for items and blobs!
+    let srv_note = srv.store.get_item(&user.id, note.id).unwrap();
+    assert!(matches!(srv_note.envelope, ItemEnvelope::Encrypted { .. }));
+    let srv_note_json = serde_json::to_string(&srv_note.envelope).unwrap();
+    assert!(!srv_note_json.contains("绝密终稿"));
+    assert!(!srv_note_json.contains("终稿内容"));
+
+    let srv_blob = srv.store.get_blob(&user.id, res.id).unwrap();
+    assert!(jot_core::crypto::is_encrypted_blob(&srv_blob));
+    assert!(!srv_blob.windows(10).any(|w| w == b"TOP_SECRET"));
+
+    // Fresh client B tries to sync before unlocking -> must receive E2eeLocked,
+    // while having downloaded the remote MasterKey metadata.
+    let store_b = Store::open_in_memory().unwrap();
+    let err = client_b.sync_once(&store_b, |_| {}).await.unwrap_err();
+    assert!(matches!(err, jot_core::CoreError::E2eeLocked(_)));
+    let st_b_locked = store_b.e2ee_status().unwrap();
+    assert!(st_b_locked.enabled);
+    assert!(!st_b_locked.unlocked);
+    assert_eq!(st_b_locked.master_key_count, 1);
+
+    // Wrong passphrase fails; correct passphrase unlocks and syncs everything decrypted!
+    assert!(store_b.unlock_e2ee("wrong-pass").is_err());
+    assert!(store_b.unlock_e2ee("master-pass-v1").unwrap().unlocked);
+
+    let rep_b = client_b.sync_once(&store_b, |_| {}).await.unwrap();
+    assert!(rep_b.pulled >= 4);
+
+    let b_note = store_b.get_note(note.id).unwrap().unwrap();
+    assert_eq!(b_note.title, "绝密终稿");
+    assert!(b_note.body.contains(&res.id.to_hex()));
+
+    let b_revs = store_b.list_revisions(note.id).unwrap();
+    assert_eq!(b_revs.len(), 1);
+    let b_rev_full = store_b.get_revision(b_revs[0].id).unwrap().unwrap();
+    assert_eq!(b_rev_full.title, "绝密初稿");
+    assert_eq!(b_rev_full.body, "初稿内容：银行卡号与私钥");
+
+    let (_, b_blob) = store_b.read_resource_blob(res.id).unwrap().unwrap();
+    assert_eq!(b_blob, secret_bytes);
+
+    // Client B rotates the E2EE passphrase and syncs /api/info -> fresh client C unlocks with new passphrase!
+    store_b
+        .change_e2ee_passphrase("master-pass-v1", "master-pass-v2")
+        .unwrap();
+    client_b.sync_once(&store_b, |_| {}).await.unwrap();
+
+    let store_c = Store::open_in_memory().unwrap();
+    assert!(matches!(
+        client_c.sync_once(&store_c, |_| {}).await,
+        Err(jot_core::CoreError::E2eeLocked(_))
+    ));
+    assert!(store_c.unlock_e2ee("master-pass-v1").is_err());
+    assert!(store_c.unlock_e2ee("master-pass-v2").unwrap().unlocked);
+    client_c.sync_once(&store_c, |_| {}).await.unwrap();
+    assert_eq!(
+        store_c.get_note(note.id).unwrap().unwrap().title,
+        "绝密终稿"
+    );
 }

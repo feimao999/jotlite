@@ -7,7 +7,7 @@ use std::time::Duration;
 use futures::stream::{self, StreamExt};
 use jot_model::{
     BatchItemResult, BatchOp, BatchRequest, BatchResponse, ChangeKind, DeltaChange, DeltaResponse,
-    GetItemResponse, ItemType, JotId, LoginRequest, SessionResponse, SyncInfo,
+    GetItemResponse, ItemEnvelope, ItemType, JotId, LoginRequest, SessionResponse, SyncInfo,
 };
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -133,6 +133,18 @@ impl SyncClient {
             .send()
             .await
             .map_err(|e| CoreError::Sync(format!("GET /api/info failed: {e}")))?;
+        self.parse_json_response(resp).await
+    }
+
+    pub async fn put_info(&self, info: &SyncInfo) -> CoreResult<SyncInfo> {
+        let resp = self
+            .http
+            .put(format!("{}/api/info", self.base_url))
+            .header("X-API-AUTH", &self.token)
+            .json(info)
+            .send()
+            .await
+            .map_err(|e| CoreError::Sync(format!("PUT /api/info failed: {e}")))?;
         self.parse_json_response(resp).await
     }
 
@@ -262,10 +274,11 @@ impl SyncClient {
     }
 
     /// Executes one full bidirectional sync cycle:
-    /// 1. Push dirty local items via `/api/batch` (uploading binary blobs first for resources,
+    /// 0. Sync `/api/info` (E2EE master keys & status) and verify E2EE is unlocked if enabled
+    /// 1. Push dirty local items via `/api/batch` (uploading encrypted/plain blobs first for resources,
     ///    and resolving 412 conflicts into the "冲突" folder)
     /// 2. Pull incremental remote changes via `/api/items/delta` + concurrent `GET /api/items/{id}`
-    ///    (plus `GET /api/blobs/{id}` for resources)
+    ///    (decrypting envelopes & resource blobs transparently when E2EE is active)
     /// 3. Apply each page atomically into SQLite and persist the new cursor
     pub async fn sync_once<F>(&self, store: &Store, mut on_progress: F) -> CoreResult<SyncReport>
     where
@@ -273,6 +286,26 @@ impl SyncClient {
     {
         on_progress(SyncProgress::Started);
         let mut report = SyncReport::default();
+
+        // --------------------------------------------------------------------
+        // Phase 0: Sync `/api/info` (E2EE master keys & enabled flag)
+        // --------------------------------------------------------------------
+        let remote_info = self.get_info().await?;
+        let should_push_info = store.merge_remote_sync_info(&remote_info)?;
+        if should_push_info {
+            let local_info = store.build_local_sync_info()?;
+            self.put_info(&local_info).await?;
+            store.clear_sync_info_dirty()?;
+        }
+
+        let e2ee_st = store.e2ee_status()?;
+        if e2ee_st.enabled && !e2ee_st.unlocked {
+            let key_hint = e2ee_st
+                .active_master_key_id
+                .map(|id| id.to_hex())
+                .unwrap_or_default();
+            return Err(CoreError::E2eeLocked(key_hint));
+        }
 
         // --------------------------------------------------------------------
         // Phase 1: Push local dirty items (max 2 passes to also push newly created conflict copies)
@@ -303,16 +336,19 @@ impl SyncClient {
                             expected_rev: if item.rev > 0 { Some(item.rev) } else { None },
                         });
                     } else if let Some(envelope) = item.envelope.clone() {
-                        // Upload resource binary blob before committing resource metadata.
+                        // Upload resource binary blob (encrypted when E2EE is on) before metadata.
                         if item.item_type == ItemType::Resource {
                             if let Some(bytes) = store.read_raw_blob(item.item_id)? {
-                                self.put_blob(item.item_id, bytes).await?;
+                                let wire_blob = store.prepare_outgoing_blob(item.item_id, bytes)?;
+                                self.put_blob(item.item_id, wire_blob).await?;
                             }
                         }
+                        let wire_envelope =
+                            store.prepare_outgoing_envelope(item.item_id, envelope)?;
                         ops.push(BatchOp::Put {
                             id: item.item_id,
                             expected_rev: Some(item.rev),
-                            envelope,
+                            envelope: wire_envelope,
                         });
                     }
                 }
@@ -468,14 +504,19 @@ impl SyncClient {
                 } = res?;
                 match maybe_item {
                     Some(item) => {
+                        let was_encrypted = matches!(item.envelope, ItemEnvelope::Encrypted { .. });
+                        let plain_envelope =
+                            store.decode_incoming_envelope(item.id, item.envelope)?;
                         if let Some(blob_bytes) = maybe_blob {
-                            store.write_resource_blob(item.id, &blob_bytes)?;
+                            let plain_blob =
+                                store.decode_incoming_blob(item.id, blob_bytes, was_encrypted)?;
+                            store.write_resource_blob(item.id, &plain_blob)?;
                         }
                         remote_changes.push(RemoteChange::Upsert {
                             id: item.id,
                             item_type: item.item_type,
                             rev: item.rev,
-                            envelope: item.envelope,
+                            envelope: plain_envelope,
                         });
                     }
                     None => {
@@ -527,11 +568,12 @@ impl SyncClient {
                 if deleted {
                     extra_changes.push(RemoteChange::Delete { id, item_type, rev });
                 } else if let Some(item) = self.get_item(id).await? {
+                    let plain_envelope = store.decode_incoming_envelope(item.id, item.envelope)?;
                     extra_changes.push(RemoteChange::Upsert {
                         id: item.id,
                         item_type: item.item_type,
                         rev: item.rev,
-                        envelope: item.envelope,
+                        envelope: plain_envelope,
                     });
                 } else {
                     extra_changes.push(RemoteChange::Delete { id, item_type, rev });

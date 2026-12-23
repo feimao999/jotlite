@@ -21,9 +21,15 @@ JotLite borrows Joplin Server's item-level synchronization model and cursor-base
   - `5`: Tag
   - `6`: NoteTag
   - `9`: MasterKey
+  - `13`: Revision (Note history snapshot)
 - Wire payload is a tagged JSON `ItemEnvelope`:
   - `{"format": "plain", "item_type": 1, "data": { ... }}`
-  - `{"format": "encrypted", "item_type": 1, "master_key_id": "...", "nonce": "...", "ciphertext": "..."}` (reserved for P3 E2EE)
+  - `{"format": "encrypted", "item_type": 1, "master_key_id": "...", "nonce": "<b64-12B>", "ciphertext": "<b64-aes256gcm>"}`
+    - AAD: `jotlite:item:v1:<item_id>:<item_type>:<master_key_id>`
+- Binary attachment blobs (`/api/blobs/{id}`) when E2EE is enabled use compact `JOTE` framing:
+  - `b"JOTE" (4B) || version=1 (1B) || master_key_id (16B) || nonce (12B) || aes256gcm_ciphertext_with_tag`
+  - AAD: `jotlite:blob:v1:<resource_id>:<master_key_id>`
+- Master keys (random 256-bit) are wrapped with Argon2id (32 MiB, t=3, p=1) + AES-256-GCM and synced via `GET / PUT /api/info`.
 
 ## Endpoints
 

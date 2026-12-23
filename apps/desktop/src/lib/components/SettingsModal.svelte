@@ -1,19 +1,29 @@
 <script lang="ts">
   import { open } from '@tauri-apps/plugin-dialog';
   import * as api from '../api';
-  import type { AppSettings } from '../types';
+  import type { AppSettings, E2eeStatus } from '../types';
 
   interface Props {
     settings: AppSettings;
+    e2eeStatus: E2eeStatus;
     t: (key: string, vars?: Record<string, string | number>) => string;
     onClose: () => void;
     onSettingsUpdated: (next: AppSettings) => void;
+    onE2eeUpdated: (next: E2eeStatus, triggerSync: boolean) => void;
     onLoginCompleted: () => void;
     onDataChanged: () => void;
   }
 
-  let { settings, t, onClose, onSettingsUpdated, onLoginCompleted, onDataChanged }: Props =
-    $props();
+  let {
+    settings,
+    e2eeStatus,
+    t,
+    onClose,
+    onSettingsUpdated,
+    onE2eeUpdated,
+    onLoginCompleted,
+    onDataChanged,
+  }: Props = $props();
 
   let serverUrl = $state('');
   let email = $state('');
@@ -21,6 +31,14 @@
   let syncInterval = $state(300);
   let theme = $state<'system' | 'light' | 'dark'>('system');
   let locale = $state<'zh-CN' | 'en-US'>('zh-CN');
+
+  // E2EE form fields
+  let e2eePass = $state('');
+  let e2eeConfirm = $state('');
+  let showRotate = $state(false);
+  let oldPass = $state('');
+  let newPass = $state('');
+
   let busy = $state(false);
   let feedback = $state('');
   let isError = $state(false);
@@ -83,6 +101,98 @@
       });
       onSettingsUpdated(updated);
       feedback = t('settings.saved');
+    } catch (err) {
+      isError = true;
+      feedback = String(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleEnableE2ee() {
+    if (e2eePass !== e2eeConfirm) {
+      isError = true;
+      feedback = t('e2ee.mismatch');
+      return;
+    }
+    busy = true;
+    feedback = '';
+    isError = false;
+    try {
+      const st = await api.enableE2ee(e2eePass);
+      e2eePass = '';
+      e2eeConfirm = '';
+      onE2eeUpdated(st, true);
+      feedback = t('e2ee.enabledMsg');
+    } catch (err) {
+      isError = true;
+      feedback = String(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleUnlockE2ee() {
+    busy = true;
+    feedback = '';
+    isError = false;
+    try {
+      const st = await api.unlockE2ee(e2eePass);
+      e2eePass = '';
+      onE2eeUpdated(st, true);
+      feedback = t('e2ee.unlockedMsg');
+    } catch (err) {
+      isError = true;
+      feedback = String(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleLockE2ee() {
+    busy = true;
+    feedback = '';
+    isError = false;
+    try {
+      const st = await api.lockE2ee();
+      onE2eeUpdated(st, false);
+      feedback = t('e2ee.lockedMsg');
+    } catch (err) {
+      isError = true;
+      feedback = String(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleRotatePassphrase() {
+    busy = true;
+    feedback = '';
+    isError = false;
+    try {
+      const st = await api.changeE2eePassphrase(oldPass, newPass);
+      oldPass = '';
+      newPass = '';
+      showRotate = false;
+      onE2eeUpdated(st, true);
+      feedback = t('e2ee.rotatedMsg');
+    } catch (err) {
+      isError = true;
+      feedback = String(err);
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function handleDisableE2ee() {
+    if (!window.confirm(t('e2ee.confirmDisable'))) return;
+    busy = true;
+    feedback = '';
+    isError = false;
+    try {
+      const st = await api.disableE2ee();
+      onE2eeUpdated(st, true);
+      feedback = t('e2ee.disabledMsg');
     } catch (err) {
       isError = true;
       feedback = String(err);
@@ -229,6 +339,94 @@
       </section>
 
       <section class="group">
+        <h3>🔐 {t('e2ee.section')}</h3>
+
+        <div class="status-pill">
+          {#if !e2eeStatus.enabled}
+            {t('e2ee.statusDisabled')}
+          {:else if e2eeStatus.unlocked}
+            {t('e2ee.statusUnlocked', {
+              checksum: e2eeStatus.active_key_checksum ?? '-',
+            })}
+          {:else}
+            {t('e2ee.statusLocked')}
+          {/if}
+        </div>
+
+        {#if !e2eeStatus.enabled}
+          <label class="field">
+            <span>{t('e2ee.passphrase')}</span>
+            <input type="password" bind:value={e2eePass} />
+          </label>
+          <label class="field">
+            <span>{t('e2ee.confirmPassphrase')}</span>
+            <input type="password" bind:value={e2eeConfirm} />
+          </label>
+          <div class="row-right">
+            <button
+              class="btn-primary"
+              disabled={busy || e2eePass.length < 4 || !e2eeConfirm}
+              onclick={handleEnableE2ee}
+            >
+              {t('e2ee.enable')}
+            </button>
+          </div>
+        {:else if !e2eeStatus.unlocked}
+          <label class="field">
+            <span>{t('e2ee.passphrase')}</span>
+            <input type="password" bind:value={e2eePass} />
+          </label>
+          <div class="row-right">
+            <button
+              class="btn-primary"
+              disabled={busy || !e2eePass}
+              onclick={handleUnlockE2ee}
+            >
+              {t('e2ee.unlock')}
+            </button>
+          </div>
+        {:else}
+          <div class="btn-row">
+            <button class="btn-outline" disabled={busy} onclick={handleLockE2ee}>
+              🔒 {t('e2ee.lock')}
+            </button>
+            <button
+              class="btn-outline"
+              disabled={busy}
+              onclick={() => (showRotate = !showRotate)}
+            >
+              🔑 {t('e2ee.rotateToggle')}
+            </button>
+            <button class="btn-outline danger" disabled={busy} onclick={handleDisableE2ee}>
+              {t('e2ee.disable')}
+            </button>
+          </div>
+
+          {#if showRotate}
+            <div class="rotate-box">
+              <label class="field">
+                <span>{t('e2ee.oldPassphrase')}</span>
+                <input type="password" bind:value={oldPass} />
+              </label>
+              <label class="field">
+                <span>{t('e2ee.newPassphrase')}</span>
+                <input type="password" bind:value={newPass} />
+              </label>
+              <div class="row-right">
+                <button
+                  class="btn-primary"
+                  disabled={busy || !oldPass || newPass.length < 4}
+                  onclick={handleRotatePassphrase}
+                >
+                  {t('e2ee.rotateSubmit')}
+                </button>
+              </div>
+            </div>
+          {/if}
+        {/if}
+      </section>
+
+      <section class="group">
         <h3>{t('settings.dataSection')}</h3>
         <div class="data-actions">
           <button class="btn-outline" disabled={busy} onclick={handleImportJex}>
@@ -290,7 +488,7 @@
   }
 
   .modal-card {
-    width: 500px;
+    width: 520px;
     max-width: 92vw;
     max-height: 88vh;
     background: var(--bg-app);
@@ -348,6 +546,30 @@
     text-transform: uppercase;
     letter-spacing: 0.04em;
     color: var(--text-muted);
+  }
+
+  .status-pill {
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: var(--bg-sidebar);
+    font-size: 12.5px;
+    font-weight: 500;
+  }
+
+  .btn-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .rotate-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--bg-list);
   }
 
   .data-actions {
@@ -426,7 +648,7 @@
   }
 
   .btn-outline {
-    padding: 7px 14px;
+    padding: 7px 12px;
     border-radius: 6px;
     border: 1px solid var(--border);
     font-size: 13px;
