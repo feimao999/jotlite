@@ -1,0 +1,228 @@
+:root {
+  --bg-app: #ffffff;
+  --bg-sidebar: #f4f5f7;
+  --bg-list: #fafafa;
+  --bg-editor: #ffffff;
+  --bg-hover: #e9ecf1;
+  --bg-active: #dce8ff;
+  --bg-input: #ffffff;
+  --bg-code: #f3f4f6;
+  --border: #e2e5ea;
+  --text-primary: #181a1f;
+  --text-secondary: #5a6270;
+  --text-muted: #8b93a1;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --danger: #dc2626;
+  --conflict-bg: #fef3c7;
+  --conflict-text: #92400e;
+  --mark-bg: #fde68a;
+  --shadow-modal: 0 20px 50px rgba(0, 0, 0, 0.22);
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei",
+    "Noto Sans CJK SC", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "Fira Code", Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme='system'] {
+    --bg-app: #14161a;
+    --bg-sidebar: #1a1d24;
+    --bg-list: #171a20;
+    --bg-editor: #14161a;
+    --bg-hover: #242933;
+    --bg-active: #1f3359;
+    --bg-input: #1e222b;
+    --bg-code: #20242e;
+    --border: #2a2f3a;
+    --text-primary: #e7ebf2;
+    --text-secondary: #a1aab8;
+    --text-muted: #707988;
+    --accent: #3b82f6;
+    --accent-hover: #60a5fa;
+    --danger: #f87171;
+    --conflict-bg: #451a03;
+    --conflict-text: #fcd34d;
+    --mark-bg: #854d0e;
+  }
+}
+
+:root[data-theme='dark'] {
+  --bg-app: #14161a;
+  --bg-sidebar: #1a1d24;
+  --bg-list: #171a20;
+  --bg-editor: #14161a;
+  --bg-hover: #242933;
+  --bg-active: #1f3359;
+  --bg-input: #1e222b;
+  --bg-code: #20242e;
+  --border: #2a2f3a;
+  --text-primary: #e7ebf2;
+  --text-secondary: #a1aab8;
+  --text-muted: #707988;
+  --accent: #3b82f6;
+  --accent-hover: #60a5fa;
+  --danger: #f87171;
+  --conflict-bg: #451a03;
+  --conflict-text: #fcd34d;
+  --mark-bg: #854d0e;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: var(--font-sans);
+  font-size: 14px;
+  color: var(--text-primary);
+  background: var(--bg-app);
+  -webkit-font-smoothing: antialiased;
+}
+
+button {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+
+input,
+select {
+  font-family: inherit;
+  font-size: 13px;
+  color: var(--text-primary);
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  outline: none;
+}
+
+input:focus,
+select:focus {
+  border-color: var(--accent);
+}
+
+/* Markdown preview typography */
+.markdown-body {
+  line-height: 1.72;
+  color: var(--text-primary);
+  word-wrap: break-word;
+}
+
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3,
+.markdown-body h4 {
+  margin: 1.2em 0 0.55em;
+  line-height: 1.3;
+  font-weight: 600;
+}
+
+.markdown-body h1 {
+  font-size: 1.7em;
+  padding-bottom: 0.25em;
+  border-bottom: 1px solid var(--border);
+}
+
+.markdown-body h2 {
+  font-size: 1.35em;
+  padding-bottom: 0.2em;
+  border-bottom: 1px solid var(--border);
+}
+
+.markdown-body p {
+  margin: 0.7em 0;
+}
+
+.markdown-body a {
+  color: var(--accent);
+  text-decoration: none;
+}
+
+.markdown-body a:hover {
+  text-decoration: underline;
+}
+
+.markdown-body code {
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  background: var(--bg-code);
+  padding: 0.15em 0.35em;
+  border-radius: 4px;
+}
+
+.markdown-body pre {
+  background: var(--bg-code);
+  padding: 12px 14px;
+  border-radius: 8px;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+}
+
+.markdown-body pre code {
+  background: transparent;
+  padding: 0;
+}
+
+.markdown-body blockquote {
+  margin: 0.8em 0;
+  padding: 0.2em 0 0.2em 1em;
+  border-left: 3px solid var(--accent);
+  color: var(--text-secondary);
+}
+
+.markdown-body table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.9em 0;
+}
+
+.markdown-body th,
+.markdown-body td {
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  text-align: left;
+}
+
+.markdown-body th {
+  background: var(--bg-code);
+  font-weight: 600;
+}
+
+.markdown-body ul,
+.markdown-body ol {
+  padding-left: 1.5em;
+}
+
+.markdown-body img {
+  max-width: 100%;
+  border-radius: 6px;
+}
+
+.markdown-body .mermaid-rendered {
+  display: flex;
+  justify-content: center;
+  margin: 1rem 0;
+  overflow-x: auto;
+}
+
+.markdown-body .katex-display {
+  overflow-x: auto;
+  padding: 0.4rem 0;
+}
+
+mark {
+  background: var(--mark-bg);
+  color: inherit;
+  padding: 0 2px;
+  border-radius: 2px;
+}

@@ -1,0 +1,57 @@
+# JotLite Server deployment example behind Traefik (HTTPS) + Authentik
+#
+# Usage:
+#   1. Replace `notes.example.com`, `traefik_proxy`, and `authentik@docker` with your actual values.
+#   2. Start server:   docker compose -f deploy/docker-compose.example.yml up -d
+#   3. Create user:    docker compose -f deploy/docker-compose.example.yml exec jot-server /jot-server user add you@example.com
+#
+# Note:
+#   `/api` routes bypass Authentik forward-auth because JotLite clients authenticate directly
+#   using `POST /api/sessions` and the `X-API-AUTH` session header (Authentik OIDC is planned for P5).
+
+services:
+  jot-server:
+    image: ghcr.io/feimao999/jot-server:latest
+    # Or build locally:
+    # build:
+    #   context: ..
+    #   dockerfile: deploy/Dockerfile.server
+    container_name: jot-server
+    restart: unless-stopped
+    environment:
+      JOT_LISTEN: "0.0.0.0:22300"
+      JOT_DATA_DIR: "/data"
+      JOT_SESSION_TTL_DAYS: "90"
+      JOT_MAX_BODY_MB: "50"
+      RUST_LOG: "info"
+    volumes:
+      - jot_data:/data
+    networks:
+      - traefik_proxy
+    labels:
+      - "traefik.enable=true"
+      - "traefik.http.services.jotlite.loadbalancer.server.port=22300"
+
+      # Higher-priority router for `/api` (no Authentik middleware; client uses X-API-AUTH)
+      - "traefik.http.routers.jotlite-api.rule=Host(`notes.example.com`) && PathPrefix(`/api`)"
+      - "traefik.http.routers.jotlite-api.entrypoints=websecure"
+      - "traefik.http.routers.jotlite-api.tls=true"
+      - "traefik.http.routers.jotlite-api.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.jotlite-api.priority=100"
+      - "traefik.http.routers.jotlite-api.service=jotlite"
+
+      # Optional default router (e.g., future web UI / sharing pages protected by Authentik)
+      - "traefik.http.routers.jotlite.rule=Host(`notes.example.com`)"
+      - "traefik.http.routers.jotlite.entrypoints=websecure"
+      - "traefik.http.routers.jotlite.tls=true"
+      - "traefik.http.routers.jotlite.tls.certresolver=letsencrypt"
+      - "traefik.http.routers.jotlite.priority=10"
+      - "traefik.http.routers.jotlite.middlewares=authentik@docker"
+      - "traefik.http.routers.jotlite.service=jotlite"
+
+volumes:
+  jot_data:
+
+networks:
+  traefik_proxy:
+    external: true

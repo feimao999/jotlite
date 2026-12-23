@@ -1,0 +1,22 @@
+[package]
+name = "jot-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+jot-model.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+comrak.workspace = true
+ammonia.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+futures.workspace = true
+tracing.workspace = true
+chrono.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

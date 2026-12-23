@@ -1,0 +1,1564 @@
+//! Local SQLite + FTS5 storage layer for JotLite.
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::str::FromStr;
+use std::sync::Mutex;
+
+use jot_model::{
+    now_ms, Folder, FolderSummary, ItemEnvelope, ItemType, JotId, Note, NoteSort, NoteSummary,
+    NoteTag, Resource, SearchHit, Tag,
+};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction};
+use serde::{Deserialize, Serialize};
+
+use crate::{CoreError, CoreResult};
+
+const SCHEMA_SQL: &str = include_str!("schema.sql");
+pub const CONFLICTS_FOLDER_TITLE: &str = "冲突";
+const KV_SYNC_CURSOR: &str = "sync_cursor";
+const KV_CONFLICTS_FOLDER_ID: &str = "conflicts_folder_id";
+const KV_SETTINGS: &str = "app_settings";
+
+/// User-facing application settings stored in the local `kv` table.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppSettings {
+    #[serde(default)]
+    pub server_url: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub auth_token: String,
+    #[serde(default = "default_sync_interval")]
+    pub sync_interval_secs: u64,
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    #[serde(default = "default_locale")]
+    pub locale: String,
+}
+
+fn default_sync_interval() -> u64 {
+    300
+}
+
+fn default_theme() -> String {
+    "system".to_string()
+}
+
+fn default_locale() -> String {
+    "zh-CN".to_string()
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            server_url: String::new(),
+            email: String::new(),
+            auth_token: String::new(),
+            sync_interval_secs: default_sync_interval(),
+            theme: default_theme(),
+            locale: default_locale(),
+        }
+    }
+}
+
+/// Partial update payload for editing an existing note.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NoteUpdate {
+    pub parent_id: Option<Option<JotId>>,
+    pub title: Option<String>,
+    pub body: Option<String>,
+    pub is_todo: Option<bool>,
+    pub todo_due: Option<Option<i64>>,
+    pub todo_completed: Option<Option<i64>>,
+}
+
+/// A locally modified or deleted item waiting to be pushed to the server.
+#[derive(Debug, Clone)]
+pub struct DirtyItem {
+    pub item_id: JotId,
+    pub item_type: ItemType,
+    pub rev: i64,
+    pub deleted_locally: bool,
+    pub envelope: Option<ItemEnvelope>,
+}
+
+/// An incoming remote item update or deletion to apply inside a transaction.
+#[derive(Debug, Clone)]
+pub enum RemoteChange {
+    Upsert {
+        id: JotId,
+        item_type: ItemType,
+        rev: i64,
+        envelope: ItemEnvelope,
+    },
+    Delete {
+        id: JotId,
+        item_type: ItemType,
+        rev: i64,
+    },
+}
+
+/// Thread-safe local SQLite store.
+pub struct Store {
+    conn: Mutex<Connection>,
+}
+
+impl Store {
+    /// Opens or creates a persistent SQLite database at `path`.
+    pub fn open(path: impl AsRef<Path>) -> CoreResult<Self> {
+        if let Some(parent) = path.as_ref().parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        let conn = Connection::open(path)?;
+        Self::init(conn)
+    }
+
+    /// Opens an ephemeral in-memory SQLite database (ideal for tests).
+    pub fn open_in_memory() -> CoreResult<Self> {
+        let conn = Connection::open_in_memory()?;
+        Self::init(conn)
+    }
+
+    fn init(conn: Connection) -> CoreResult<Self> {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        conn.pragma_update(None, "synchronous", "NORMAL")?;
+        conn.pragma_update(None, "busy_timeout", 5000)?;
+        conn.execute_batch(SCHEMA_SQL)?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    fn lock(&self) -> CoreResult<std::sync::MutexGuard<'_, Connection>> {
+        self.conn
+            .lock()
+            .map_err(|_| CoreError::Internal("database mutex poisoned".to_string()))
+    }
+
+    // ------------------------------------------------------------------------
+    // Folders
+    // ------------------------------------------------------------------------
+
+    pub fn create_folder(
+        &self,
+        title: impl Into<String>,
+        parent_id: Option<JotId>,
+    ) -> CoreResult<Folder> {
+        let folder = Folder::new(title, parent_id);
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        upsert_folder_tx(&tx, &folder)?;
+        mark_dirty_tx(&tx, folder.id, ItemType::Folder, false)?;
+        tx.commit()?;
+        Ok(folder)
+    }
+
+    pub fn update_folder(
+        &self,
+        id: JotId,
+        title: Option<String>,
+        parent_id: Option<Option<JotId>>,
+    ) -> CoreResult<Folder> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let mut folder =
+            get_folder_tx(&tx, id)?.ok_or_else(|| CoreError::NotFound(format!("folder {id}")))?;
+        if let Some(new_title) = title {
+            folder.title = new_title;
+        }
+        if let Some(new_parent) = parent_id {
+            if new_parent == Some(id) {
+                return Err(CoreError::InvalidInput(
+                    "folder cannot be its own parent".to_string(),
+                ));
+            }
+            folder.parent_id = new_parent;
+        }
+        let now = now_ms();
+        folder.updated_time = now;
+        folder.user_updated_time = now;
+        upsert_folder_tx(&tx, &folder)?;
+        mark_dirty_tx(&tx, folder.id, ItemType::Folder, false)?;
+        tx.commit()?;
+        Ok(folder)
+    }
+
+    pub fn get_folder(&self, id: JotId) -> CoreResult<Option<Folder>> {
+        let conn = self.lock()?;
+        get_folder_tx(&conn, id)
+    }
+
+    pub fn list_folders(&self) -> CoreResult<Vec<FolderSummary>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT f.id, f.parent_id, f.title, f.updated_time, COUNT(n.id) AS note_count
+             FROM folders f
+             LEFT JOIN notes n ON n.parent_id = f.id AND n.deleted_time IS NULL
+             WHERE f.deleted_time IS NULL
+             GROUP BY f.id
+             ORDER BY f.title COLLATE NOCASE ASC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let id_str: String = row.get(0)?;
+            let parent_str: Option<String> = row.get(1)?;
+            let title: String = row.get(2)?;
+            let updated_time: i64 = row.get(3)?;
+            let note_count: i64 = row.get(4)?;
+            Ok((id_str, parent_str, title, updated_time, note_count))
+        })?;
+
+        let mut out = Vec::new();
+        for r in rows {
+            let (id_str, parent_str, title, updated_time, note_count) = r?;
+            out.push(FolderSummary {
+                id: parse_id(&id_str)?,
+                parent_id: parse_opt_id(parent_str)?,
+                title,
+                note_count: note_count.max(0) as usize,
+                updated_time,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Deletes a folder along with any nested sub-folders and notes inside them,
+    /// recording local deletions in `sync_state` for previously synced items.
+    pub fn delete_folder(&self, id: JotId) -> CoreResult<()> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        // Gather the folder and all descendant folders via BFS.
+        let mut folder_ids = vec![id];
+        let mut idx = 0;
+        while idx < folder_ids.len() {
+            let cur = folder_ids[idx].to_hex();
+            idx += 1;
+            let mut stmt = tx.prepare("SELECT id FROM folders WHERE parent_id = ?1")?;
+            let child_ids: Vec<String> = stmt
+                .query_map([cur], |row| row.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for cid in child_ids {
+                folder_ids.push(parse_id(&cid)?);
+            }
+        }
+
+        // Delete notes inside all collected folders.
+        for fid in &folder_ids {
+            let mut stmt = tx.prepare("SELECT id FROM notes WHERE parent_id = ?1")?;
+            let note_ids: Vec<String> = stmt
+                .query_map([fid.to_hex()], |row| row.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for nid_str in note_ids {
+                let nid = parse_id(&nid_str)?;
+                tx.execute("DELETE FROM notes WHERE id = ?1", [nid_str])?;
+                mark_deleted_tx(&tx, nid, ItemType::Note)?;
+            }
+        }
+
+        // Delete the folders themselves.
+        for fid in folder_ids {
+            tx.execute("DELETE FROM folders WHERE id = ?1", [fid.to_hex()])?;
+            mark_deleted_tx(&tx, fid, ItemType::Folder)?;
+        }
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Ensures the dedicated "冲突" (Conflicts) folder exists and returns it.
+    pub fn ensure_conflicts_folder(&self) -> CoreResult<Folder> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        if let Some(saved_id_str) = get_kv_tx(&tx, KV_CONFLICTS_FOLDER_ID)? {
+            if let Ok(saved_id) = JotId::from_str(&saved_id_str) {
+                if let Some(folder) = get_folder_tx(&tx, saved_id)? {
+                    tx.commit()?;
+                    return Ok(folder);
+                }
+            }
+        }
+
+        // Reuse an existing top-level folder named "冲突" if one was synced from another device.
+        let existing_id: Option<String> = tx
+            .query_row(
+                "SELECT id FROM folders WHERE parent_id IS NULL AND title = ?1 AND deleted_time IS NULL LIMIT 1",
+                [CONFLICTS_FOLDER_TITLE],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(id_str) = existing_id {
+            let id = parse_id(&id_str)?;
+            set_kv_tx(&tx, KV_CONFLICTS_FOLDER_ID, &id.to_hex())?;
+            let folder = get_folder_tx(&tx, id)?
+                .ok_or_else(|| CoreError::NotFound(format!("folder {id}")))?;
+            tx.commit()?;
+            return Ok(folder);
+        }
+
+        let folder = Folder::new(CONFLICTS_FOLDER_TITLE, None);
+        upsert_folder_tx(&tx, &folder)?;
+        mark_dirty_tx(&tx, folder.id, ItemType::Folder, false)?;
+        set_kv_tx(&tx, KV_CONFLICTS_FOLDER_ID, &folder.id.to_hex())?;
+        tx.commit()?;
+        Ok(folder)
+    }
+
+    // ------------------------------------------------------------------------
+    // Notes
+    // ------------------------------------------------------------------------
+
+    pub fn create_note(
+        &self,
+        parent_id: Option<JotId>,
+        title: impl Into<String>,
+        body: impl Into<String>,
+    ) -> CoreResult<Note> {
+        let note = Note::new(parent_id, title, body);
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        upsert_note_tx(&tx, &note)?;
+        mark_dirty_tx(&tx, note.id, ItemType::Note, false)?;
+        tx.commit()?;
+        Ok(note)
+    }
+
+    pub fn get_note(&self, id: JotId) -> CoreResult<Option<Note>> {
+        let conn = self.lock()?;
+        get_note_tx(&conn, id)
+    }
+
+    pub fn update_note(&self, id: JotId, patch: NoteUpdate) -> CoreResult<Note> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let mut note =
+            get_note_tx(&tx, id)?.ok_or_else(|| CoreError::NotFound(format!("note {id}")))?;
+
+        if let Some(parent_id) = patch.parent_id {
+            note.parent_id = parent_id;
+        }
+        if let Some(title) = patch.title {
+            note.title = title;
+        }
+        if let Some(body) = patch.body {
+            note.body = body;
+        }
+        if let Some(is_todo) = patch.is_todo {
+            note.is_todo = is_todo;
+        }
+        if let Some(todo_due) = patch.todo_due {
+            note.todo_due = todo_due;
+        }
+        if let Some(todo_completed) = patch.todo_completed {
+            note.todo_completed = todo_completed;
+        }
+
+        let now = now_ms();
+        note.updated_time = now;
+        note.user_updated_time = now;
+
+        upsert_note_tx(&tx, &note)?;
+        mark_dirty_tx(&tx, note.id, ItemType::Note, false)?;
+        tx.commit()?;
+        Ok(note)
+    }
+
+    pub fn delete_note(&self, id: JotId) -> CoreResult<()> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM notes WHERE id = ?1", [id.to_hex()])?;
+        mark_deleted_tx(&tx, id, ItemType::Note)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Lists lightweight note summaries without loading full bodies into memory.
+    pub fn list_notes(
+        &self,
+        folder_id: Option<JotId>,
+        sort: NoteSort,
+        offset: usize,
+        limit: usize,
+    ) -> CoreResult<Vec<NoteSummary>> {
+        let conn = self.lock()?;
+        let order_clause = match sort {
+            NoteSort::UpdatedDesc => "user_updated_time DESC, updated_time DESC",
+            NoteSort::UpdatedAsc => "user_updated_time ASC, updated_time ASC",
+            NoteSort::CreatedDesc => "user_created_time DESC, created_time DESC",
+            NoteSort::TitleAsc => "title COLLATE NOCASE ASC",
+            NoteSort::TitleDesc => "title COLLATE NOCASE DESC",
+        };
+
+        let limit_i64 = limit.min(1000) as i64;
+        let offset_i64 = offset as i64;
+
+        let mut out = Vec::new();
+        if let Some(fid) = folder_id {
+            let sql = format!(
+                "SELECT id, parent_id, title, substr(body, 1, 300), updated_time, user_updated_time,
+                        is_todo, todo_completed, is_conflict
+                 FROM notes
+                 WHERE parent_id = ?1 AND deleted_time IS NULL
+                 ORDER BY {order_clause}
+                 LIMIT ?2 OFFSET ?3"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params![fid.to_hex(), limit_i64, offset_i64], map_summary)?;
+            for row in rows {
+                out.push(row??);
+            }
+        } else {
+            let sql = format!(
+                "SELECT id, parent_id, title, substr(body, 1, 300), updated_time, user_updated_time,
+                        is_todo, todo_completed, is_conflict
+                 FROM notes
+                 WHERE deleted_time IS NULL
+                 ORDER BY {order_clause}
+                 LIMIT ?1 OFFSET ?2"
+            );
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(params![limit_i64, offset_i64], map_summary)?;
+            for row in rows {
+                out.push(row??);
+            }
+        }
+
+        Ok(out)
+    }
+
+    /// Full-text search combining FTS5 trigram (>= 3-char tokens) and LIKE fallback (< 3-char CJK/short terms).
+    pub fn search(&self, query: &str, limit: usize) -> CoreResult<Vec<SearchHit>> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        let can_use_fts = !tokens.is_empty() && tokens.iter().all(|t| t.chars().count() >= 3);
+        let limit_i64 = limit.clamp(1, 200) as i64;
+        let conn = self.lock()?;
+
+        if can_use_fts {
+            let fts_expr = tokens
+                .iter()
+                .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+                .collect::<Vec<_>>()
+                .join(" AND ");
+
+            let mut stmt = conn.prepare(
+                "SELECT n.id, n.parent_id, n.title,
+                        snippet(notes_fts, 1, '<mark>', '</mark>', '…', 24) AS snip,
+                        n.updated_time,
+                        bm25(notes_fts, 5.0, 1.0) AS rank
+                 FROM notes_fts
+                 JOIN notes n ON n.rowid = notes_fts.rowid
+                 WHERE notes_fts MATCH ?1 AND n.deleted_time IS NULL
+                 ORDER BY rank ASC, n.updated_time DESC
+                 LIMIT ?2",
+            )?;
+
+            let rows = stmt.query_map(params![fts_expr, limit_i64], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, f64>(5)?,
+                ))
+            })?;
+
+            let mut hits = Vec::new();
+            for r in rows {
+                let (id_str, parent_str, title, snippet, updated_time, rank) = r?;
+                hits.push(SearchHit {
+                    note_id: parse_id(&id_str)?,
+                    parent_id: parse_opt_id(parent_str)?,
+                    title,
+                    snippet,
+                    updated_time,
+                    rank,
+                });
+            }
+            Ok(hits)
+        } else {
+            // Short query fallback (handles 1–2 Chinese characters seamlessly).
+            let mut conditions = Vec::new();
+            let mut sql_params: Vec<rusqlite::types::Value> = Vec::new();
+            for token in &tokens {
+                let escaped = escape_like(token);
+                let pattern = format!("%{escaped}%");
+                let p_idx = sql_params.len() + 1;
+                conditions.push(format!(
+                    "(lower(title) LIKE lower(?{p_idx}) ESCAPE '\\' OR lower(body) LIKE lower(?{p_idx}) ESCAPE '\\')"
+                ));
+                sql_params.push(rusqlite::types::Value::Text(pattern));
+            }
+            let limit_idx = sql_params.len() + 1;
+            sql_params.push(rusqlite::types::Value::Integer(limit_i64));
+
+            let sql = format!(
+                "SELECT id, parent_id, title, body, updated_time
+                 FROM notes
+                 WHERE deleted_time IS NULL AND {}
+                 ORDER BY updated_time DESC
+                 LIMIT ?{limit_idx}",
+                conditions.join(" AND ")
+            );
+
+            let mut stmt = conn.prepare(&sql)?;
+            let rows = stmt.query_map(rusqlite::params_from_iter(sql_params.iter()), |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, i64>(4)?,
+                ))
+            })?;
+
+            let primary_token = tokens[0];
+            let mut hits = Vec::new();
+            for r in rows {
+                let (id_str, parent_str, title, body, updated_time) = r?;
+                let snippet = build_fallback_snippet(&body, primary_token);
+                let title_match = title.to_lowercase().contains(&primary_token.to_lowercase());
+                hits.push(SearchHit {
+                    note_id: parse_id(&id_str)?,
+                    parent_id: parse_opt_id(parent_str)?,
+                    title,
+                    snippet,
+                    updated_time,
+                    rank: if title_match { -10.0 } else { -1.0 },
+                });
+            }
+            hits.sort_by(|a, b| {
+                a.rank
+                    .partial_cmp(&b.rank)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| b.updated_time.cmp(&a.updated_time))
+            });
+            Ok(hits)
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Sync State & Transactions
+    // ------------------------------------------------------------------------
+
+    pub fn get_sync_cursor(&self) -> CoreResult<i64> {
+        let conn = self.lock()?;
+        let val = get_kv_tx(&conn, KV_SYNC_CURSOR)?;
+        Ok(val.and_then(|s| s.parse::<i64>().ok()).unwrap_or(0))
+    }
+
+    pub fn set_sync_cursor(&self, cursor: i64) -> CoreResult<()> {
+        let conn = self.lock()?;
+        set_kv_tx(&conn, KV_SYNC_CURSOR, &cursor.to_string())
+    }
+
+    /// Returns all dirty items ordered so folders are pushed before notes.
+    pub fn list_dirty_items(&self) -> CoreResult<Vec<DirtyItem>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT item_id, item_type, rev, deleted_locally
+             FROM sync_state
+             WHERE dirty = 1
+             ORDER BY CASE item_type WHEN 2 THEN 0 WHEN 5 THEN 1 WHEN 4 THEN 2 WHEN 1 THEN 3 ELSE 4 END ASC",
+        )?;
+
+        let rows: Vec<(String, u8, i64, bool)> = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, u8>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)? != 0,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut out = Vec::with_capacity(rows.len());
+        for (id_str, raw_type, rev, deleted_locally) in rows {
+            let item_id = parse_id(&id_str)?;
+            let item_type = ItemType::try_from(raw_type)?;
+            let envelope = if deleted_locally {
+                None
+            } else {
+                load_envelope_tx(&conn, item_id, item_type)?
+            };
+            // If item disappeared locally without deletion flag, skip or treat as deleted.
+            if !deleted_locally && envelope.is_none() {
+                continue;
+            }
+            out.push(DirtyItem {
+                item_id,
+                item_type,
+                rev,
+                deleted_locally,
+                envelope,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Updates `sync_state` after a successful push or delete on the server.
+    pub fn mark_synced(
+        &self,
+        item_id: JotId,
+        item_type: ItemType,
+        new_rev: i64,
+        was_delete: bool,
+    ) -> CoreResult<()> {
+        let conn = self.lock()?;
+        if was_delete {
+            conn.execute(
+                "INSERT INTO sync_state(item_id, item_type, rev, dirty, deleted_locally)
+                 VALUES (?1, ?2, ?3, 0, 1)
+                 ON CONFLICT(item_id) DO UPDATE SET rev = excluded.rev, dirty = 0, deleted_locally = 1",
+                params![item_id.to_hex(), item_type.as_u8(), new_rev],
+            )?;
+        } else {
+            conn.execute(
+                "INSERT INTO sync_state(item_id, item_type, rev, dirty, deleted_locally)
+                 VALUES (?1, ?2, ?3, 0, 0)
+                 ON CONFLICT(item_id) DO UPDATE SET rev = excluded.rev, dirty = 0, deleted_locally = 0",
+                params![item_id.to_hex(), item_type.as_u8(), new_rev],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Returns a map of `item_id -> (rev, dirty)` for quick skip checks during delta pull.
+    pub fn get_clean_revs(&self, ids: &[JotId]) -> CoreResult<HashMap<JotId, i64>> {
+        if ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let conn = self.lock()?;
+        let mut map = HashMap::new();
+        let mut stmt = conn.prepare("SELECT rev, dirty FROM sync_state WHERE item_id = ?1")?;
+        for &id in ids {
+            if let Some((rev, dirty)) = stmt
+                .query_row([id.to_hex()], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+                })
+                .optional()?
+            {
+                if dirty == 0 {
+                    map.insert(id, rev);
+                }
+            }
+        }
+        Ok(map)
+    }
+
+    /// Copies the current local version of a conflicted note into the "冲突" folder,
+    /// then marks the original item clean so the server's authoritative version replaces it.
+    pub fn handle_note_conflict(&self, original_id: JotId) -> CoreResult<Option<Note>> {
+        let conflicts_folder = self.ensure_conflicts_folder()?;
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        let created_copy = if let Some(local_note) = get_note_tx(&tx, original_id)? {
+            let now = now_ms();
+            let mut copy = local_note;
+            copy.id = JotId::new();
+            copy.parent_id = Some(conflicts_folder.id);
+            copy.title = if copy.title.is_empty() {
+                "无标题笔记 (冲突副本)".to_string()
+            } else {
+                format!("{} (冲突副本)", copy.title)
+            };
+            copy.is_conflict = true;
+            copy.conflict_original_id = Some(original_id);
+            copy.created_time = now;
+            copy.updated_time = now;
+            copy.user_updated_time = now;
+
+            upsert_note_tx(&tx, &copy)?;
+            mark_dirty_tx(&tx, copy.id, ItemType::Note, false)?;
+            Some(copy)
+        } else {
+            None
+        };
+
+        // Mark original clean so incoming remote version overwrites it cleanly.
+        tx.execute(
+            "UPDATE sync_state SET dirty = 0, deleted_locally = 0 WHERE item_id = ?1",
+            [original_id.to_hex()],
+        )?;
+
+        tx.commit()?;
+        Ok(created_copy)
+    }
+
+    /// Clears the dirty flag on a conflicted non-note item (e.g., folder) so the remote wins.
+    pub fn clear_dirty(&self, item_id: JotId) -> CoreResult<()> {
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE sync_state SET dirty = 0, deleted_locally = 0 WHERE item_id = ?1",
+            [item_id.to_hex()],
+        )?;
+        Ok(())
+    }
+
+    /// Applies a batch of remote changes and updates the sync cursor inside one transaction.
+    pub fn apply_remote_changes(
+        &self,
+        changes: &[RemoteChange],
+        new_cursor: Option<i64>,
+    ) -> CoreResult<(usize, usize)> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let mut applied = 0usize;
+        let mut deleted = 0usize;
+
+        for change in changes {
+            match change {
+                RemoteChange::Upsert {
+                    id,
+                    item_type,
+                    rev,
+                    envelope,
+                } => {
+                    apply_envelope_tx(&tx, envelope)?;
+                    tx.execute(
+                        "INSERT INTO sync_state(item_id, item_type, rev, dirty, deleted_locally)
+                         VALUES (?1, ?2, ?3, 0, 0)
+                         ON CONFLICT(item_id) DO UPDATE SET item_type = excluded.item_type, rev = excluded.rev, dirty = 0, deleted_locally = 0",
+                        params![id.to_hex(), item_type.as_u8(), rev],
+                    )?;
+                    applied += 1;
+                }
+                RemoteChange::Delete { id, item_type, rev } => {
+                    delete_entity_tx(&tx, *id, *item_type)?;
+                    tx.execute(
+                        "INSERT INTO sync_state(item_id, item_type, rev, dirty, deleted_locally)
+                         VALUES (?1, ?2, ?3, 0, 1)
+                         ON CONFLICT(item_id) DO UPDATE SET rev = excluded.rev, dirty = 0, deleted_locally = 1",
+                        params![id.to_hex(), item_type.as_u8(), rev],
+                    )?;
+                    deleted += 1;
+                }
+            }
+        }
+
+        if let Some(cursor) = new_cursor {
+            set_kv_tx(&tx, KV_SYNC_CURSOR, &cursor.to_string())?;
+        }
+
+        tx.commit()?;
+        Ok((applied, deleted))
+    }
+
+    // ------------------------------------------------------------------------
+    // Settings & KV
+    // ------------------------------------------------------------------------
+
+    pub fn get_kv(&self, key: &str) -> CoreResult<Option<String>> {
+        let conn = self.lock()?;
+        get_kv_tx(&conn, key)
+    }
+
+    pub fn set_kv(&self, key: &str, value: &str) -> CoreResult<()> {
+        let conn = self.lock()?;
+        set_kv_tx(&conn, key, value)
+    }
+
+    pub fn get_settings(&self) -> CoreResult<AppSettings> {
+        let conn = self.lock()?;
+        match get_kv_tx(&conn, KV_SETTINGS)? {
+            Some(raw) => Ok(serde_json::from_str(&raw)?),
+            None => Ok(AppSettings::default()),
+        }
+    }
+
+    pub fn set_settings(&self, settings: &AppSettings) -> CoreResult<()> {
+        let raw = serde_json::to_string(settings)?;
+        let conn = self.lock()?;
+        set_kv_tx(&conn, KV_SETTINGS, &raw)
+    }
+
+    /// Ensures at least one welcome notebook exists on first launch.
+    pub fn ensure_default_folder(&self) -> CoreResult<Folder> {
+        let existing = self.list_folders()?;
+        if let Some(first) = existing.first() {
+            if let Some(folder) = self.get_folder(first.id)? {
+                return Ok(folder);
+            }
+        }
+        self.create_folder("默认笔记本", None)
+    }
+
+    /// Returns IDs of all existing local notes (useful for diagnostics and tests).
+    pub fn all_note_ids(&self) -> CoreResult<HashSet<JotId>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare("SELECT id FROM notes WHERE deleted_time IS NULL")?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut set = HashSet::new();
+        for r in rows {
+            set.insert(parse_id(&r?)?);
+        }
+        Ok(set)
+    }
+}
+
+// ============================================================================
+// Internal SQL helpers
+// ============================================================================
+
+fn parse_id(s: &str) -> CoreResult<JotId> {
+    JotId::from_str(s).map_err(CoreError::Model)
+}
+
+fn parse_opt_id(opt: Option<String>) -> CoreResult<Option<JotId>> {
+    match opt {
+        Some(s) if !s.is_empty() => Ok(Some(parse_id(&s)?)),
+        _ => Ok(None),
+    }
+}
+
+fn get_kv_tx(conn: &Connection, key: &str) -> CoreResult<Option<String>> {
+    let val = conn
+        .query_row("SELECT value FROM kv WHERE key = ?1", [key], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()?;
+    Ok(val)
+}
+
+fn set_kv_tx(conn: &Connection, key: &str, value: &str) -> CoreResult<()> {
+    conn.execute(
+        "INSERT INTO kv(key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
+fn mark_dirty_tx(
+    tx: &Transaction<'_>,
+    id: JotId,
+    item_type: ItemType,
+    deleted: bool,
+) -> CoreResult<()> {
+    tx.execute(
+        "INSERT INTO sync_state(item_id, item_type, rev, dirty, deleted_locally)
+         VALUES (?1, ?2, 0, 1, ?3)
+         ON CONFLICT(item_id) DO UPDATE SET dirty = 1, deleted_locally = excluded.deleted_locally",
+        params![id.to_hex(), item_type.as_u8(), i64::from(deleted)],
+    )?;
+    Ok(())
+}
+
+fn mark_deleted_tx(tx: &Transaction<'_>, id: JotId, item_type: ItemType) -> CoreResult<()> {
+    let existing_rev: Option<i64> = tx
+        .query_row(
+            "SELECT rev FROM sync_state WHERE item_id = ?1",
+            [id.to_hex()],
+            |row| row.get(0),
+        )
+        .optional()?;
+
+    match existing_rev {
+        Some(rev) if rev > 0 => {
+            tx.execute(
+                "UPDATE sync_state SET dirty = 1, deleted_locally = 1 WHERE item_id = ?1",
+                [id.to_hex()],
+            )?;
+        }
+        _ => {
+            // Never pushed to server; just remove local sync tracking.
+            tx.execute("DELETE FROM sync_state WHERE item_id = ?1", [id.to_hex()])?;
+        }
+    }
+    let _ = item_type;
+    Ok(())
+}
+
+fn upsert_folder_tx(tx: &Transaction<'_>, f: &Folder) -> CoreResult<()> {
+    tx.execute(
+        "INSERT INTO folders(
+            id, parent_id, title, created_time, updated_time,
+            user_created_time, user_updated_time, icon, encryption_applied, deleted_time
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+         ON CONFLICT(id) DO UPDATE SET
+            parent_id = excluded.parent_id,
+            title = excluded.title,
+            created_time = excluded.created_time,
+            updated_time = excluded.updated_time,
+            user_created_time = excluded.user_created_time,
+            user_updated_time = excluded.user_updated_time,
+            icon = excluded.icon,
+            encryption_applied = excluded.encryption_applied,
+            deleted_time = excluded.deleted_time",
+        params![
+            f.id.to_hex(),
+            f.parent_id.map(|id| id.to_hex()),
+            f.title,
+            f.created_time,
+            f.updated_time,
+            f.user_created_time,
+            f.user_updated_time,
+            f.icon,
+            i64::from(f.encryption_applied),
+            f.deleted_time,
+        ],
+    )?;
+    Ok(())
+}
+
+fn get_folder_tx(conn: &Connection, id: JotId) -> CoreResult<Option<Folder>> {
+    let row = conn
+        .query_row(
+            "SELECT id, parent_id, title, created_time, updated_time,
+                    user_created_time, user_updated_time, icon, encryption_applied, deleted_time
+             FROM folders WHERE id = ?1",
+            [id.to_hex()],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, i64>(6)?,
+                    r.get::<_, Option<String>>(7)?,
+                    r.get::<_, i64>(8)? != 0,
+                    r.get::<_, Option<i64>>(9)?,
+                ))
+            },
+        )
+        .optional()?;
+
+    match row {
+        Some((
+            id_str,
+            parent_str,
+            title,
+            created_time,
+            updated_time,
+            user_created_time,
+            user_updated_time,
+            icon,
+            encryption_applied,
+            deleted_time,
+        )) => Ok(Some(Folder {
+            id: parse_id(&id_str)?,
+            parent_id: parse_opt_id(parent_str)?,
+            title,
+            created_time,
+            updated_time,
+            user_created_time,
+            user_updated_time,
+            icon,
+            encryption_applied,
+            deleted_time,
+        })),
+        None => Ok(None),
+    }
+}
+
+fn upsert_note_tx(tx: &Transaction<'_>, n: &Note) -> CoreResult<()> {
+    tx.execute(
+        "INSERT INTO notes(
+            id, parent_id, title, body, created_time, updated_time,
+            user_created_time, user_updated_time, is_todo, todo_due, todo_completed,
+            is_conflict, conflict_original_id, source_url, author,
+            latitude, longitude, altitude, markup_language, sort_order,
+            encryption_applied, deleted_time
+         ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6,
+            ?7, ?8, ?9, ?10, ?11,
+            ?12, ?13, ?14, ?15,
+            ?16, ?17, ?18, ?19, ?20,
+            ?21, ?22
+         )
+         ON CONFLICT(id) DO UPDATE SET
+            parent_id = excluded.parent_id,
+            title = excluded.title,
+            body = excluded.body,
+            created_time = excluded.created_time,
+            updated_time = excluded.updated_time,
+            user_created_time = excluded.user_created_time,
+            user_updated_time = excluded.user_updated_time,
+            is_todo = excluded.is_todo,
+            todo_due = excluded.todo_due,
+            todo_completed = excluded.todo_completed,
+            is_conflict = excluded.is_conflict,
+            conflict_original_id = excluded.conflict_original_id,
+            source_url = excluded.source_url,
+            author = excluded.author,
+            latitude = excluded.latitude,
+            longitude = excluded.longitude,
+            altitude = excluded.altitude,
+            markup_language = excluded.markup_language,
+            sort_order = excluded.sort_order,
+            encryption_applied = excluded.encryption_applied,
+            deleted_time = excluded.deleted_time",
+        params![
+            n.id.to_hex(),
+            n.parent_id.map(|id| id.to_hex()),
+            n.title,
+            n.body,
+            n.created_time,
+            n.updated_time,
+            n.user_created_time,
+            n.user_updated_time,
+            i64::from(n.is_todo),
+            n.todo_due,
+            n.todo_completed,
+            i64::from(n.is_conflict),
+            n.conflict_original_id.map(|id| id.to_hex()),
+            n.source_url,
+            n.author,
+            n.latitude,
+            n.longitude,
+            n.altitude,
+            i64::from(n.markup_language),
+            n.order,
+            i64::from(n.encryption_applied),
+            n.deleted_time,
+        ],
+    )?;
+    Ok(())
+}
+
+fn get_note_tx(conn: &Connection, id: JotId) -> CoreResult<Option<Note>> {
+    let row = conn
+        .query_row(
+            "SELECT id, parent_id, title, body, created_time, updated_time,
+                    user_created_time, user_updated_time, is_todo, todo_due, todo_completed,
+                    is_conflict, conflict_original_id, source_url, author,
+                    latitude, longitude, altitude, markup_language, sort_order,
+                    encryption_applied, deleted_time
+             FROM notes WHERE id = ?1",
+            [id.to_hex()],
+            |r| {
+                Ok(RawNoteRow {
+                    id: r.get(0)?,
+                    parent_id: r.get(1)?,
+                    title: r.get(2)?,
+                    body: r.get(3)?,
+                    created_time: r.get(4)?,
+                    updated_time: r.get(5)?,
+                    user_created_time: r.get(6)?,
+                    user_updated_time: r.get(7)?,
+                    is_todo: r.get::<_, i64>(8)? != 0,
+                    todo_due: r.get(9)?,
+                    todo_completed: r.get(10)?,
+                    is_conflict: r.get::<_, i64>(11)? != 0,
+                    conflict_original_id: r.get(12)?,
+                    source_url: r.get(13)?,
+                    author: r.get(14)?,
+                    latitude: r.get(15)?,
+                    longitude: r.get(16)?,
+                    altitude: r.get(17)?,
+                    markup_language: r.get::<_, i64>(18)? as u8,
+                    order: r.get(19)?,
+                    encryption_applied: r.get::<_, i64>(20)? != 0,
+                    deleted_time: r.get(21)?,
+                })
+            },
+        )
+        .optional()?;
+
+    match row {
+        Some(r) => Ok(Some(Note {
+            id: parse_id(&r.id)?,
+            parent_id: parse_opt_id(r.parent_id)?,
+            title: r.title,
+            body: r.body,
+            created_time: r.created_time,
+            updated_time: r.updated_time,
+            user_created_time: r.user_created_time,
+            user_updated_time: r.user_updated_time,
+            is_todo: r.is_todo,
+            todo_due: r.todo_due,
+            todo_completed: r.todo_completed,
+            is_conflict: r.is_conflict,
+            conflict_original_id: parse_opt_id(r.conflict_original_id)?,
+            source_url: r.source_url,
+            author: r.author,
+            latitude: r.latitude,
+            longitude: r.longitude,
+            altitude: r.altitude,
+            markup_language: r.markup_language,
+            order: r.order,
+            encryption_applied: r.encryption_applied,
+            deleted_time: r.deleted_time,
+        })),
+        None => Ok(None),
+    }
+}
+
+struct RawNoteRow {
+    id: String,
+    parent_id: Option<String>,
+    title: String,
+    body: String,
+    created_time: i64,
+    updated_time: i64,
+    user_created_time: i64,
+    user_updated_time: i64,
+    is_todo: bool,
+    todo_due: Option<i64>,
+    todo_completed: Option<i64>,
+    is_conflict: bool,
+    conflict_original_id: Option<String>,
+    source_url: Option<String>,
+    author: Option<String>,
+    latitude: Option<f64>,
+    longitude: Option<f64>,
+    altitude: Option<f64>,
+    markup_language: u8,
+    order: f64,
+    encryption_applied: bool,
+    deleted_time: Option<i64>,
+}
+
+fn load_envelope_tx(
+    conn: &Connection,
+    id: JotId,
+    item_type: ItemType,
+) -> CoreResult<Option<ItemEnvelope>> {
+    match item_type {
+        ItemType::Note => Ok(get_note_tx(conn, id)?
+            .map(|n| ItemEnvelope::from_note(&n))
+            .transpose()?),
+        ItemType::Folder => Ok(get_folder_tx(conn, id)?
+            .map(|f| ItemEnvelope::from_folder(&f))
+            .transpose()?),
+        ItemType::Tag => {
+            let row = conn
+                .query_row(
+                    "SELECT id, title, created_time, updated_time, user_created_time, user_updated_time, encryption_applied
+                     FROM tags WHERE id = ?1",
+                    [id.to_hex()],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, i64>(2)?,
+                            r.get::<_, i64>(3)?,
+                            r.get::<_, i64>(4)?,
+                            r.get::<_, i64>(5)?,
+                            r.get::<_, i64>(6)? != 0,
+                        ))
+                    },
+                )
+                .optional()?;
+            match row {
+                Some((id_s, title, ct, ut, uct, uut, enc)) => {
+                    let tag = Tag {
+                        id: parse_id(&id_s)?,
+                        title,
+                        created_time: ct,
+                        updated_time: ut,
+                        user_created_time: uct,
+                        user_updated_time: uut,
+                        encryption_applied: enc,
+                    };
+                    Ok(Some(ItemEnvelope::from_tag(&tag)?))
+                }
+                None => Ok(None),
+            }
+        }
+        ItemType::NoteTag => {
+            let row = conn
+                .query_row(
+                    "SELECT id, note_id, tag_id, created_time, updated_time, encryption_applied
+                     FROM note_tags WHERE id = ?1",
+                    [id.to_hex()],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, i64>(3)?,
+                            r.get::<_, i64>(4)?,
+                            r.get::<_, i64>(5)? != 0,
+                        ))
+                    },
+                )
+                .optional()?;
+            match row {
+                Some((id_s, nid, tid, ct, ut, enc)) => {
+                    let nt = NoteTag {
+                        id: parse_id(&id_s)?,
+                        note_id: parse_id(&nid)?,
+                        tag_id: parse_id(&tid)?,
+                        created_time: ct,
+                        updated_time: ut,
+                        encryption_applied: enc,
+                    };
+                    Ok(Some(ItemEnvelope::from_note_tag(&nt)?))
+                }
+                None => Ok(None),
+            }
+        }
+        ItemType::Resource => {
+            let row = conn
+                .query_row(
+                    "SELECT id, title, mime, filename, file_extension, size, sha256,
+                            created_time, updated_time, user_created_time, user_updated_time,
+                            encryption_applied, blob_updated_time
+                     FROM resources WHERE id = ?1",
+                    [id.to_hex()],
+                    |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, String>(2)?,
+                            r.get::<_, String>(3)?,
+                            r.get::<_, String>(4)?,
+                            r.get::<_, i64>(5)?,
+                            r.get::<_, Option<String>>(6)?,
+                            r.get::<_, i64>(7)?,
+                            r.get::<_, i64>(8)?,
+                            r.get::<_, i64>(9)?,
+                            r.get::<_, i64>(10)?,
+                            r.get::<_, i64>(11)? != 0,
+                            r.get::<_, Option<i64>>(12)?,
+                        ))
+                    },
+                )
+                .optional()?;
+            match row {
+                Some((id_s, title, mime, filename, ext, size, sha, ct, ut, uct, uut, enc, but)) => {
+                    let res = Resource {
+                        id: parse_id(&id_s)?,
+                        title,
+                        mime,
+                        filename,
+                        file_extension: ext,
+                        size,
+                        sha256: sha,
+                        created_time: ct,
+                        updated_time: ut,
+                        user_created_time: uct,
+                        user_updated_time: uut,
+                        encryption_applied: enc,
+                        blob_updated_time: but,
+                    };
+                    Ok(Some(ItemEnvelope::from_resource(&res)?))
+                }
+                None => Ok(None),
+            }
+        }
+        ItemType::MasterKey => Ok(None),
+    }
+}
+
+fn apply_envelope_tx(tx: &Transaction<'_>, envelope: &ItemEnvelope) -> CoreResult<()> {
+    match envelope {
+        ItemEnvelope::Plain { item_type, data } => match item_type {
+            ItemType::Note => {
+                let note: Note = serde_json::from_value(data.clone())?;
+                upsert_note_tx(tx, &note)
+            }
+            ItemType::Folder => {
+                let folder: Folder = serde_json::from_value(data.clone())?;
+                upsert_folder_tx(tx, &folder)
+            }
+            ItemType::Tag => {
+                let tag: Tag = serde_json::from_value(data.clone())?;
+                tx.execute(
+                    "INSERT INTO tags(id, title, created_time, updated_time, user_created_time, user_updated_time, encryption_applied)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                     ON CONFLICT(id) DO UPDATE SET
+                        title = excluded.title,
+                        updated_time = excluded.updated_time,
+                        user_updated_time = excluded.user_updated_time,
+                        encryption_applied = excluded.encryption_applied",
+                    params![
+                        tag.id.to_hex(),
+                        tag.title,
+                        tag.created_time,
+                        tag.updated_time,
+                        tag.user_created_time,
+                        tag.user_updated_time,
+                        i64::from(tag.encryption_applied),
+                    ],
+                )?;
+                Ok(())
+            }
+            ItemType::NoteTag => {
+                let nt: NoteTag = serde_json::from_value(data.clone())?;
+                tx.execute(
+                    "INSERT INTO note_tags(id, note_id, tag_id, created_time, updated_time, encryption_applied)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT(id) DO UPDATE SET
+                        note_id = excluded.note_id,
+                        tag_id = excluded.tag_id,
+                        updated_time = excluded.updated_time,
+                        encryption_applied = excluded.encryption_applied",
+                    params![
+                        nt.id.to_hex(),
+                        nt.note_id.to_hex(),
+                        nt.tag_id.to_hex(),
+                        nt.created_time,
+                        nt.updated_time,
+                        i64::from(nt.encryption_applied),
+                    ],
+                )?;
+                Ok(())
+            }
+            ItemType::Resource => {
+                let r: Resource = serde_json::from_value(data.clone())?;
+                tx.execute(
+                    "INSERT INTO resources(id, title, mime, filename, file_extension, size, sha256,
+                        created_time, updated_time, user_created_time, user_updated_time,
+                        encryption_applied, blob_updated_time)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+                     ON CONFLICT(id) DO UPDATE SET
+                        title = excluded.title,
+                        mime = excluded.mime,
+                        filename = excluded.filename,
+                        file_extension = excluded.file_extension,
+                        size = excluded.size,
+                        sha256 = excluded.sha256,
+                        updated_time = excluded.updated_time,
+                        user_updated_time = excluded.user_updated_time,
+                        encryption_applied = excluded.encryption_applied,
+                        blob_updated_time = excluded.blob_updated_time",
+                    params![
+                        r.id.to_hex(),
+                        r.title,
+                        r.mime,
+                        r.filename,
+                        r.file_extension,
+                        r.size,
+                        r.sha256,
+                        r.created_time,
+                        r.updated_time,
+                        r.user_created_time,
+                        r.user_updated_time,
+                        i64::from(r.encryption_applied),
+                        r.blob_updated_time,
+                    ],
+                )?;
+                Ok(())
+            }
+            ItemType::MasterKey => Ok(()),
+        },
+        ItemEnvelope::Encrypted { .. } => Err(CoreError::Sync(
+            "encrypted items require E2EE support (planned for P3)".to_string(),
+        )),
+    }
+}
+
+fn delete_entity_tx(tx: &Transaction<'_>, id: JotId, item_type: ItemType) -> CoreResult<()> {
+    let hex = id.to_hex();
+    match item_type {
+        ItemType::Note => {
+            tx.execute("DELETE FROM notes WHERE id = ?1", [hex])?;
+        }
+        ItemType::Folder => {
+            tx.execute("DELETE FROM folders WHERE id = ?1", [hex])?;
+        }
+        ItemType::Tag => {
+            tx.execute("DELETE FROM tags WHERE id = ?1", [hex])?;
+        }
+        ItemType::NoteTag => {
+            tx.execute("DELETE FROM note_tags WHERE id = ?1", [hex])?;
+        }
+        ItemType::Resource => {
+            tx.execute("DELETE FROM resources WHERE id = ?1", [hex])?;
+        }
+        ItemType::MasterKey => {}
+    }
+    Ok(())
+}
+
+fn map_summary(row: &Row<'_>) -> rusqlite::Result<CoreResult<NoteSummary>> {
+    let id_str: String = row.get(0)?;
+    let parent_str: Option<String> = row.get(1)?;
+    let title: String = row.get(2)?;
+    let raw_excerpt: String = row.get(3)?;
+    let updated_time: i64 = row.get(4)?;
+    let user_updated_time: i64 = row.get(5)?;
+    let is_todo: bool = row.get::<_, i64>(6)? != 0;
+    let todo_completed: Option<i64> = row.get(7)?;
+    let is_conflict: bool = row.get::<_, i64>(8)? != 0;
+
+    Ok((|| {
+        Ok(NoteSummary {
+            id: parse_id(&id_str)?,
+            parent_id: parse_opt_id(parent_str)?,
+            title,
+            excerpt: make_excerpt(&raw_excerpt, 120),
+            updated_time,
+            user_updated_time,
+            is_todo,
+            todo_completed,
+            is_conflict,
+        })
+    })())
+}
+
+fn make_excerpt(raw: &str, max_chars: usize) -> String {
+    let cleaned = raw
+        .lines()
+        .map(|l| {
+            l.trim()
+                .trim_start_matches(['#', '>', '-', '*', '`'])
+                .trim()
+        })
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let mut out = String::new();
+    for (idx, ch) in cleaned.chars().enumerate() {
+        if idx >= max_chars {
+            out.push('…');
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn escape_like(input: &str) -> String {
+    input
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_")
+}
+
+fn build_fallback_snippet(body: &str, token: &str) -> String {
+    let lower_body = body.to_lowercase();
+    let lower_token = token.to_lowercase();
+    if let Some(byte_idx) = lower_body.find(&lower_token) {
+        // Map byte offset safely on original string by iterating char indices.
+        let char_pos = body
+            .char_indices()
+            .take_while(|(i, _)| *i < byte_idx)
+            .count();
+        let chars: Vec<char> = body.chars().collect();
+        let start = char_pos.saturating_sub(24);
+        let end = (char_pos + token.chars().count() + 48).min(chars.len());
+        let mut snippet = String::new();
+        if start > 0 {
+            snippet.push('…');
+        }
+        for &c in &chars[start..end] {
+            snippet.push(if c == '\n' || c == '\r' { ' ' } else { c });
+        }
+        if end < chars.len() {
+            snippet.push('…');
+        }
+        snippet
+    } else {
+        make_excerpt(body, 96)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crud_folders_and_notes() {
+        let store = Store::open_in_memory().unwrap();
+        let work = store.create_folder("工作", None).unwrap();
+        let sub = store.create_folder("项目", Some(work.id)).unwrap();
+        assert_eq!(sub.parent_id, Some(work.id));
+
+        let note = store
+            .create_note(Some(work.id), "第一篇笔记", "# 标题\n\n这是正文内容")
+            .unwrap();
+        let fetched = store.get_note(note.id).unwrap().unwrap();
+        assert_eq!(fetched.title, "第一篇笔记");
+        assert_eq!(fetched.body, "# 标题\n\n这是正文内容");
+
+        let updated = store
+            .update_note(
+                note.id,
+                NoteUpdate {
+                    title: Some("更新后的标题".into()),
+                    body: Some("更新后的正文".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(updated.title, "更新后的标题");
+
+        let summaries = store
+            .list_notes(Some(work.id), NoteSort::UpdatedDesc, 0, 50)
+            .unwrap();
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].title, "更新后的标题");
+        assert!(summaries[0].excerpt.contains("更新后的正文"));
+
+        let folders = store.list_folders().unwrap();
+        let work_summary = folders.iter().find(|f| f.id == work.id).unwrap();
+        assert_eq!(work_summary.note_count, 1);
+
+        store.delete_note(note.id).unwrap();
+        assert!(store.get_note(note.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn search_supports_chinese_long_and_short_queries() {
+        let store = Store::open_in_memory().unwrap();
+        let folder = store.create_folder("默认", None).unwrap();
+        store
+            .create_note(
+                Some(folder.id),
+                "Rust 架构设计",
+                "使用 SQLite FTS5 实现高效的中文全文搜索与离线同步。",
+            )
+            .unwrap();
+        store
+            .create_note(
+                Some(folder.id),
+                "部署指南",
+                "在 Docker 与 Traefik 环境下运行 jot-server。",
+            )
+            .unwrap();
+
+        // >= 3 chars -> FTS5 trigram
+        let hits = store.search("全文搜索", 20).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].title, "Rust 架构设计");
+
+        // 2 chars -> short Chinese fallback
+        let short_hits = store.search("部署", 20).unwrap();
+        assert_eq!(short_hits.len(), 1);
+        assert_eq!(short_hits[0].title, "部署指南");
+
+        // 1 char -> short Chinese fallback
+        let one_char = store.search("步", 20).unwrap();
+        assert_eq!(one_char.len(), 1);
+        assert_eq!(one_char[0].title, "Rust 架构设计");
+
+        // English >= 3 chars -> FTS5 trigram
+        let eng = store.search("Traefik", 20).unwrap();
+        assert_eq!(eng.len(), 1);
+        assert_eq!(eng[0].title, "部署指南");
+    }
+
+    #[test]
+    fn conflict_copy_creates_conflicts_folder_and_preserves_local_body() {
+        let store = Store::open_in_memory().unwrap();
+        let folder = store.create_folder("日常", None).unwrap();
+        let note = store
+            .create_note(Some(folder.id), "周报", "本地版本内容")
+            .unwrap();
+
+        let copy = store.handle_note_conflict(note.id).unwrap().unwrap();
+        assert!(copy.is_conflict);
+        assert_eq!(copy.conflict_original_id, Some(note.id));
+        assert_eq!(copy.body, "本地版本内容");
+        assert!(copy.title.contains("冲突副本"));
+
+        let conflicts_folder = store.get_folder(copy.parent_id.unwrap()).unwrap().unwrap();
+        assert_eq!(conflicts_folder.title, CONFLICTS_FOLDER_TITLE);
+    }
+}

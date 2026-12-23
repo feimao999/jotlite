@@ -1,0 +1,335 @@
+//! End-to-end server API and dual-client synchronization integration tests.
+
+use std::sync::Arc;
+
+use jot_core::{NoteUpdate, Store, SyncClient, CONFLICTS_FOLDER_TITLE};
+use jot_model::{ItemEnvelope, JotId, Note, NoteSort, SyncInfo};
+use jot_server::{build_router, AppState, Config, ServerStore};
+use reqwest::StatusCode;
+use tempfile::TempDir;
+use tokio::net::TcpListener;
+
+struct TestServer {
+    base_url: String,
+    _dir: TempDir,
+    store: Arc<ServerStore>,
+}
+
+async fn spawn_test_server() -> TestServer {
+    let dir = TempDir::new().unwrap();
+    let cfg = Config {
+        listen: "127.0.0.1:0".to_string(),
+        data_dir: dir.path().to_path_buf(),
+        session_ttl_days: 30,
+        max_body_mb: 16,
+        cors_origin: None,
+    };
+    let store = Arc::new(
+        ServerStore::open(&cfg.db_path(), &cfg.blobs_dir(), cfg.session_ttl_days).unwrap(),
+    );
+    let app = build_router(
+        AppState {
+            store: store.clone(),
+        },
+        &cfg,
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    TestServer {
+        base_url: format!("http://{addr}"),
+        _dir: dir,
+        store,
+    }
+}
+
+#[tokio::test]
+async fn server_api_auth_if_match_delta_info_and_blobs() {
+    let srv = spawn_test_server().await;
+    srv.store
+        .create_user("alice@example.com", "secret-pass-123")
+        .unwrap();
+
+    let http = reqwest::Client::new();
+
+    // Ping succeeds without auth
+    let ping = http
+        .get(format!("{}/api/ping", srv.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ping.status(), StatusCode::OK);
+
+    // Unauthenticated delta fails with 401
+    let unauth = http
+        .get(format!("{}/api/items/delta?cursor=0", srv.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+    // Bad password fails
+    assert!(
+        SyncClient::login(&srv.base_url, "alice@example.com", "wrong")
+            .await
+            .is_err()
+    );
+
+    // Valid login succeeds
+    let session = SyncClient::login(&srv.base_url, "alice@example.com", "secret-pass-123")
+        .await
+        .unwrap();
+    let token = session.token.clone();
+
+    // Info GET / PUT
+    let client = SyncClient::new(&srv.base_url, &token).unwrap();
+    let info = client.get_info().await.unwrap();
+    assert_eq!(info.version, 1);
+    assert!(!info.e2ee_enabled);
+
+    let updated_info = SyncInfo {
+        version: 1,
+        e2ee_enabled: false,
+        active_master_key_id: None,
+        master_keys: vec![],
+    };
+    let put_info = http
+        .put(format!("{}/api/info", srv.base_url))
+        .header("X-API-AUTH", &token)
+        .json(&updated_info)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_info.status(), StatusCode::OK);
+
+    // PUT item with If-Match: 0 creates rev 1
+    let note = Note::new(None, "API 测试", "内容 v1");
+    let env = ItemEnvelope::from_note(&note).unwrap();
+    let r1 = http
+        .put(format!("{}/api/items/{}", srv.base_url, note.id.to_hex()))
+        .header("X-API-AUTH", &token)
+        .header("If-Match", "0")
+        .json(&env)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r1.status(), StatusCode::OK);
+
+    // PUT with stale If-Match: 0 returns 412 Precondition Failed
+    let r_conflict = http
+        .put(format!("{}/api/items/{}", srv.base_url, note.id.to_hex()))
+        .header("X-API-AUTH", &token)
+        .header("If-Match", "0")
+        .json(&env)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_conflict.status(), StatusCode::PRECONDITION_FAILED);
+
+    // PUT with matching If-Match: 1 succeeds -> rev 2
+    let r2 = http
+        .put(format!("{}/api/items/{}", srv.base_url, note.id.to_hex()))
+        .header("X-API-AUTH", &token)
+        .header("If-Match", "1")
+        .json(&env)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r2.status(), StatusCode::OK);
+
+    // DELETE with stale If-Match: 1 returns 412
+    let del_conflict = http
+        .delete(format!("{}/api/items/{}", srv.base_url, note.id.to_hex()))
+        .header("X-API-AUTH", &token)
+        .header("If-Match", "1")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_conflict.status(), StatusCode::PRECONDITION_FAILED);
+
+    // DELETE with matching If-Match: 2 succeeds
+    let del_ok = http
+        .delete(format!("{}/api/items/{}", srv.base_url, note.id.to_hex()))
+        .header("X-API-AUTH", &token)
+        .header("If-Match", "2")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(del_ok.status(), StatusCode::OK);
+
+    // Binary blob PUT / GET / DELETE
+    let blob_id = JotId::new();
+    let payload = b"binary-attachment-payload-bytes".to_vec();
+    let put_b = http
+        .put(format!("{}/api/blobs/{}", srv.base_url, blob_id.to_hex()))
+        .header("X-API-AUTH", &token)
+        .body(payload.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_b.status(), StatusCode::OK);
+
+    let got_b = http
+        .get(format!("{}/api/blobs/{}", srv.base_url, blob_id.to_hex()))
+        .header("X-API-AUTH", &token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(got_b.status(), StatusCode::OK);
+    assert_eq!(got_b.bytes().await.unwrap().as_ref(), payload.as_slice());
+
+    // Logout revokes token
+    client.logout().await.unwrap();
+    let after_logout = http
+        .get(format!("{}/api/info", srv.base_url))
+        .header("X-API-AUTH", &token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(after_logout.status(), StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn dual_client_sync_create_update_delete_and_conflict() {
+    let srv = spawn_test_server().await;
+    srv.store
+        .create_user("sync@example.com", "sync-pass-123")
+        .unwrap();
+
+    let sess_a = SyncClient::login(&srv.base_url, "sync@example.com", "sync-pass-123")
+        .await
+        .unwrap();
+    let sess_b = SyncClient::login(&srv.base_url, "sync@example.com", "sync-pass-123")
+        .await
+        .unwrap();
+
+    let client_a = SyncClient::new(&srv.base_url, &sess_a.token).unwrap();
+    let client_b = SyncClient::new(&srv.base_url, &sess_b.token).unwrap();
+
+    let store_a = Store::open_in_memory().unwrap();
+    let store_b = Store::open_in_memory().unwrap();
+
+    // 1. Client A creates nested folders + two notes, then syncs.
+    let root_f = store_a.create_folder("工作", None).unwrap();
+    let sub_f = store_a.create_folder("JotLite", Some(root_f.id)).unwrap();
+    let n1 = store_a
+        .create_note(Some(sub_f.id), "架构笔记", "第一版内容")
+        .unwrap();
+    let n2 = store_a
+        .create_note(Some(root_f.id), "待删笔记", "稍后删除")
+        .unwrap();
+
+    let rep_a1 = client_a.sync_once(&store_a, |_| {}).await.unwrap();
+    assert_eq!(rep_a1.pushed, 4);
+    assert_eq!(rep_a1.conflicts, 0);
+
+    // 2. Client B syncs and receives both folders and both notes.
+    let rep_b1 = client_b.sync_once(&store_b, |_| {}).await.unwrap();
+    assert_eq!(rep_b1.pulled, 4);
+    assert_eq!(store_b.get_note(n1.id).unwrap().unwrap().body, "第一版内容");
+    assert_eq!(
+        store_b.get_folder(sub_f.id).unwrap().unwrap().parent_id,
+        Some(root_f.id)
+    );
+
+    // 3. Client A deletes n2 -> syncs -> Client B syncs and sees deletion.
+    store_a.delete_note(n2.id).unwrap();
+    let rep_a2 = client_a.sync_once(&store_a, |_| {}).await.unwrap();
+    assert_eq!(rep_a2.pushed, 1);
+
+    let rep_b2 = client_b.sync_once(&store_b, |_| {}).await.unwrap();
+    assert_eq!(rep_b2.deleted, 1);
+    assert!(store_b.get_note(n2.id).unwrap().is_none());
+
+    // 4. Both A and B edit n1 concurrently while offline!
+    store_a
+        .update_note(
+            n1.id,
+            NoteUpdate {
+                body: Some("来自 A 的版本".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    store_b
+        .update_note(
+            n1.id,
+            NoteUpdate {
+                body: Some("来自 B 的冲突版本".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+    // A syncs first -> succeeds and becomes authoritative rev 2.
+    let rep_a3 = client_a.sync_once(&store_a, |_| {}).await.unwrap();
+    assert_eq!(rep_a3.pushed, 1);
+    assert_eq!(rep_a3.conflicts, 0);
+
+    // B syncs second -> hits 412 conflict, preserves B's edit in "冲突" folder,
+    // pulls A's authoritative version onto n1, and pushes the conflict copy + folder!
+    let rep_b3 = client_b.sync_once(&store_b, |_| {}).await.unwrap();
+    assert_eq!(rep_b3.conflicts, 1);
+
+    // Original note on B now has A's authoritative content.
+    let b_orig = store_b.get_note(n1.id).unwrap().unwrap();
+    assert_eq!(b_orig.body, "来自 A 的版本");
+
+    // B has a conflict copy inside the "冲突" folder with B's local edits intact.
+    let b_folders = store_b.list_folders().unwrap();
+    let conflict_folder = b_folders
+        .iter()
+        .find(|f| f.title == CONFLICTS_FOLDER_TITLE)
+        .expect("Conflicts folder should exist on B");
+    let conflict_notes = store_b
+        .list_notes(Some(conflict_folder.id), NoteSort::UpdatedDesc, 0, 20)
+        .unwrap();
+    assert_eq!(conflict_notes.len(), 1);
+    assert!(conflict_notes[0].is_conflict);
+    let conflict_full = store_b.get_note(conflict_notes[0].id).unwrap().unwrap();
+    assert_eq!(conflict_full.body, "来自 B 的冲突版本");
+    assert_eq!(conflict_full.conflict_original_id, Some(n1.id));
+
+    // A syncs once more and also receives the conflict folder + conflict copy!
+    let rep_a4 = client_a.sync_once(&store_a, |_| {}).await.unwrap();
+    assert!(rep_a4.pulled >= 2);
+    let a_conflict_full = store_a.get_note(conflict_full.id).unwrap().unwrap();
+    assert_eq!(a_conflict_full.body, "来自 B 的冲突版本");
+}
+
+#[tokio::test]
+async fn paginated_delta_sync_over_200_items() {
+    let srv = spawn_test_server().await;
+    srv.store
+        .create_user("bulk@example.com", "bulk-pass-123")
+        .unwrap();
+    let sess = SyncClient::login(&srv.base_url, "bulk@example.com", "bulk-pass-123")
+        .await
+        .unwrap();
+    let client = SyncClient::new(&srv.base_url, &sess.token).unwrap();
+
+    let store_a = Store::open_in_memory().unwrap();
+    let folder = store_a.create_folder("批量测试", None).unwrap();
+    for i in 0..215 {
+        store_a
+            .create_note(
+                Some(folder.id),
+                format!("笔记 #{i}"),
+                format!("第 {i} 条正文"),
+            )
+            .unwrap();
+    }
+
+    let push_report = client.sync_once(&store_a, |_| {}).await.unwrap();
+    assert_eq!(push_report.pushed, 216);
+
+    // Fresh client B pulls across multiple delta pages (page size = 200).
+    let store_b = Store::open_in_memory().unwrap();
+    let pull_report = client.sync_once(&store_b, |_| {}).await.unwrap();
+    assert_eq!(pull_report.pulled, 216);
+    assert_eq!(store_b.all_note_ids().unwrap().len(), 215);
+}

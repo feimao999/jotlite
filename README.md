@@ -1,0 +1,63 @@
+# JotLite
+
+低资源占用的跨平台笔记系统（功能思路对标 Joplin），核心与服务端使用 **Rust** 编写，桌面端使用 **Tauri 2 + Svelte 5 + CodeMirror 6**。
+
+## 特性（P1 MVP）
+
+- **单文件低占用服务端（`jot-server`）**：Axum + SQLite（WAL）+ 本地文件存储 + Argon2id 账号认证 + 乐观并发增量同步协议（`If-Match` / `rev` + `delta` + `batch` + `/api/blobs`）。
+- **Rust 客户端核心（`jot-core`）**：
+  - 本地 SQLite + FTS5（`trigram` 分词 + 中文 1–2 字短词回退）全文检索
+  - 列表只加载标题与摘要，正文按需加载以降低内存占用
+  - Rust 端 `comrak`（GFM）+ `ammonia` HTML 清洗，支持 Joplin `:/resourceId` 内部链接
+  - 双向增量同步引擎：批量上传、并发拉取（4 并发）、412 冲突自动保留本地副本到「冲突」笔记本、带防抖（10s）与退避的自动后台同步
+- **轻量桌面端（`apps/desktop`）**：Tauri 2 + Svelte 5 三栏布局（嵌套笔记本树 | 虚拟滚动笔记列表 | CodeMirror 6 编辑 / 分栏 / 预览），KaTeX 与 Mermaid 仅在笔记中实际出现时按需懒加载，内置简体中文 / English 双语字典与深浅色主题。
+
+## 项目结构
+
+```text
+jotlite/
+├─ crates/
+│  ├─ jot-model/       # 共享模型（Note/Folder/Tag/Resource）与 v1 同步协议 DTO
+│  ├─ jot-core/        # SQLite+FTS5 存储、Markdown 渲染、同步引擎
+│  └─ jot-server/      # Axum 服务端二进制与用户管理 CLI
+├─ apps/
+│  └─ desktop/         # Tauri 2 + Svelte 5 + CodeMirror 6 桌面应用
+├─ deploy/             # scratch 静态编译 Dockerfile、Traefik+Authentik compose 示例
+└─ docs/               # 同步协议说明（docs/sync-protocol.md）
+```
+
+## 快速开始
+
+### 1. 运行服务端
+
+```bash
+# 添加用户
+cargo run -p jot-server -- user add you@example.com
+
+# 启动服务端（默认监听 0.0.0.0:22300，数据目录 ./data）
+cargo run -p jot-server -- serve
+```
+
+Docker + Traefik + Authentik 部署示例见 [`deploy/docker-compose.example.yml`](deploy/docker-compose.example.yml)。
+
+### 2. 开发 / 构建桌面端
+
+```bash
+cd apps/desktop
+npm install
+npm run check
+npm run build
+npm run tauri dev
+```
+
+### 3. 运行测试
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+## 许可证
+
+本项目采用 **AGPL-3.0-or-later** 许可证，详见 [LICENSE](LICENSE)。

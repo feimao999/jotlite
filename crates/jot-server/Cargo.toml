@@ -1,0 +1,31 @@
+[package]
+name = "jot-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+jot-model.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+axum.workspace = true
+tower.workspace = true
+tower-http.workspace = true
+rusqlite.workspace = true
+argon2.workspace = true
+rand.workspace = true
+sha2.workspace = true
+hex.workspace = true
+uuid.workspace = true
+clap.workspace = true
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+jot-core.workspace = true
+tempfile.workspace = true
+reqwest.workspace = true

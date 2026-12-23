@@ -1,0 +1,448 @@
+//! Incremental cursor-based sync engine with optimistic concurrency (`If-Match` / `rev`)
+//! and bounded concurrent item fetching.
+
+use std::collections::{HashMap, HashSet};
+use std::time::Duration;
+
+use futures::stream::{self, StreamExt};
+use jot_model::{
+    BatchItemResult, BatchOp, BatchRequest, BatchResponse, ChangeKind, DeltaChange, DeltaResponse,
+    GetItemResponse, ItemType, JotId, LoginRequest, SessionResponse, SyncInfo,
+};
+use reqwest::StatusCode;
+use serde::{Deserialize, Serialize};
+use tracing::{debug, warn};
+
+use crate::store::{RemoteChange, Store};
+use crate::{CoreError, CoreResult};
+
+const BATCH_SIZE: usize = 50;
+const DELTA_LIMIT: usize = 200;
+const FETCH_CONCURRENCY: usize = 4;
+
+/// Summary returned after completing a sync cycle.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncReport {
+    pub pushed: usize,
+    pub pulled: usize,
+    pub deleted: usize,
+    pub conflicts: usize,
+    pub cursor: i64,
+}
+
+/// Progress events emitted during a sync cycle for UI feedback.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "stage", rename_all = "snake_case")]
+pub enum SyncProgress {
+    Started,
+    Pushing { total: usize },
+    Pulling { cursor: i64, fetched: usize },
+    Completed { report: SyncReport },
+    Failed { message: String },
+}
+
+/// HTTP client talking to `jot-server` v1 API.
+#[derive(Clone)]
+pub struct SyncClient {
+    base_url: String,
+    token: String,
+    http: reqwest::Client,
+}
+
+impl SyncClient {
+    pub fn new(base_url: impl Into<String>, token: impl Into<String>) -> CoreResult<Self> {
+        let normalized = base_url.into().trim_end_matches('/').to_string();
+        if normalized.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "server URL cannot be empty".to_string(),
+            ));
+        }
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|e| CoreError::Sync(format!("failed to construct HTTP client: {e}")))?;
+
+        Ok(Self {
+            base_url: normalized,
+            token: token.into(),
+            http,
+        })
+    }
+
+    /// Authenticates against `POST /api/sessions` and returns a session token.
+    pub async fn login(base_url: &str, email: &str, password: &str) -> CoreResult<SessionResponse> {
+        let normalized = base_url.trim_end_matches('/');
+        if normalized.is_empty() {
+            return Err(CoreError::InvalidInput(
+                "server URL cannot be empty".to_string(),
+            ));
+        }
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|e| CoreError::Sync(format!("HTTP client error: {e}")))?;
+
+        let resp = http
+            .post(format!("{normalized}/api/sessions"))
+            .json(&LoginRequest {
+                email: email.to_string(),
+                password: password.to_string(),
+            })
+            .send()
+            .await
+            .map_err(|e| CoreError::Sync(format!("login request failed: {e}")))?;
+
+        if resp.status() == StatusCode::UNAUTHORIZED {
+            return Err(CoreError::Unauthorized);
+        }
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(CoreError::Sync(format!("login failed ({status}): {text}")));
+        }
+        resp.json::<SessionResponse>()
+            .await
+            .map_err(|e| CoreError::Sync(format!("invalid login response: {e}")))
+    }
+
+    /// Revokes the current session token on the server (`DELETE /api/sessions/current`).
+    pub async fn logout(&self) -> CoreResult<()> {
+        let resp = self
+            .http
+            .delete(format!("{}/api/sessions/current", self.base_url))
+            .header("X-API-AUTH", &self.token)
+            .send()
+            .await
+            .map_err(|e| CoreError::Sync(format!("logout request failed: {e}")))?;
+
+        if resp.status() == StatusCode::UNAUTHORIZED || resp.status().is_success() {
+            Ok(())
+        } else {
+            Err(CoreError::Sync(format!(
+                "logout failed with status {}",
+                resp.status()
+            )))
+        }
+    }
+
+    pub async fn get_info(&self) -> CoreResult<SyncInfo> {
+        let resp = self
+            .http
+            .get(format!("{}/api/info", self.base_url))
+            .header("X-API-AUTH", &self.token)
+            .send()
+            .await
+            .map_err(|e| CoreError::Sync(format!("GET /api/info failed: {e}")))?;
+        self.parse_json_response(resp).await
+    }
+
+    pub async fn post_batch(&self, req: &BatchRequest) -> CoreResult<BatchResponse> {
+        let resp = self
+            .http
+            .post(format!("{}/api/batch", self.base_url))
+            .header("X-API-AUTH", &self.token)
+            .json(req)
+            .send()
+            .await
+            .map_err(|e| CoreError::Sync(format!("POST /api/batch failed: {e}")))?;
+        self.parse_json_response(resp).await
+    }
+
+    pub async fn get_delta(&self, cursor: i64, limit: usize) -> CoreResult<DeltaResponse> {
+        let resp = self
+            .http
+            .get(format!(
+                "{}/api/items/delta?cursor={cursor}&limit={limit}",
+                self.base_url
+            ))
+            .header("X-API-AUTH", &self.token)
+            .send()
+            .await
+            .map_err(|e| CoreError::Sync(format!("GET /api/items/delta failed: {e}")))?;
+        self.parse_json_response(resp).await
+    }
+
+    pub async fn get_item(&self, id: JotId) -> CoreResult<Option<GetItemResponse>> {
+        let resp = self
+            .http
+            .get(format!("{}/api/items/{}", self.base_url, id.to_hex()))
+            .header("X-API-AUTH", &self.token)
+            .send()
+            .await
+            .map_err(|e| CoreError::Sync(format!("GET /api/items/{id} failed: {e}")))?;
+
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        Ok(Some(self.parse_json_response(resp).await?))
+    }
+
+    async fn parse_json_response<T: for<'de> Deserialize<'de>>(
+        &self,
+        resp: reqwest::Response,
+    ) -> CoreResult<T> {
+        if resp.status() == StatusCode::UNAUTHORIZED {
+            return Err(CoreError::Unauthorized);
+        }
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(CoreError::Sync(format!("server error ({status}): {body}")));
+        }
+        resp.json::<T>()
+            .await
+            .map_err(|e| CoreError::Sync(format!("failed to decode server response: {e}")))
+    }
+
+    /// Executes one full bidirectional sync cycle:
+    /// 1. Push dirty local items via `/api/batch` (resolving 412 conflicts into the "冲突" folder)
+    /// 2. Pull incremental remote changes via `/api/items/delta` + concurrent `GET /api/items/{id}`
+    /// 3. Apply each page atomically into SQLite and persist the new cursor
+    pub async fn sync_once<F>(&self, store: &Store, mut on_progress: F) -> CoreResult<SyncReport>
+    where
+        F: FnMut(SyncProgress),
+    {
+        on_progress(SyncProgress::Started);
+        let mut report = SyncReport::default();
+
+        // --------------------------------------------------------------------
+        // Phase 1: Push local dirty items (max 2 passes to also push newly created conflict copies)
+        // --------------------------------------------------------------------
+        let mut forced_conflict_refetch: HashMap<JotId, (ItemType, i64, bool)> = HashMap::new();
+
+        for pass in 0..2 {
+            let dirty_items = store.list_dirty_items()?;
+            if dirty_items.is_empty() {
+                break;
+            }
+            if pass == 0 {
+                on_progress(SyncProgress::Pushing {
+                    total: dirty_items.len(),
+                });
+            }
+
+            let mut any_new_conflicts = false;
+            for chunk in dirty_items.chunks(BATCH_SIZE) {
+                let mut ops = Vec::with_capacity(chunk.len());
+                let mut meta_by_id = HashMap::new();
+
+                for item in chunk {
+                    meta_by_id.insert(item.item_id, (item.item_type, item.deleted_locally));
+                    if item.deleted_locally {
+                        ops.push(BatchOp::Delete {
+                            id: item.item_id,
+                            expected_rev: if item.rev > 0 { Some(item.rev) } else { None },
+                        });
+                    } else if let Some(envelope) = item.envelope.clone() {
+                        ops.push(BatchOp::Put {
+                            id: item.item_id,
+                            expected_rev: Some(item.rev),
+                            envelope,
+                        });
+                    }
+                }
+
+                if ops.is_empty() {
+                    continue;
+                }
+
+                let batch_resp = self.post_batch(&BatchRequest { ops }).await?;
+                for result in batch_resp.results {
+                    match result {
+                        BatchItemResult::Ok { id, rev, .. } => {
+                            if let Some(&(item_type, was_delete)) = meta_by_id.get(&id) {
+                                store.mark_synced(id, item_type, rev, was_delete)?;
+                                report.pushed += 1;
+                            }
+                        }
+                        BatchItemResult::NotFound { id } => {
+                            if let Some(&(item_type, was_delete)) = meta_by_id.get(&id) {
+                                if was_delete {
+                                    store.mark_synced(id, item_type, 0, true)?;
+                                }
+                            }
+                        }
+                        BatchItemResult::Conflict {
+                            id,
+                            current_rev,
+                            deleted,
+                        } => {
+                            if let Some(&(item_type, was_delete)) = meta_by_id.get(&id) {
+                                warn!(%id, current_rev, deleted, "sync conflict detected");
+                                if item_type == ItemType::Note && !was_delete {
+                                    if store.handle_note_conflict(id)?.is_some() {
+                                        report.conflicts += 1;
+                                        any_new_conflicts = true;
+                                    }
+                                } else {
+                                    store.clear_dirty(id)?;
+                                    report.conflicts += 1;
+                                }
+                                forced_conflict_refetch
+                                    .insert(id, (item_type, current_rev, deleted));
+                            }
+                        }
+                        BatchItemResult::Error { id, message } => {
+                            return Err(CoreError::Sync(format!(
+                                "batch operation failed for {id}: {message}"
+                            )));
+                        }
+                    }
+                }
+            }
+
+            if !any_new_conflicts {
+                break;
+            }
+        }
+
+        // --------------------------------------------------------------------
+        // Phase 2: Pull remote delta pages
+        // --------------------------------------------------------------------
+        let mut cursor = store.get_sync_cursor()?;
+        let mut seen_from_delta: HashSet<JotId> = HashSet::new();
+
+        loop {
+            let page = self.get_delta(cursor, DELTA_LIMIT).await?;
+            debug!(
+                cursor,
+                next_cursor = page.cursor,
+                count = page.items.len(),
+                has_more = page.has_more,
+                "fetched delta page"
+            );
+
+            // Deduplicate changes in this page, keeping the highest seq per item_id.
+            let mut latest_by_id: HashMap<JotId, DeltaChange> = HashMap::new();
+            for change in page.items {
+                latest_by_id
+                    .entry(change.id)
+                    .and_modify(|existing| {
+                        if change.seq >= existing.seq {
+                            *existing = change.clone();
+                        }
+                    })
+                    .or_insert(change);
+            }
+
+            let ids: Vec<JotId> = latest_by_id.keys().copied().collect();
+            let clean_revs = store.get_clean_revs(&ids)?;
+
+            let mut to_fetch = Vec::new();
+            let mut remote_changes = Vec::new();
+
+            for (id, change) in latest_by_id {
+                seen_from_delta.insert(id);
+                // Skip items already synced at the exact same revision (e.g., our own push).
+                if !forced_conflict_refetch.contains_key(&id)
+                    && clean_revs.get(&id).copied() == Some(change.rev)
+                {
+                    continue;
+                }
+
+                match change.change {
+                    ChangeKind::Delete => {
+                        remote_changes.push(RemoteChange::Delete {
+                            id,
+                            item_type: change.item_type,
+                            rev: change.rev,
+                        });
+                    }
+                    ChangeKind::Create | ChangeKind::Update => {
+                        to_fetch.push(change);
+                    }
+                }
+            }
+
+            // Download changed items concurrently (up to 4 in flight).
+            let fetched_items: Vec<CoreResult<(DeltaChange, Option<GetItemResponse>)>> =
+                stream::iter(to_fetch.into_iter().map(|change| async move {
+                    let res = self.get_item(change.id).await?;
+                    Ok((change, res))
+                }))
+                .buffer_unordered(FETCH_CONCURRENCY)
+                .collect()
+                .await;
+
+            for res in fetched_items {
+                let (change, maybe_item) = res?;
+                match maybe_item {
+                    Some(item) => {
+                        remote_changes.push(RemoteChange::Upsert {
+                            id: item.id,
+                            item_type: item.item_type,
+                            rev: item.rev,
+                            envelope: item.envelope,
+                        });
+                    }
+                    None => {
+                        remote_changes.push(RemoteChange::Delete {
+                            id: change.id,
+                            item_type: change.item_type,
+                            rev: change.rev,
+                        });
+                    }
+                }
+            }
+
+            // Ensure folders are applied before notes inside the transaction.
+            remote_changes.sort_by_key(|c| match c {
+                RemoteChange::Upsert {
+                    item_type: ItemType::Folder,
+                    ..
+                } => 0,
+                RemoteChange::Upsert { .. } => 1,
+                RemoteChange::Delete { .. } => 2,
+            });
+
+            let (applied, deleted) =
+                store.apply_remote_changes(&remote_changes, Some(page.cursor))?;
+            report.pulled += applied;
+            report.deleted += deleted;
+            cursor = page.cursor;
+
+            on_progress(SyncProgress::Pulling {
+                cursor,
+                fetched: report.pulled + report.deleted,
+            });
+
+            if !page.has_more {
+                break;
+            }
+        }
+
+        // If any conflicted item was not covered by the delta window, fetch it explicitly.
+        let remaining_conflicts: Vec<(JotId, ItemType, i64, bool)> = forced_conflict_refetch
+            .into_iter()
+            .filter(|(id, _)| !seen_from_delta.contains(id))
+            .map(|(id, (ty, rev, del))| (id, ty, rev, del))
+            .collect();
+
+        if !remaining_conflicts.is_empty() {
+            let mut extra_changes = Vec::new();
+            for (id, item_type, rev, deleted) in remaining_conflicts {
+                if deleted {
+                    extra_changes.push(RemoteChange::Delete { id, item_type, rev });
+                } else if let Some(item) = self.get_item(id).await? {
+                    extra_changes.push(RemoteChange::Upsert {
+                        id: item.id,
+                        item_type: item.item_type,
+                        rev: item.rev,
+                        envelope: item.envelope,
+                    });
+                } else {
+                    extra_changes.push(RemoteChange::Delete { id, item_type, rev });
+                }
+            }
+            let (applied, deleted) = store.apply_remote_changes(&extra_changes, None)?;
+            report.pulled += applied;
+            report.deleted += deleted;
+        }
+
+        report.cursor = cursor;
+        on_progress(SyncProgress::Completed {
+            report: report.clone(),
+        });
+        Ok(report)
+    }
+}

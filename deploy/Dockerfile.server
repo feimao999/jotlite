@@ -1,0 +1,28 @@
+# Multi-stage static musl build for jot-server (< 15 MB final image)
+FROM rust:alpine AS builder
+
+RUN apk add --no-cache musl-dev gcc ca-certificates
+
+WORKDIR /src
+COPY Cargo.toml Cargo.lock* ./
+COPY crates ./crates
+
+# Build only jot-server without pulling desktop Tauri dependencies
+RUN sed -i '/apps\/desktop\/src-tauri/d' Cargo.toml && \
+    RUSTFLAGS="-C target-feature=+crt-static" \
+    cargo build --release -p jot-server
+
+FROM scratch
+
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=builder /src/target/release/jot-server /jot-server
+
+ENV JOT_LISTEN="0.0.0.0:22300" \
+    JOT_DATA_DIR="/data" \
+    RUST_LOG="info"
+
+VOLUME ["/data"]
+EXPOSE 22300
+
+ENTRYPOINT ["/jot-server"]
+CMD ["serve"]
