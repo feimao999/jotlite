@@ -32,6 +32,7 @@ signals:
     void filesDropped(const QStringList &paths);
 
 protected:
+    void contextMenuEvent(QContextMenuEvent *event) override;
     void insertFromMimeData(const QMimeData *source) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dropEvent(QDropEvent *event) override;

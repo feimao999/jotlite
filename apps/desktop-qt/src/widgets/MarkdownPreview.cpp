@@ -10,7 +10,7 @@
 MarkdownPreview::MarkdownPreview(JotClient *client, QWidget *parent)
     : QTextBrowser(parent), m_client(client) {
     m_doc = new JotTextDocument(client, this);
-    m_doc->setDocumentMargin(18);
+    m_doc->setDocumentMargin(20);
     setDocument(m_doc);
     setOpenLinks(false);
     setOpenExternalLinks(false);

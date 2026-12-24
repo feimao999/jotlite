@@ -7,6 +7,8 @@
 #include <QTreeWidget>
 #include <QWidget>
 
+#include "core/ThemeManager.h"
+
 struct SidebarFilter {
     enum Kind { All, Todos, Folder, Tag, Conflicts, Trash };
     Kind kind = All;
@@ -19,6 +21,7 @@ class SidebarWidget : public QWidget {
 public:
     explicit SidebarWidget(QWidget *parent = nullptr);
 
+    void setTheme(const ThemePalette &palette);
     void setCounts(int allNotes, int openTodos, int conflicts, int trash);
     void setFolders(const QJsonArray &folders);
     void setTags(const QJsonArray &tags);
@@ -37,15 +40,20 @@ signals:
     void openSettingsRequested();
 
 private:
+    void refreshIcons();
     void updateActiveStyles();
     void onTreeItemClicked(QTreeWidgetItem *item, int column);
     void onTreeContextMenu(const QPoint &pos);
 
+    ThemePalette m_palette;
+
     QPushButton *m_allBtn = nullptr;
     QPushButton *m_todosBtn = nullptr;
-    QTreeWidget *m_tree = nullptr;
-    QTreeWidgetItem *m_notebooksRoot = nullptr;
-    QTreeWidgetItem *m_tagsRoot = nullptr;
+    QPushButton *m_notebooksHeaderBtn = nullptr;
+    QPushButton *m_addNbBtn = nullptr;
+    QTreeWidget *m_folderTree = nullptr;
+    QPushButton *m_tagsHeaderBtn = nullptr;
+    QTreeWidget *m_tagTree = nullptr;
     QPushButton *m_conflictsBtn = nullptr;
     QPushButton *m_trashBtn = nullptr;
 
@@ -55,6 +63,7 @@ private:
     QPushButton *m_settingsBtn = nullptr;
 
     SidebarFilter m_active;
+    bool m_notebooksExpanded = true;
+    bool m_tagsExpanded = true;
     bool m_detailsExpanded = false;
-    QString m_lastSyncDetails;
 };

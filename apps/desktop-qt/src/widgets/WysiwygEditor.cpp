@@ -1,8 +1,10 @@
 #include "WysiwygEditor.h"
 
+#include <QContextMenuEvent>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QInputDialog>
+#include <QMenu>
 #include <QMimeData>
 #include <QRegularExpression>
 #include <QResizeEvent>
@@ -331,6 +333,37 @@ int WysiwygEditor::replaceAll(const QString &query, const QString &replacement, 
     }
     c.endEditBlock();
     return count;
+}
+
+void WysiwygEditor::contextMenuEvent(QContextMenuEvent *event) {
+    QMenu *menu = createStandardContextMenu();
+    QTextCursor c = textCursor();
+    if (QTextTable *table = c.currentTable()) {
+        const QTextTableCell cell = table->cellAt(c);
+        menu->addSeparator();
+        QMenu *tblMenu = menu->addMenu(L("表格操作", "Table"));
+        tblMenu->addAction(L("在上方插入行", "Insert row above"), [table, cell]() {
+            table->insertRows(cell.row(), 1);
+        });
+        tblMenu->addAction(L("在下方插入行", "Insert row below"), [table, cell]() {
+            table->insertRows(cell.row() + 1, 1);
+        });
+        tblMenu->addAction(L("在左侧插入列", "Insert column left"), [table, cell]() {
+            table->insertColumns(cell.column(), 1);
+        });
+        tblMenu->addAction(L("在右侧插入列", "Insert column right"), [table, cell]() {
+            table->insertColumns(cell.column() + 1, 1);
+        });
+        tblMenu->addSeparator();
+        tblMenu->addAction(L("删除当前行", "Delete row"), [table, cell]() {
+            if (table->rows() > 1) table->removeRows(cell.row(), 1);
+        });
+        tblMenu->addAction(L("删除当前列", "Delete column"), [table, cell]() {
+            if (table->columns() > 1) table->removeColumns(cell.column(), 1);
+        });
+    }
+    menu->exec(event->globalPos());
+    delete menu;
 }
 
 void WysiwygEditor::insertFromMimeData(const QMimeData *source) {

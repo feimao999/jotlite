@@ -47,84 +47,85 @@ QString ThemeManager::displayName(const QString &themeId) {
 
 ThemePalette ThemeManager::paletteFor(const QString &themeId) {
     const QString id = themeId.trimmed().toLower();
+    // Exact values verified against upstream Joplin `packages/lib/themes/*.ts`
     if (id == QStringLiteral("dark")) {
         return {
             id, true,
-            "#1d2024", "#252930", "#181a1f", "#262b33", "#2c3442",
-            "#22262c", "#2b3038", "#2d3748", "#272c34",
-            "#dddddd", "#9aa3b2", "#d8dee9", "#8c96a8",
-            "#343a44", "#2a2f38", "#3b82f6", "#2563eb", "#ffffff",
-            "#f87171", "#fbbf24", "#4ade80", "#5c4d1a", "#fef08a"
+            "#1d2024", "#2e3138", "#2d3136", "#181a1d", "#26292f", "#013f74",
+            "#1d2024", "#3b3f47", "#4e535c", "#2f3031", "#464646",
+            "#dddddd", "#999999", "#bbbbbb", "#ffffff", "#8f98a6",
+            "#555555", "#3a3e46", "#5a606a", "#3b82f6", "#2563eb", "#26334a", "#ffffff",
+            "#f07777", "#ffcb81", "#72b972", "#5c4d1a", "#fef08a"
         };
     }
     if (id == QStringLiteral("dracula")) {
         return {
             id, true,
-            "#282a36", "#21222c", "#1e1f29", "#303344", "#44475a",
-            "#21222c", "#343746", "#44475a", "#343746",
-            "#f8f8f2", "#9aa2c4", "#f8f8f2", "#8e96b8",
-            "#44475a", "#343746", "#bd93f9", "#a97af7", "#1e1f29",
+            "#282a36", "#21222c", "#21222c", "#1e1f29", "#303344", "#44475a",
+            "#21222c", "#343746", "#44475a", "#343746", "#44475a",
+            "#f8f8f2", "#9aa2c4", "#d6d8e4", "#f8f8f2", "#8e96b8",
+            "#44475a", "#343746", "#565a72", "#bd93f9", "#a97af7", "#383b4d", "#1e1f29",
             "#ff5555", "#ffb86c", "#50fa7b", "#614d1d", "#f1fa8c"
         };
     }
     if (id == QStringLiteral("solarized-light")) {
         return {
             id, false,
-            "#fdf6e3", "#eee8d5", "#073642", "#0c4554", "#115669",
-            "#fdf6e3", "#e6dfcc", "#dcd5c1", "#eee8d5",
-            "#586e75", "#839496", "#eee8d5", "#93a1a1",
-            "#d5ccb4", "#e3dcc6", "#268bd2", "#1e75b5", "#ffffff",
+            "#fdf6e3", "#f5eedc", "#eee8d5", "#002b36", "#093a47", "#6c71c4",
+            "#fdf6e3", "#e7dfc9", "#eee8d5", "#f3ecda", "#dfd8c4",
+            "#586e75", "#839496", "#657b83", "#eee8d5", "#93a1a1",
+            "#e0d9c5", "#e8e1ce", "#ccc4ae", "#268bd2", "#1d75b5", "#e5eef5", "#ffffff",
             "#dc322f", "#b58900", "#859900", "#f4e3a3", "#586e75"
         };
     }
     if (id == QStringLiteral("solarized-dark")) {
         return {
             id, true,
-            "#002b36", "#073642", "#00212b", "#093a47", "#0d4c5c",
-            "#073642", "#0a4250", "#104c5b", "#073642",
-            "#93a1a1", "#657b83", "#eee8d5", "#839496",
-            "#154653", "#0b3844", "#268bd2", "#2aa198", "#fdf6e3",
+            "#002b36", "#073642", "#073642", "#00212b", "#093a47", "#0d4c5c",
+            "#073642", "#0a4250", "#104c5b", "#073642", "#154653",
+            "#93a1a1", "#657b83", "#93a1a1", "#eee8d5", "#839496",
+            "#154653", "#0b3844", "#215564", "#268bd2", "#2aa198", "#0c4252", "#fdf6e3",
             "#dc322f", "#b58900", "#859900", "#4f4818", "#fdf6e3"
         };
     }
     if (id == QStringLiteral("nord")) {
         return {
             id, true,
-            "#2e3440", "#3b4252", "#272c36", "#353c4a", "#434c5e",
-            "#343b49", "#3e4656", "#434c5e", "#3b4252",
-            "#eceff4", "#a5b1c5", "#eceff4", "#9aa5b8",
-            "#4c566a", "#3b4252", "#88c0d0", "#81a1c1", "#2e3440",
+            "#2e3440", "#3b4252", "#3b4252", "#272c36", "#353c4a", "#434c5e",
+            "#343b49", "#3e4656", "#434c5e", "#3b4252", "#4c566a",
+            "#eceff4", "#a5b1c5", "#d8dee9", "#eceff4", "#9aa5b8",
+            "#4c566a", "#3b4252", "#5a657a", "#88c0d0", "#81a1c1", "#3b4657", "#2e3440",
             "#bf616a", "#ebcb8b", "#a3be8c", "#595035", "#ebcb8b"
         };
     }
     if (id == QStringLiteral("aritim-dark")) {
         return {
             id, true,
-            "#10151a", "#161c23", "#0c1014", "#1b232b", "#1e2e3a",
-            "#141a20", "#1d2630", "#1f3240", "#19222b",
-            "#d3dae3", "#8896a5", "#d3dae3", "#7c8a99",
-            "#25313d", "#1b242d", "#26a69a", "#1f8f84", "#ffffff",
+            "#10151a", "#161c23", "#161c23", "#0c1014", "#1b232b", "#1e2e3a",
+            "#141a20", "#1d2630", "#1f3240", "#19222b", "#25313d",
+            "#d3dae3", "#8896a5", "#b2becb", "#d3dae3", "#7c8a99",
+            "#25313d", "#1b242d", "#334353", "#26a69a", "#1f8f84", "#1b3337", "#ffffff",
             "#ef5350", "#ffca28", "#66bb6a", "#4f471c", "#ffe082"
         };
     }
     if (id == QStringLiteral("oled-dark")) {
         return {
             id, true,
-            "#000000", "#0a0a0a", "#000000", "#141414", "#1e2633",
-            "#0d0d0d", "#161616", "#1c2536", "#121212",
-            "#e5e7eb", "#8b949e", "#e5e7eb", "#7d8590",
-            "#262626", "#1a1a1a", "#3b82f6", "#2563eb", "#ffffff",
+            "#000000", "#0a0a0a", "#0d0d0d", "#000000", "#141414", "#1e2633",
+            "#0d0d0d", "#161616", "#1c2536", "#121212", "#262626",
+            "#e5e7eb", "#8b949e", "#c9d1d9", "#e5e7eb", "#7d8590",
+            "#262626", "#1a1a1a", "#363636", "#3b82f6", "#2563eb", "#142033", "#ffffff",
             "#f87171", "#fbbf24", "#4ade80", "#524414", "#fef08a"
         };
     }
-    // Authentic Joplin Light default
+    // Authentic Joplin Desktop Light (`packages/lib/themes/light.ts`)
     return {
         QStringLiteral("light"), false,
-        "#ffffff", "#f4f5f6", "#313640", "#3d4350", "#131313",
-        "#ffffff", "#edf0f3", "#e5e5e5", "#f3f4f6",
-        "#32373f", "#737a86", "#d4d8e0", "#959ca8",
-        "#dddddd", "#ececec", "#2d6bdf", "#2159c4", "#ffffff",
-        "#cf3f3f", "#c97a16", "#2a8a4b", "#fff3a3", "#222222"
+        "#ffffff", "#f4f5f6", "#f0f0f0", "#313640", "#272b33", "#131313",
+        "#ffffff", "#e9eef6", "#e5e5e5", "#f3f3f3", "#dcdcdc",
+        "#32373f", "#627184", "#555c66", "#ffffff", "#9aa1ad",
+        "#dddddd", "#e6e7ea", "#c5c9d0", "#2d5be5", "#224bc6", "#e3eaff", "#ffffff",
+        "#d00707", "#ffd08d", "#1b7f37", "#f7d26e", "#000000"
     };
 }
 
@@ -135,24 +136,25 @@ QString ThemeManager::buildAppStyleSheet(
 ) {
     QString qss = QStringLiteral(R"(
 * {
-    font-family: "Roboto", "Microsoft YaHei UI", "Segoe UI", "Noto Sans CJK SC", sans-serif;
+    font-family: "Roboto", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
     font-size: %1px;
 }
 QMainWindow, QDialog {
     background-color: %2;
     color: %3;
 }
+/* Compact Joplin MenuBar */
 QMenuBar {
     background-color: %4;
     color: %3;
     border-bottom: 1px solid %5;
-    padding: 0px 4px;
+    padding: 1px 4px;
     font-size: 12px;
 }
 QMenuBar::item {
-    padding: 3px 7px;
+    padding: 3px 8px;
     background: transparent;
-    border-radius: 3px;
+    border-radius: 2px;
 }
 QMenuBar::item:selected {
     background-color: %6;
@@ -162,9 +164,10 @@ QMenu {
     color: %3;
     border: 1px solid %5;
     padding: 4px 0px;
+    font-size: 12px;
 }
 QMenu::item {
-    padding: 5px 22px 5px 14px;
+    padding: 5px 24px 5px 14px;
 }
 QMenu::item:selected {
     background-color: %7;
@@ -183,13 +186,13 @@ QSplitter::handle {
 QSplitter::handle:hover {
     background-color: %7;
 }
-/* Sidebar */
+/* Iconic Joplin Dark-Slate Sidebar (Scheme 2) */
 #SidebarWidget {
     background-color: %10;
     color: %11;
 }
 #SidebarWidget QLabel {
-    color: %11;
+    color: %12;
     background: transparent;
 }
 #SidebarWidget QPushButton {
@@ -197,129 +200,249 @@ QSplitter::handle:hover {
     color: %11;
     border: none;
     text-align: left;
-    padding: 5px 10px;
-    border-radius: 3px;
-    font-size: 12px;
+    padding: 0px 10px 0px 12px;
+    height: 30px;
+    border-radius: 0px;
+    font-size: 13px;
 }
 #SidebarWidget QPushButton:hover {
-    background-color: %12;
+    background-color: %13;
 }
 #SidebarWidget QPushButton[active="true"] {
-    background-color: %13;
+    background-color: %14;
     color: #ffffff;
+}
+#SidebarSectionHeader {
+    background: transparent;
+    color: %11;
+    border: none;
+    text-align: left;
+    padding: 0px 8px 0px 10px;
+    height: 30px;
+    font-size: 13px;
+    font-weight: 700;
+}
+#SidebarSectionHeader:hover {
+    background-color: %13;
+}
+#SidebarAddBtn {
+    background: transparent;
+    border: none;
+    padding: 0px;
+    border-radius: 3px;
+}
+#SidebarAddBtn:hover {
+    background-color: %13;
 }
 #SidebarWidget QTreeWidget {
     background-color: %10;
     color: %11;
     border: none;
     outline: none;
-    font-size: 12px;
+    font-size: 13px;
 }
 #SidebarWidget QTreeWidget::item {
-    height: 26px;
+    height: 30px;
     padding: 0px 6px;
-    border-radius: 3px;
+    border: none;
 }
 #SidebarWidget QTreeWidget::item:hover {
-    background-color: %12;
+    background-color: %13;
 }
 #SidebarWidget QTreeWidget::item:selected {
-    background-color: %13;
+    background-color: %14;
     color: #ffffff;
 }
-#SidebarSyncBtn {
+#SidebarWidget QTreeWidget::branch {
+    background: transparent;
+}
+#SidebarWidget QPushButton#SidebarSyncBtn {
     background-color: transparent;
-    border: 1px solid %14;
+    border: 1px solid rgba(255, 255, 255, 0.22);
     color: %11;
     border-radius: 3px;
-    padding: 5px 10px;
+    height: 28px;
+    padding: 0px 10px;
+    text-align: center;
+    font-size: 12px;
+}
+#SidebarWidget QPushButton#SidebarSyncBtn:hover {
+    background-color: %13;
+    border-color: rgba(255, 255, 255, 0.35);
+}
+#SidebarWidget QPushButton#SidebarSettingsBtn {
+    background-color: transparent;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    border-radius: 3px;
+    height: 28px;
+    width: 28px;
+    padding: 0px;
     text-align: center;
 }
-#SidebarSyncBtn:hover {
-    background-color: %12;
+#SidebarWidget QPushButton#SidebarSettingsBtn:hover {
+    background-color: %13;
 }
-/* NoteList */
+/* NoteList Panel (Scheme 3) */
 #NoteListWidget {
-    background-color: %4;
+    background-color: %15;
     border-right: 1px solid %5;
 }
 #NoteListWidget QListView {
-    background-color: %4;
+    background-color: %15;
     border: none;
     outline: none;
 }
 #NewNoteBtn {
     background-color: %7;
     color: %8;
-    border: 1px solid %7;
+    border: none;
     border-radius: 3px;
-    height: 25px;
+    height: 26px;
     padding: 0px 8px;
     font-size: 12px;
+    font-weight: 400;
 }
 #NewNoteBtn:hover {
-    background-color: %15;
+    background-color: %16;
 }
 #NewTodoBtn {
     background-color: %2;
     color: %7;
-    border: 1px solid %5;
+    border: 1px solid %17;
     border-radius: 3px;
-    height: 25px;
+    height: 26px;
     padding: 0px 8px;
     font-size: 12px;
+    font-weight: 400;
 }
 #NewTodoBtn:hover {
-    background-color: %6;
+    background-color: %18;
 }
 #SearchInput {
-    background-color: %16;
+    background-color: %19;
     color: %3;
     border: 1px solid %5;
     border-radius: 3px;
-    height: 25px;
-    padding: 0px 8px;
+    height: 24px;
+    padding: 0px 6px;
     font-size: 12px;
 }
 #SearchInput:focus {
     border-color: %7;
 }
-QToolButton, QPushButton.iconBtn {
-    background: transparent;
-    color: %3;
-    border: 1px solid transparent;
-    border-radius: 3px;
-    padding: 3px 6px;
+#SortFieldBtn {
+    background-color: %2;
+    border: 1px solid %5;
+    border-top-left-radius: 3px;
+    border-bottom-left-radius: 3px;
+    border-top-right-radius: 0px;
+    border-bottom-right-radius: 0px;
+    padding: 0px;
 }
-QToolButton:hover, QPushButton.iconBtn:hover {
+#SortFieldBtn:hover {
     background-color: %6;
 }
-QToolButton:checked, QPushButton.iconBtn:checked {
-    background-color: %17;
-    border-color: %5;
+#SortOrderBtn {
+    background-color: %2;
+    border: 1px solid %5;
+    border-left: none;
+    border-top-left-radius: 0px;
+    border-bottom-left-radius: 0px;
+    border-top-right-radius: 3px;
+    border-bottom-right-radius: 3px;
+    padding: 0px;
 }
-/* Editor */
+#SortOrderBtn:hover {
+    background-color: %6;
+}
+/* Editor Header Bar & Toolbar (Joplin Scheme 1 clean white) */
+#EditorHeaderBar {
+    background-color: %2;
+    border-bottom: none;
+}
 #NoteTitleEdit {
     background: transparent;
     color: %3;
     border: none;
-    font-size: 16px;
-    font-weight: 600;
+    font-size: 18px;
+    font-weight: 700;
     padding: 2px 4px;
 }
-#EditorHeaderBar {
+#HeaderTodoCheck::indicator {
+    width: 14px;
+    height: 14px;
+    border-radius: 2.5px;
+    border: 1.3px solid %20;
     background-color: %2;
-    border-bottom: 1px solid %9;
+}
+#HeaderTodoCheck::indicator:checked {
+    border-color: %7;
+    background-color: %7;
 }
 #EditorToolbar {
-    background-color: %4;
+    background-color: %2;
     border-bottom: 1px solid %5;
 }
+#EditorHeaderBar QToolButton, #EditorToolbar QToolButton {
+    background: transparent;
+    color: %3;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    padding: 0px;
+}
+#EditorHeaderBar QToolButton:hover, #EditorToolbar QToolButton:hover {
+    background-color: %6;
+}
+#EditorHeaderBar QToolButton:checked, #EditorToolbar QToolButton:checked {
+    background-color: %18;
+    border-color: %7;
+}
+#EditorToolbar QToolButton::menu-indicator {
+    width: 8px;
+    subcontrol-position: right center;
+    subcontrol-origin: padding;
+}
+#ModeSwitchPill {
+    background-color: %15;
+    border: 1px solid %5;
+    border-radius: 4px;
+}
+#ModeSwitchPill QToolButton {
+    background: transparent;
+    border: none;
+    border-radius: 3px;
+    padding: 0px;
+}
+#ModeSwitchPill QToolButton:checked {
+    background-color: %2;
+    border: 1px solid %5;
+}
 #TagStatusBar {
-    background-color: %4;
+    background-color: %2;
     border-top: 1px solid %5;
-    color: %14;
+    color: %20;
     font-size: 12px;
+}
+#TagStatusBar QLabel {
+    color: %20;
+    background: transparent;
+}
+#TagStatusBar QLineEdit {
+    color: %3;
+    background: transparent;
+    border: none;
+}
+#TagPillBtn {
+    background-color: %15;
+    color: %20;
+    border: none;
+    border-radius: 10px;
+    padding: 2px 9px;
+    font-size: 11.5px;
+}
+#TagPillBtn:hover {
+    background-color: %6;
+    color: %3;
 }
 QPlainTextEdit, QTextEdit, QTextBrowser {
     background-color: %2;
@@ -328,22 +451,25 @@ QPlainTextEdit, QTextEdit, QTextBrowser {
     selection-background-color: %7;
     selection-color: %8;
 }
+/* Dialog inputs & controls */
 QLineEdit, QComboBox, QSpinBox {
-    background-color: %16;
+    background-color: %19;
     color: %3;
     border: 1px solid %5;
     border-radius: 3px;
     padding: 4px 7px;
+    min-height: 20px;
 }
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus {
     border-color: %7;
 }
 QPushButton {
-    background-color: %4;
+    background-color: %2;
     color: %3;
-    border: 1px solid %5;
+    border: 1px solid %17;
     border-radius: 3px;
     padding: 5px 12px;
+    font-size: 12px;
 }
 QPushButton:hover {
     background-color: %6;
@@ -351,27 +477,57 @@ QPushButton:hover {
 QPushButton[primary="true"] {
     background-color: %7;
     color: %8;
-    border-color: %7;
+    border: none;
 }
 QPushButton[primary="true"]:hover {
-    background-color: %15;
+    background-color: %16;
 }
 QPushButton[danger="true"] {
-    color: %18;
-    border-color: %18;
+    color: %21;
+    border-color: %21;
+}
+QGroupBox {
+    border: 1px solid %5;
+    border-radius: 4px;
+    margin-top: 10px;
+    padding-top: 8px;
+    font-weight: 600;
+}
+QGroupBox::title {
+    subcontrol-origin: margin;
+    left: 10px;
+    padding: 0 4px;
 }
 QTabWidget::pane {
     border: 1px solid %5;
     background: %2;
+    border-radius: 3px;
+}
+QTabBar::tab {
+    background: %15;
+    color: %20;
+    border: 1px solid %5;
+    border-bottom: none;
+    padding: 6px 12px;
+    border-top-left-radius: 3px;
+    border-top-right-radius: 3px;
+    margin-right: 2px;
+}
+QTabBar::tab:selected {
+    background: %2;
+    color: %3;
+    font-weight: 600;
 }
 QListWidget {
-    background-color: %4;
+    background-color: %15;
     color: %3;
     border: 1px solid %5;
+    border-radius: 3px;
     outline: none;
 }
 QListWidget::item {
-    padding: 6px 10px;
+    padding: 7px 10px;
+    border-radius: 2px;
 }
 QListWidget::item:selected {
     background-color: %7;
@@ -384,22 +540,26 @@ QTableWidget {
     border: 1px solid %5;
 }
 QHeaderView::section {
-    background-color: %4;
+    background-color: %15;
     color: %3;
     border: none;
     border-right: 1px solid %5;
     border-bottom: 1px solid %5;
-    padding: 4px 8px;
+    padding: 5px 8px;
+    font-weight: 600;
 }
 QScrollBar:vertical {
     background: transparent;
-    width: 8px;
+    width: 7px;
     margin: 0px;
 }
 QScrollBar::handle:vertical {
-    background: %5;
-    border-radius: 4px;
+    background: rgba(120, 128, 140, 0.36);
+    border-radius: 3.5px;
     min-height: 24px;
+}
+QScrollBar::handle:vertical:hover {
+    background: rgba(120, 128, 140, 0.56);
 }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
@@ -408,18 +568,21 @@ QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
 }
 QScrollBar:horizontal {
     background: transparent;
-    height: 8px;
+    height: 7px;
     margin: 0px;
 }
 QScrollBar::handle:horizontal {
-    background: %5;
-    border-radius: 4px;
+    background: rgba(120, 128, 140, 0.36);
+    border-radius: 3.5px;
     min-width: 24px;
 }
 )")
-        .arg(baseFontPx)
-        .arg(p.bg, p.fg, p.bgPanel, p.border, p.bgHover, p.accent, p.accentFg, p.borderSubtle)
-        .arg(p.bgSidebar, p.fgSidebar, p.bgSidebarHover, p.bgSidebarActive, p.fgMuted, p.accentHover, p.bgInput, p.bgSelected, p.danger);
+        .arg(baseFontPx)                         // %1
+        .arg(p.bg, p.fg, p.bgHeader, p.border)   // %2 %3 %4 %5
+        .arg(p.bgHover, p.accent, p.accentFg, p.borderSubtle) // %6 %7 %8 %9
+        .arg(p.bgSidebar, p.fgSidebar, p.fgSidebarMuted, p.bgSidebarHover, p.bgSidebarActive) // %10..%14
+        .arg(p.bgPanel, p.accentHover, p.borderBtn, p.accentDim, p.bgInput) // %15..%19
+        .arg(p.fgMuted, p.danger);               // %20 %21
 
     if (!customChromeCss.trimmed().isEmpty()) {
         qss += QStringLiteral("\n/* userchrome.css */\n") + customChromeCss;
@@ -434,16 +597,16 @@ QString ThemeManager::buildDocumentCss(
 ) {
     QString css = QStringLiteral(R"(
 body {
-    font-family: "Roboto", "Microsoft YaHei UI", "Segoe UI", "Noto Sans CJK SC", sans-serif;
+    font-family: "Roboto", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
     font-size: %1px;
     line-height: 1.6;
     color: %2;
     background-color: %3;
 }
-h1 { font-size: 1.65em; font-weight: 600; margin: 14px 0 8px 0; border-bottom: 1px solid %4; padding-bottom: 4px; }
-h2 { font-size: 1.38em; font-weight: 600; margin: 12px 0 6px 0; }
-h3 { font-size: 1.18em; font-weight: 600; margin: 10px 0 5px 0; }
-h4, h5, h6 { font-size: 1.05em; font-weight: 600; margin: 8px 0 4px 0; }
+h1 { font-size: 1.65em; font-weight: 700; margin: 14px 0 8px 0; border-bottom: 1px solid %4; padding-bottom: 4px; }
+h2 { font-size: 1.35em; font-weight: 700; margin: 12px 0 6px 0; }
+h3 { font-size: 1.15em; font-weight: 700; margin: 10px 0 5px 0; }
+h4, h5, h6 { font-size: 1.02em; font-weight: 700; margin: 8px 0 4px 0; }
 p { margin: 0 0 10px 0; }
 a { color: %5; text-decoration: none; }
 code {
@@ -457,14 +620,14 @@ pre {
     background-color: %6;
     padding: 10px 12px;
     margin: 8px 0;
-    border: 1px solid %4;
+    border: 1px solid %7;
     white-space: pre-wrap;
 }
 blockquote {
-    margin: 8px 0 8px 0;
+    margin: 8px 0;
     padding: 4px 12px;
-    border-left: 3px solid %5;
-    color: %7;
+    border-left: 3px solid %4;
+    color: %8;
 }
 table {
     border-collapse: collapse;
@@ -480,8 +643,8 @@ th {
     font-weight: 600;
 }
 mark {
-    background-color: %8;
-    color: %9;
+    background-color: %9;
+    color: %10;
     padding: 0 2px;
 }
 hr {
@@ -494,7 +657,7 @@ ul, ol {
 }
 )")
         .arg(editorFontPx)
-        .arg(p.fg, p.bg, p.border, p.accent, p.bgCode, p.fgMuted, p.markBg, p.markFg);
+        .arg(p.fg, p.bg, p.border, p.accent, p.bgCode, p.borderCode, p.fgMuted, p.markBg, p.markFg);
 
     if (!customStyleCss.trimmed().isEmpty()) {
         css += QStringLiteral("\n") + customStyleCss;

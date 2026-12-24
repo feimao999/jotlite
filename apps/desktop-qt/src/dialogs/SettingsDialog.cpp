@@ -17,6 +17,7 @@
 
 #include "SyncStatusDialog.h"
 #include "core/I18n.h"
+#include "core/IconProvider.h"
 #include "core/JotClient.h"
 #include "core/ThemeManager.h"
 
@@ -94,6 +95,7 @@ SettingsDialog::SettingsDialog(JotClient *client, const QJsonObject &currentSett
     m_tabSearch = new QLineEdit(this);
     m_tabSearch->setPlaceholderText(L("搜索设置…", "Search options…"));
     m_tabSearch->setClearButtonEnabled(true);
+    m_tabSearch->addAction(IconProvider::icon(QStringLiteral("search"), QColor("#627184"), 12), QLineEdit::LeadingPosition);
     m_tabSearch->setFixedWidth(185);
     connect(m_tabSearch, &QLineEdit::textChanged, this, [this](const QString &q) {
         const QString needle = q.trimmed().toLower();

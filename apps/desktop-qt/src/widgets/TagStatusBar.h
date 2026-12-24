@@ -5,6 +5,8 @@
 #include <QLineEdit>
 #include <QWidget>
 
+#include "core/ThemeManager.h"
+
 class QHBoxLayout;
 
 class TagStatusBar : public QWidget {
@@ -12,6 +14,7 @@ class TagStatusBar : public QWidget {
 public:
     explicit TagStatusBar(QWidget *parent = nullptr);
 
+    void setTheme(const ThemePalette &palette);
     void setNoteTags(const QJsonArray &tags);
     void setAllTagSuggestions(const QStringList &allTags);
     void setTextStats(const QString &markdown);
@@ -24,6 +27,7 @@ signals:
     void stopExternalEditingRequested();
 
 private:
+    QLabel *m_tagIconLabel = nullptr;
     QWidget *m_pillsContainer = nullptr;
     QHBoxLayout *m_pillsLayout = nullptr;
     QLineEdit *m_tagInput = nullptr;

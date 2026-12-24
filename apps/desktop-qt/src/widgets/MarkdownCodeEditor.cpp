@@ -14,7 +14,7 @@ MarkdownCodeEditor::MarkdownCodeEditor(QWidget *parent) : QPlainTextEdit(parent)
     setAcceptDrops(true);
     setTabStopDistance(28.0);
     setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-    document()->setDocumentMargin(18);
+    document()->setDocumentMargin(20);
     m_highlighter = new MarkdownHighlighter(document());
     setEditorFont(QString(), 14);
 }

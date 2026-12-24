@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QAction>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QLineEdit>
@@ -86,10 +87,13 @@ signals:
 
 private:
     void updateSortButtons();
+    void refreshIcons();
 
+    ThemePalette m_palette;
     QPushButton *m_newNoteBtn = nullptr;
     QPushButton *m_newTodoBtn = nullptr;
     QLineEdit *m_searchInput = nullptr;
+    QAction *m_searchIconAct = nullptr;
     QToolButton *m_sortFieldBtn = nullptr;
     QToolButton *m_sortOrderBtn = nullptr;
     QWidget *m_trashBar = nullptr;

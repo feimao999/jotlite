@@ -92,27 +92,54 @@ private slots:
         QVERIFY2(exported.contains(QStringLiteral("- [x] 已完成任务")), qPrintable(exported));
         QVERIFY2(exported.contains(QStringLiteral("- [ ] 待办任务")), qPrintable(exported));
 
-        // 3. Seed sample todo & note, render real MainWindow + SettingsDialog
+        // 3. Seed realistic Joplin-like folders, todos, notes, tags & render screenshots
         const JotResult foldersRes = client.call(QStringLiteral("list_folders"));
         const QString folderId = foldersRes.value.toArray().first().toObject().value(QStringLiteral("id")).toString();
-        client.call(QStringLiteral("create_todo"), {
+        const JotResult subFolder = client.call(QStringLiteral("create_folder"), {
+            {QStringLiteral("title"), QStringLiteral("工作笔记")},
             {QStringLiteral("parent_id"), folderId},
-            {QStringLiteral("title"), QStringLiteral("测试待办事项")},
+        });
+        Q_UNUSED(subFolder);
+        const JotResult todoNote = client.call(QStringLiteral("create_todo"), {
+            {QStringLiteral("parent_id"), folderId},
+            {QStringLiteral("title"), QStringLiteral("Differential backup")},
+            {QStringLiteral("body"), srcMd},
+        });
+        const QString todoId = todoNote.value.toObject().value(QStringLiteral("id")).toString();
+        client.call(QStringLiteral("add_tag_to_note"), {
+            {QStringLiteral("note_id"), todoId},
+            {QStringLiteral("title"), QStringLiteral("备份")},
+        });
+        client.call(QStringLiteral("add_tag_to_note"), {
+            {QStringLiteral("note_id"), todoId},
+            {QStringLiteral("title"), QStringLiteral("重要")},
+        });
+        const JotResult doneTodo = client.call(QStringLiteral("create_todo"), {
+            {QStringLiteral("parent_id"), folderId},
+            {QStringLiteral("title"), QStringLiteral("generalization")},
+            {QStringLiteral("body"), QStringLiteral("Completed task example")},
+        });
+        client.call(QStringLiteral("toggle_todo_completed"), {
+            {QStringLiteral("id"), doneTodo.value.toObject().value(QStringLiteral("id")).toString()},
+        });
+        // Re-touch Differential backup so it's the newest note selected on startup (with tags + Markdown + image!)
+        client.call(QStringLiteral("save_note"), {
+            {QStringLiteral("id"), todoId},
             {QStringLiteral("body"), srcMd},
         });
 
         qApp->setWindowIcon(QIcon(QStringLiteral(":/icon.png")));
         MainWindow win(&client);
-        win.resize(1200, 760);
+        win.resize(1240, 780);
         win.show();
-        QTest::qWait(150);
+        QTest::qWait(180);
 
         const QString shotDir = qEnvironmentVariable("JOTLITE_SHOT_DIR").trimmed();
         if (!shotDir.isEmpty()) {
             QDir().mkpath(shotDir);
-            win.grab().save(QDir(shotDir).filePath(QStringLiteral("qt_light_split.png")));
+            win.grab().save(QDir(shotDir).filePath(QStringLiteral("qt_v2_light_split.png")));
 
-            // Switch to WYSIWYG Rich Text mode via menu action and capture
+            // Switch to WYSIWYG Rich Text mode
             for (QAction *a : win.findChildren<QAction *>()) {
                 if (a->text().contains(QStringLiteral("WYSIWYG"))) {
                     a->trigger();
@@ -120,14 +147,40 @@ private slots:
                 }
             }
             QTest::qWait(150);
-            win.grab().save(QDir(shotDir).filePath(QStringLiteral("qt_wysiwyg.png")));
+            win.grab().save(QDir(shotDir).filePath(QStringLiteral("qt_v2_wysiwyg.png")));
 
-            // Open SettingsDialog -> Sync tab screenshot
+            // Switch to Dark theme in Split mode
+            for (QAction *a : win.findChildren<QAction *>()) {
+                if (a->text().contains(QStringLiteral("分屏"))) {
+                    a->trigger();
+                    break;
+                }
+            }
+            for (QAction *a : win.findChildren<QAction *>()) {
+                if (a->text().contains(QStringLiteral("深色 (Dark)"))) {
+                    a->trigger();
+                    break;
+                }
+            }
+            QTest::qWait(180);
+            win.grab().save(QDir(shotDir).filePath(QStringLiteral("qt_v2_dark_split.png")));
+
+            // Switch back to Light and capture SettingsDialog on Sync tab
+            for (QAction *a : win.findChildren<QAction *>()) {
+                if (a->text().contains(QStringLiteral("浅色 (Light)"))) {
+                    a->trigger();
+                    break;
+                }
+            }
+            QTest::qWait(120);
             const JotResult sRes = client.call(QStringLiteral("get_settings"));
             SettingsDialog dlg(&client, sRes.value.toObject(), &win);
             dlg.show();
-            QTest::qWait(100);
-            dlg.grab().save(QDir(shotDir).filePath(QStringLiteral("qt_settings_general.png")));
+            if (auto *list = dlg.findChild<QListWidget *>()) {
+                list->setCurrentRow(1); // Sync tab
+            }
+            QTest::qWait(120);
+            dlg.grab().save(QDir(shotDir).filePath(QStringLiteral("qt_v2_settings_sync.png")));
             dlg.close();
         }
         win.close();

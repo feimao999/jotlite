@@ -240,7 +240,7 @@ jobs:
           mkdir -p "$STAGE/bin" "$STAGE/lib" "$STAGE/plugins/platforms" "$STAGE/plugins/imageformats"
           cp apps/desktop-qt/build/jotlite "$STAGE/bin/"
           cp target/release/libjot_ffi.so "$STAGE/lib/"
-          cp -P "$Qt6_DIR"/lib/libQt6Core.so* "$Qt6_DIR"/lib/libQt6Gui.so* "$Qt6_DIR"/lib/libQt6Widgets.so* "$Qt6_DIR"/lib/libQt6PrintSupport.so* "$Qt6_DIR"/lib/libQt6Concurrent.so* "$Qt6_DIR"/lib/libQt6DBus.so* "$Qt6_DIR"/lib/libQt6XcbQpa.so* "$Qt6_DIR"/lib/libicui18n.so* "$Qt6_DIR"/lib/libicuuc.so* "$Qt6_DIR"/lib/libicudata.so* "$STAGE/lib/" 2>/dev/null || true
+          cp -P "$Qt6_DIR"/lib/libQt6Core.so* "$Qt6_DIR"/lib/libQt6Gui.so* "$Qt6_DIR"/lib/libQt6Widgets.so* "$Qt6_DIR"/lib/libQt6PrintSupport.so* "$Qt6_DIR"/lib/libQt6Svg.so* "$Qt6_DIR"/lib/libQt6Concurrent.so* "$Qt6_DIR"/lib/libQt6DBus.so* "$Qt6_DIR"/lib/libQt6XcbQpa.so* "$Qt6_DIR"/lib/libicui18n.so* "$Qt6_DIR"/lib/libicuuc.so* "$Qt6_DIR"/lib/libicudata.so* "$STAGE/lib/" 2>/dev/null || true
           cp "$Qt6_DIR"/plugins/platforms/libqxcb.so "$STAGE/plugins/platforms/" 2>/dev/null || true
           cp "$Qt6_DIR"/plugins/platforms/libqwayland*.so "$STAGE/plugins/platforms/" 2>/dev/null || true
           cp "$Qt6_DIR"/plugins/imageformats/*.so "$STAGE/plugins/imageformats/" 2>/dev/null || true

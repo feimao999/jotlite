@@ -18,6 +18,7 @@ find_package(Qt6 REQUIRED COMPONENTS
     Gui
     Widgets
     PrintSupport
+    Svg
     Concurrent
 )
 
@@ -49,6 +50,8 @@ set(JOTLITE_CORE_SOURCES
     src/core/JotClient.cpp
     src/core/I18n.h
     src/core/I18n.cpp
+    src/core/IconProvider.h
+    src/core/IconProvider.cpp
     src/core/ThemeManager.h
     src/core/ThemeManager.cpp
     src/core/DateFormatter.h
@@ -129,6 +132,7 @@ target_link_libraries(jotlite PRIVATE
     Qt6::Gui
     Qt6::Widgets
     Qt6::PrintSupport
+    Qt6::Svg
     Qt6::Concurrent
     "${JOT_FFI_IMPORT_LIB}"
 )
@@ -177,6 +181,7 @@ if(JOTLITE_BUILD_TESTS)
             Qt6::Gui
             Qt6::Widgets
             Qt6::PrintSupport
+            Qt6::Svg
             Qt6::Concurrent
             Qt6::Test
             "${JOT_FFI_IMPORT_LIB}"

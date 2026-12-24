@@ -43,6 +43,7 @@ private:
     void buildMenus();
     void buildUi();
     void applySettings(const QJsonObject &settings);
+    void refreshHeaderIcons();
     void applyShortcuts();
     void restoreWindowLayout();
     void saveWindowLayout();
@@ -123,6 +124,14 @@ private:
     QCheckBox *m_headerTodoCheck = nullptr;
     QLineEdit *m_titleEdit = nullptr;
     QLabel *m_updatedLabel = nullptr;
+    QToolButton *m_hdrSidebarBtn = nullptr;
+    QToolButton *m_hdrListBtn = nullptr;
+    QToolButton *m_hdrLayoutBtn = nullptr;
+    QToolButton *m_hdrHistoryBtn = nullptr;
+    QToolButton *m_hdrShareBtn = nullptr;
+    QToolButton *m_hdrExportBtn = nullptr;
+    QToolButton *m_hdrInfoBtn = nullptr;
+    QToolButton *m_hdrDeleteBtn = nullptr;
     EditorToolbar *m_toolbar = nullptr;
     FindReplaceBar *m_findBar = nullptr;
     QStackedWidget *m_editorStack = nullptr;

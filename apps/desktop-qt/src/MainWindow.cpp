@@ -13,6 +13,7 @@
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPageSize>
+#include <QPainter>
 #include <QPrintDialog>
 #include <QPrinter>
 #include <QPushButton>
@@ -24,6 +25,7 @@
 
 #include "core/DateFormatter.h"
 #include "core/I18n.h"
+#include "core/IconProvider.h"
 #include "core/JotClient.h"
 #include "dialogs/AttachmentsDialog.h"
 #include "dialogs/HistoryDialog.h"
@@ -40,6 +42,34 @@
 #include "widgets/NoteListWidget.h"
 #include "widgets/TagStatusBar.h"
 #include "widgets/WysiwygEditor.h"
+
+namespace {
+class CrispTodoCheckBox : public QCheckBox {
+public:
+    explicit CrispTodoCheckBox(QWidget *parent = nullptr) : QCheckBox(parent) {
+        setFixedSize(18, 18);
+        setCursor(Qt::PointingHandCursor);
+    }
+    ThemePalette palette = ThemeManager::paletteFor(QStringLiteral("light"));
+
+protected:
+    void paintEvent(QPaintEvent *) override {
+        QPainter p(this);
+        p.setRenderHint(QPainter::Antialiasing, true);
+        const QRect r(2, 2, 14, 14);
+        const bool checked = isChecked();
+        p.setPen(QPen(checked ? QColor(palette.accent) : QColor(palette.borderBtn), 1.3));
+        p.setBrush(checked ? QColor(palette.accent) : QColor(palette.bg));
+        p.drawRoundedRect(r, 2.5, 2.5);
+        if (checked) {
+            QPen tick(QColor(palette.accentFg), 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+            p.setPen(tick);
+            p.drawLine(QPointF(r.left() + 3.2, r.top() + 7.2), QPointF(r.left() + 6.0, r.top() + 10.0));
+            p.drawLine(QPointF(r.left() + 6.0, r.top() + 10.0), QPointF(r.left() + 11.0, r.top() + 4.0));
+        }
+    }
+};
+} // namespace
 
 MainWindow::MainWindow(JotClient *client, QWidget *parent)
     : QMainWindow(parent), m_client(client) {
@@ -241,16 +271,16 @@ void MainWindow::buildUi() {
     confLayout->addStretch();
     edLayout->addWidget(m_conflictBanner);
 
-    // Note title header bar
+    // Note title header bar (exact Joplin height=40, 18px bold title, crisp SVG icons)
     auto *headerBar = new QWidget(editorPane);
     headerBar->setObjectName(QStringLiteral("EditorHeaderBar"));
     headerBar->setAttribute(Qt::WA_StyledBackground, true);
-    headerBar->setFixedHeight(40);
+    headerBar->setFixedHeight(42);
     auto *hdrLayout = new QHBoxLayout(headerBar);
-    hdrLayout->setContentsMargins(10, 4, 10, 4);
-    hdrLayout->setSpacing(6);
+    hdrLayout->setContentsMargins(10, 4, 10, 2);
+    hdrLayout->setSpacing(4);
 
-    m_headerTodoCheck = new QCheckBox(headerBar);
+    m_headerTodoCheck = new CrispTodoCheckBox(headerBar);
     m_headerTodoCheck->setVisible(false);
     connect(m_headerTodoCheck, &QCheckBox::clicked, this, [this]() {
         if (!m_activeNoteId.isEmpty()) handleToggleTodo(m_activeNoteId);
@@ -266,27 +296,34 @@ void MainWindow::buildUi() {
     });
 
     m_updatedLabel = new QLabel(headerBar);
-    m_updatedLabel->setStyleSheet(QStringLiteral("font-size: 11px; opacity: 0.72;"));
+    m_updatedLabel->setStyleSheet(QStringLiteral("font-size: 11.5px; padding: 0px 6px;"));
 
-    auto addHdrBtn = [headerBar, hdrLayout](const QString &text, const QString &tip, std::function<void()> cb) {
+    auto addHdrBtn = [headerBar, hdrLayout](const QString &tip, std::function<void()> cb) -> QToolButton * {
         auto *b = new QToolButton(headerBar);
-        b->setText(text);
         b->setToolTip(tip);
-        b->setFixedSize(28, 26);
-        b->setStyleSheet(QStringLiteral("padding: 0px; font-size: 13px;"));
+        b->setFixedSize(26, 26);
+        b->setIconSize(QSize(15, 15));
         b->setCursor(Qt::PointingHandCursor);
         QObject::connect(b, &QToolButton::clicked, b, std::move(cb));
         hdrLayout->addWidget(b);
+        return b;
     };
 
     hdrLayout->addWidget(m_headerTodoCheck);
     hdrLayout->addWidget(m_titleEdit, 1);
     hdrLayout->addWidget(m_updatedLabel);
-    addHdrBtn(QStringLiteral("◧"), L("切换编辑器布局 (Ctrl+L)", "Cycle layout (Ctrl+L)"), [this]() { cycleEditorLayout(); });
-    addHdrBtn(QStringLiteral("◷"), L("笔记历史版本", "Note history"), [this]() { handleOpenHistory(); });
-    addHdrBtn(QStringLiteral("⇪"), L("公开分享", "Share note"), [this]() { handleOpenShare(); });
-    addHdrBtn(QStringLiteral("ⓘ"), L("笔记属性", "Note properties"), [this]() { handleOpenProperties(); });
-    addHdrBtn(QStringLiteral("✕"), L("移至回收站", "Move to trash"), [this]() {
+    m_hdrSidebarBtn = addHdrBtn(L("切换侧边栏 (F10)", "Toggle sidebar (F10)"), [this]() {
+        m_sidebar->setVisible(!m_sidebar->isVisible());
+    });
+    m_hdrListBtn = addHdrBtn(L("切换笔记列表 (F11)", "Toggle note list (F11)"), [this]() {
+        m_noteList->setVisible(!m_noteList->isVisible());
+    });
+    m_hdrLayoutBtn = addHdrBtn(L("切换编辑器布局 (Ctrl+L)", "Cycle layout (Ctrl+L)"), [this]() { cycleEditorLayout(); });
+    m_hdrHistoryBtn = addHdrBtn(L("笔记历史版本", "Note history"), [this]() { handleOpenHistory(); });
+    m_hdrShareBtn = addHdrBtn(L("公开分享", "Share note"), [this]() { handleOpenShare(); });
+    m_hdrExportBtn = addHdrBtn(L("导出当前笔记 (Markdown)", "Export note"), [this]() { handleExportNote(QStringLiteral("md")); });
+    m_hdrInfoBtn = addHdrBtn(L("笔记属性", "Note properties"), [this]() { handleOpenProperties(); });
+    m_hdrDeleteBtn = addHdrBtn(L("移至回收站", "Move to trash"), [this]() {
         if (!m_activeNoteId.isEmpty()) handleTrashNote(m_activeNoteId);
     });
     edLayout->addWidget(headerBar);
@@ -612,8 +649,17 @@ void MainWindow::applySettings(const QJsonObject &settings) {
     const int editorFontPx = settings.value(QStringLiteral("editor_font_size")).toInt(14);
     const QString customFont = settings.value(QStringLiteral("editor_monospace_font")).toString();
 
-    qApp->setStyleSheet(ThemeManager::buildAppStyleSheet(m_palette, 13, userChrome));
+    qApp->setStyleSheet(ThemeManager::buildAppStyleSheet(m_palette, 12, userChrome));
+    m_sidebar->setTheme(m_palette);
     m_noteList->setPaletteColors(m_palette);
+    m_toolbar->setTheme(m_palette);
+    m_tagStatusBar->setTheme(m_palette);
+    if (auto *cb = dynamic_cast<CrispTodoCheckBox *>(m_headerTodoCheck)) {
+        cb->palette = m_palette;
+        cb->update();
+    }
+    refreshHeaderIcons();
+    m_updatedLabel->setStyleSheet(QStringLiteral("font-size: 11.5px; color: %1; padding: 0px 6px;").arg(m_palette.fgMuted));
     m_noteList->setDateFormat(
         settings.value(QStringLiteral("date_format")).toString(QStringLiteral("YYYY/MM/DD")),
         settings.value(QStringLiteral("time_format")).toString(QStringLiteral("HH:mm"))
@@ -647,6 +693,23 @@ void MainWindow::applySettings(const QJsonObject &settings) {
         m_tray->configureTray(settings.value(QStringLiteral("show_tray_icon")).toBool(false));
         m_tray->applyGlobalHotkey(settings.value(QStringLiteral("global_hotkey")).toString());
     }
+}
+
+void MainWindow::refreshHeaderIcons() {
+    const QColor ic(m_palette.fgIcon);
+    if (m_hdrSidebarBtn) m_hdrSidebarBtn->setIcon(IconProvider::icon(QStringLiteral("sidebar"), ic, 15));
+    if (m_hdrListBtn) m_hdrListBtn->setIcon(IconProvider::icon(QStringLiteral("list"), ic, 15));
+    if (m_hdrLayoutBtn) {
+        const QString iconName = (m_layout == LayoutEditOnly) ? QStringLiteral("layout-edit")
+                               : (m_layout == LayoutPreviewOnly) ? QStringLiteral("layout-preview")
+                                                                 : QStringLiteral("layout-split");
+        m_hdrLayoutBtn->setIcon(IconProvider::icon(iconName, ic, 15));
+    }
+    if (m_hdrHistoryBtn) m_hdrHistoryBtn->setIcon(IconProvider::icon(QStringLiteral("history"), ic, 15));
+    if (m_hdrShareBtn) m_hdrShareBtn->setIcon(IconProvider::icon(QStringLiteral("share"), ic, 15));
+    if (m_hdrExportBtn) m_hdrExportBtn->setIcon(IconProvider::icon(QStringLiteral("export"), ic, 15));
+    if (m_hdrInfoBtn) m_hdrInfoBtn->setIcon(IconProvider::icon(QStringLiteral("info"), ic, 15));
+    if (m_hdrDeleteBtn) m_hdrDeleteBtn->setIcon(IconProvider::icon(QStringLiteral("trash"), ic, 15));
 }
 
 void MainWindow::applyShortcuts() {
@@ -899,6 +962,7 @@ void MainWindow::setEditorLayout(EditorLayout layout) {
     if (m_layoutEditAct) m_layoutEditAct->setChecked(layout == LayoutEditOnly);
     if (m_layoutPreviewAct) m_layoutPreviewAct->setChecked(layout == LayoutPreviewOnly);
     if (m_layoutWysiwygAct) m_layoutWysiwygAct->setChecked(layout == LayoutWysiwyg);
+    refreshHeaderIcons();
 }
 
 void MainWindow::cycleEditorLayout() {

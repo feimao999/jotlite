@@ -5,6 +5,8 @@
 #include <QToolButton>
 #include <QWidget>
 
+#include "core/ThemeManager.h"
+
 class QHBoxLayout;
 
 class EditorToolbar : public QWidget {
@@ -12,6 +14,7 @@ class EditorToolbar : public QWidget {
 public:
     explicit EditorToolbar(QWidget *parent = nullptr);
 
+    void setTheme(const ThemePalette &palette);
     void setHistoryEnabled(bool canBack, bool canForward);
     void setExternalEditingActive(bool active);
     void setWysiwygMode(bool wysiwyg);
@@ -32,14 +35,19 @@ protected:
 private:
     struct MiddleItem {
         QString id;
-        QString label;
+        QString iconName;
         QString tooltip;
         QToolButton *button = nullptr;
         QMenu *submenu = nullptr;
+        bool hasLeadingSep = false;
+        QWidget *sepWidget = nullptr;
     };
 
+    void refreshIcons();
     void updateOverflow();
     void showOverflowMenu();
+
+    ThemePalette m_palette;
 
     QToolButton *m_backBtn = nullptr;
     QToolButton *m_fwdBtn = nullptr;
@@ -57,4 +65,5 @@ private:
 
     QList<MiddleItem> m_middleItems;
     int m_visibleCount = 0;
+    bool m_isWysiwyg = false;
 };

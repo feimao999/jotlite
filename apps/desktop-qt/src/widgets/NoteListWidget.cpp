@@ -4,12 +4,12 @@
 #include <QLabel>
 #include <QMouseEvent>
 #include <QPainter>
-#include <QPainterPath>
 #include <QStyledItemDelegate>
 #include <QVBoxLayout>
 
 #include "core/DateFormatter.h"
 #include "core/I18n.h"
+#include "core/IconProvider.h"
 
 // ---------------- NoteListModel ----------------
 
@@ -54,7 +54,7 @@ int NoteListModel::indexOfId(const QString &noteId) const {
     return -1;
 }
 
-// ---------------- NoteItemDelegate (Joplin-aligned painting) ----------------
+// ---------------- NoteItemDelegate (exact Joplin Desktop rendering) ----------------
 
 class NoteItemDelegate : public QStyledItemDelegate {
 public:
@@ -112,7 +112,7 @@ public:
             const QRect cb = checkboxRectFor(r);
             textLeft = cb.right() + 8;
 
-            QColor borderCol = completed ? QColor(palette.accent) : QColor(palette.fgMuted);
+            const QColor borderCol = completed ? QColor(palette.accent) : QColor(palette.borderBtn);
             p->setPen(QPen(borderCol, 1.2));
             p->setBrush(completed ? QColor(palette.accent) : QColor(palette.bg));
             p->drawRoundedRect(cb, 2.5, 2.5);
@@ -205,27 +205,30 @@ protected:
 NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
     setObjectName(QStringLiteral("NoteListWidget"));
     setAttribute(Qt::WA_StyledBackground, true);
-    setMinimumWidth(200);
+    setMinimumWidth(210);
+    m_palette = ThemeManager::paletteFor(QStringLiteral("light"));
 
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
 
-    // Joplin-aligned compact header controls
+    // Exact Joplin NoteListControls (padding 8px, gap 6px, 26px controls)
     auto *header = new QWidget(this);
     auto *headerLayout = new QVBoxLayout(header);
-    headerLayout->setContentsMargins(8, 8, 8, 8);
-    headerLayout->setSpacing(5);
+    headerLayout->setContentsMargins(8, 8, 8, 6);
+    headerLayout->setSpacing(6);
 
     auto *btnRow = new QHBoxLayout();
-    btnRow->setSpacing(5);
-    m_newNoteBtn = new QPushButton(L("+ 新建笔记", "+ New note"), this);
+    btnRow->setSpacing(6);
+    m_newNoteBtn = new QPushButton(L(" 新建笔记", " New note"), this);
     m_newNoteBtn->setObjectName(QStringLiteral("NewNoteBtn"));
+    m_newNoteBtn->setIconSize(QSize(11, 11));
     m_newNoteBtn->setCursor(Qt::PointingHandCursor);
     connect(m_newNoteBtn, &QPushButton::clicked, this, &NoteListWidget::newNoteRequested);
 
-    m_newTodoBtn = new QPushButton(L("+ 新建待办", "+ New to-do"), this);
+    m_newTodoBtn = new QPushButton(L(" 新建待办", " New to-do"), this);
     m_newTodoBtn->setObjectName(QStringLiteral("NewTodoBtn"));
+    m_newTodoBtn->setIconSize(QSize(11, 11));
     m_newTodoBtn->setCursor(Qt::PointingHandCursor);
     connect(m_newTodoBtn, &QPushButton::clicked, this, &NoteListWidget::newTodoRequested);
 
@@ -234,16 +237,24 @@ NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
     headerLayout->addLayout(btnRow);
 
     auto *searchRow = new QHBoxLayout();
-    searchRow->setSpacing(4);
+    searchRow->setSpacing(6);
 
     m_searchInput = new QLineEdit(this);
     m_searchInput->setObjectName(QStringLiteral("SearchInput"));
     m_searchInput->setPlaceholderText(L("搜索…", "Search…"));
     m_searchInput->setClearButtonEnabled(true);
+    m_searchIconAct = m_searchInput->addAction(QIcon(), QLineEdit::LeadingPosition);
     connect(m_searchInput, &QLineEdit::textChanged, this, &NoteListWidget::searchChanged);
 
+    // Joined flush Joplin sort pair (0px spacing between left and right!)
+    auto *sortPair = new QHBoxLayout();
+    sortPair->setContentsMargins(0, 0, 0, 0);
+    sortPair->setSpacing(0);
+
     m_sortFieldBtn = new QToolButton(this);
-    m_sortFieldBtn->setFixedSize(25, 25);
+    m_sortFieldBtn->setObjectName(QStringLiteral("SortFieldBtn"));
+    m_sortFieldBtn->setFixedSize(26, 26);
+    m_sortFieldBtn->setIconSize(QSize(13, 13));
     m_sortFieldBtn->setCursor(Qt::PointingHandCursor);
     connect(m_sortFieldBtn, &QToolButton::clicked, this, [this]() {
         if (m_sortField == QStringLiteral("updated_at")) {
@@ -258,7 +269,9 @@ NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
     });
 
     m_sortOrderBtn = new QToolButton(this);
-    m_sortOrderBtn->setFixedSize(25, 25);
+    m_sortOrderBtn->setObjectName(QStringLiteral("SortOrderBtn"));
+    m_sortOrderBtn->setFixedSize(22, 26);
+    m_sortOrderBtn->setIconSize(QSize(12, 12));
     m_sortOrderBtn->setCursor(Qt::PointingHandCursor);
     connect(m_sortOrderBtn, &QToolButton::clicked, this, [this]() {
         m_sortAsc = !m_sortAsc;
@@ -266,9 +279,11 @@ NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
         emit sortChanged(m_sortField, m_sortAsc);
     });
 
+    sortPair->addWidget(m_sortFieldBtn);
+    sortPair->addWidget(m_sortOrderBtn);
+
     searchRow->addWidget(m_searchInput, 1);
-    searchRow->addWidget(m_sortFieldBtn);
-    searchRow->addWidget(m_sortOrderBtn);
+    searchRow->addLayout(sortPair);
     headerLayout->addLayout(searchRow);
     root->addWidget(header);
 
@@ -321,12 +336,22 @@ NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
     });
 
     root->addWidget(m_listView, 1);
+    refreshIcons();
     updateSortButtons();
 }
 
 void NoteListWidget::setPaletteColors(const ThemePalette &p) {
+    m_palette = p;
     m_delegate->palette = p;
+    refreshIcons();
+    updateSortButtons();
     m_listView->viewport()->update();
+}
+
+void NoteListWidget::refreshIcons() {
+    m_newNoteBtn->setIcon(IconProvider::icon(QStringLiteral("plus"), m_palette.accentFg, 11));
+    m_newTodoBtn->setIcon(IconProvider::icon(QStringLiteral("plus"), m_palette.accent, 11));
+    m_searchIconAct->setIcon(IconProvider::icon(QStringLiteral("search"), m_palette.fgMuted, 12));
 }
 
 void NoteListWidget::setDateFormat(const QString &dateFmt, const QString &timeFmt) {
@@ -412,15 +437,19 @@ QString NoteListWidget::searchText() const {
 
 void NoteListWidget::updateSortButtons() {
     if (m_sortField == QStringLiteral("created_at")) {
-        m_sortFieldBtn->setText(QStringLiteral("C"));
+        m_sortFieldBtn->setIcon(IconProvider::icon(QStringLiteral("sort-created"), m_palette.accent, 13));
         m_sortFieldBtn->setToolTip(L("排序：创建时间", "Sort: Created"));
     } else if (m_sortField == QStringLiteral("title")) {
-        m_sortFieldBtn->setText(QStringLiteral("A"));
+        m_sortFieldBtn->setIcon(IconProvider::icon(QStringLiteral("sort-title"), m_palette.accent, 13));
         m_sortFieldBtn->setToolTip(L("排序：标题", "Sort: Title"));
     } else {
-        m_sortFieldBtn->setText(QStringLiteral("U"));
+        m_sortFieldBtn->setIcon(IconProvider::icon(QStringLiteral("sort-updated"), m_palette.accent, 13));
         m_sortFieldBtn->setToolTip(L("排序：更新时间", "Sort: Updated"));
     }
-    m_sortOrderBtn->setText(m_sortAsc ? QStringLiteral("↑") : QStringLiteral("↓"));
+    m_sortOrderBtn->setIcon(IconProvider::icon(
+        m_sortAsc ? QStringLiteral("arrow-up") : QStringLiteral("arrow-down"),
+        m_palette.accent,
+        12
+    ));
     m_sortOrderBtn->setToolTip(m_sortAsc ? L("升序", "Ascending") : L("降序", "Descending"));
 }
