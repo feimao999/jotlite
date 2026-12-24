@@ -27,7 +27,7 @@ int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("JotLite"));
     app.setOrganizationName(QStringLiteral("JotLite"));
-    app.setApplicationVersion(QStringLiteral("0.3.1"));
+    app.setApplicationVersion(QStringLiteral("0.3.2"));
     app.setWindowIcon(QIcon(QStringLiteral(":/icon.png")));
     app.setQuitOnLastWindowClosed(false);
     ThemeManager::registerBundledFonts();

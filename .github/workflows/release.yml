@@ -59,7 +59,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
 
   desktop-qt-windows:
-    name: Build Native Qt 6 Portable (Windows)
+    name: Build Native Qt 6 Installer & Portable (Windows)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -84,32 +84,59 @@ jobs:
             -DJOT_FFI_LIB_DIR="$PWD/target/release" \
             -DJOTLITE_BUILD_TESTS=OFF
           cmake --build apps/desktop-qt/build
-      - name: Deploy & Package Portable ZIP
+      - name: Deploy, Package Portable ZIP & Inno Setup Installer
         shell: pwsh
         run: |
           $qtRoot = if ($env:QT_ROOT_DIR) { $env:QT_ROOT_DIR } else { $env:Qt6_DIR }
           if (-not $qtRoot) { throw "QT_ROOT_DIR is not set" }
-          $stage = "JotLite-Native-Windows-x64"
+          $tag = "${{ github.ref_name }}"
+          $appVer = $tag.TrimStart("v")
+          $stage = Join-Path (Get-Location) "JotLite-Native-Windows-x64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "apps/desktop-qt/build/jotlite.exe" "$stage/"
           Copy-Item "apps/desktop-qt/build/jot_ffi.dll" "$stage/"
           & "$qtRoot/bin/windeployqt.exe" --release --no-translations --no-opengl-sw --no-system-d3d-compiler --dir $stage "$stage/jotlite.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Compress-Archive -Path "$stage/*" -DestinationPath "JotLite-${{ github.ref_name }}-windows-x64.zip" -Force
-      - name: Upload Native Windows ZIP to Release
+
+          # 1) Portable ZIP
+          Compress-Archive -Path "$stage/*" -DestinationPath "JotLite-$tag-windows-x64-portable.zip" -Force
+
+          # 2) Standard Windows Setup Installer (.exe via Inno Setup)
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue)?.Source
+          if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if (-not $iscc) {
+            choco install innosetup --no-progress -y
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          $iconPath = Join-Path (Get-Location) "apps\desktop-qt\resources\icons\icon.ico"
+          $outDir = (Get-Location).Path
+          & $iscc `
+            "/DAppVersion=$appVer" `
+            "/DStageDir=$stage" `
+            "/DIconPath=$iconPath" `
+            "/DOutputDir=$outDir" `
+            "/DOutputBaseFilename=JotLite-$tag-windows-x64-setup" `
+            "apps\desktop-qt\packaging\windows\jotlite.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Item "JotLite-$tag-windows-x64-*.zip","JotLite-$tag-windows-x64-setup.exe" | Select-Object Name, Length
+      - name: Upload Windows Installer & Portable ZIP to Release
         uses: softprops/action-gh-release@v2
         with:
-          files: JotLite-${{ github.ref_name }}-windows-x64.zip
+          files: |
+            JotLite-${{ github.ref_name }}-windows-x64-setup.exe
+            JotLite-${{ github.ref_name }}-windows-x64-portable.zip
 
   desktop-qt-linux:
-    name: Build Native Qt 6 Tarball (Linux x86_64)
+    name: Build Native Qt 6 .deb & Portable (Linux x86_64)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Install Linux Qt build deps
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build libgl1-mesa-dev libxkbcommon-dev patchelf
+          sudo apt-get install -y ninja-build libgl1-mesa-dev libxkbcommon-dev patchelf dpkg
       - uses: jurplel/install-qt-action@v4
         with:
           version: "6.8.3"
@@ -130,7 +157,7 @@ jobs:
             -DJOT_FFI_LIB_DIR="$PWD/target/release" \
             -DJOTLITE_BUILD_TESTS=OFF
           cmake --build apps/desktop-qt/build
-      - name: Package Linux Tarball
+      - name: Package Linux Portable Tarball & .deb Installer
         run: |
           QT_DIR="${QT_ROOT_DIR:-$Qt6_DIR}"
           test -d "$QT_DIR/lib"
@@ -152,11 +179,14 @@ jobs:
           exec "$DIR/bin/jotlite" "$@"
           EOF
           chmod +x "$STAGE/jotlite.sh"
-          tar -czf "JotLite-${{ github.ref_name }}-linux-x86_64.tar.gz" "$STAGE"
-      - name: Upload Native Linux Tarball to Release
+          tar -czf "JotLite-${{ github.ref_name }}-linux-x86_64-portable.tar.gz" "$STAGE"
+          bash apps/desktop-qt/packaging/linux/build-deb.sh "$STAGE" "${{ github.ref_name }}" "JotLite-${{ github.ref_name }}-linux-amd64.deb"
+      - name: Upload Linux .deb & Portable Tarball to Release
         uses: softprops/action-gh-release@v2
         with:
-          files: JotLite-${{ github.ref_name }}-linux-x86_64.tar.gz
+          files: |
+            JotLite-${{ github.ref_name }}-linux-amd64.deb
+            JotLite-${{ github.ref_name }}-linux-x86_64-portable.tar.gz
 
   web-clipper:
     name: Package Web Clipper Extensions (Chrome & Firefox MV3)

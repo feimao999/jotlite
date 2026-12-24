@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=JotLite
+GenericName=Note-Taking App
+Comment=Lightweight offline-first Markdown note-taking app
+Exec=/usr/bin/jotlite %u
+Icon=jotlite
+Terminal=false
+Type=Application
+Categories=Office;Utility;TextEditor;
+Keywords=notes;markdown;joplin;todo;
+StartupNotify=true
+StartupWMClass=jotlite
