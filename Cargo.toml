@@ -6,11 +6,10 @@ members = [
     "crates/jot-runtime",
     "crates/jot-ffi",
     "crates/jot-server",
-    "apps/desktop/src-tauri",
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.3.1"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/feimao999/jotlite"

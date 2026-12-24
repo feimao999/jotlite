@@ -3,13 +3,8 @@
 **/*.rs.bk
 Cargo.lock.bak
 
-# Node / Frontend
+# Native desktop / Clipper build outputs
 node_modules/
-apps/desktop/dist/
-apps/desktop/build/
-apps/desktop/.svelte-kit/
-apps/desktop/src-tauri/target/
-apps/desktop/src-tauri/gen/
 apps/clipper/dist/
 apps/desktop-qt/build*/
 apps/desktop-qt/dist/

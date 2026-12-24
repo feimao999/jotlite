@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(JotLiteNative VERSION 0.3.0 LANGUAGES CXX)
+project(JotLiteNative VERSION 0.3.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,6 +17,7 @@ find_package(Qt6 REQUIRED COMPONENTS
     Core
     Gui
     Widgets
+    Network
     PrintSupport
     Svg
     Concurrent
@@ -101,6 +102,8 @@ set(JOTLITE_DIALOG_SOURCES
 )
 
 set(JOTLITE_PLATFORM_SOURCES
+    src/platform/SingleInstanceGuard.h
+    src/platform/SingleInstanceGuard.cpp
     src/platform/TrayAndHotkey.h
     src/platform/TrayAndHotkey.cpp
 )
@@ -131,6 +134,7 @@ target_link_libraries(jotlite PRIVATE
     Qt6::Core
     Qt6::Gui
     Qt6::Widgets
+    Qt6::Network
     Qt6::PrintSupport
     Qt6::Svg
     Qt6::Concurrent
@@ -180,6 +184,7 @@ if(JOTLITE_BUILD_TESTS)
             Qt6::Core
             Qt6::Gui
             Qt6::Widgets
+            Qt6::Network
             Qt6::PrintSupport
             Qt6::Svg
             Qt6::Concurrent

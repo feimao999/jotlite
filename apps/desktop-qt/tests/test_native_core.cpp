@@ -10,6 +10,7 @@
 #include "core/KeymapManager.h"
 #include "core/ThemeManager.h"
 #include "dialogs/SettingsDialog.h"
+#include "platform/SingleInstanceGuard.h"
 #include "widgets/JotTextDocument.h"
 #include "widgets/MarkdownHighlighter.h"
 #include "widgets/WysiwygEditor.h"
@@ -27,6 +28,19 @@ private slots:
             const QString docCss = ThemeManager::buildDocumentCss(p, 14);
             QVERIFY(docCss.contains(QStringLiteral("blockquote")));
         }
+    }
+
+    void testSingleInstanceGuardBlocksDuplicateAndWakesPrimary() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        SingleInstanceGuard primary(dir.path());
+        QVERIFY(primary.tryAcquire());
+
+        QSignalSpy wakeSpy(&primary, &SingleInstanceGuard::activateRequested);
+        SingleInstanceGuard duplicate(dir.path());
+        QVERIFY(!duplicate.tryAcquire());
+        QVERIFY(wakeSpy.wait(1000) || wakeSpy.count() > 0);
     }
 
     void testKeymapConflictAndJsonRoundtrip() {

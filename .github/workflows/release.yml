@@ -58,115 +58,6 @@ jobs:
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
 
-  desktop-windows:
-    name: Build Desktop Installer (Windows)
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      - name: Install frontend dependencies
-        working-directory: apps/desktop
-        run: npm ci
-      - name: Build Tauri bundle
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          projectPath: apps/desktop
-          tagName: ${{ github.ref_name }}
-          releaseName: "JotLite ${{ github.ref_name }}"
-          releaseDraft: false
-          prerelease: false
-
-  desktop-linux:
-    name: Build Desktop Packages (Linux deb & AppImage)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Linux Tauri & AppImage dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev patchelf file
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: linux-release
-      - name: Install frontend dependencies
-        working-directory: apps/desktop
-        run: npm ci
-      - name: Build Tauri Linux bundles
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NO_STRIP: "true"
-          APPIMAGE_EXTRACT_AND_RUN: "1"
-        with:
-          projectPath: apps/desktop
-          args: --bundles deb,appimage
-          tagName: ${{ github.ref_name }}
-          releaseName: "JotLite ${{ github.ref_name }}"
-          releaseDraft: false
-          prerelease: false
-
-  desktop-android:
-    name: Build Android APK (aarch64)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Set up JDK 17
-        uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-      - name: Configure Android SDK & NDK
-        run: |
-          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
-          NDK_DIR="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-}}"
-          if [ -z "$NDK_DIR" ] || [ ! -d "$NDK_DIR" ]; then
-            NDK_DIR="$(ls -d "$SDK_DIR"/ndk/* 2>/dev/null | sort -V | tail -n 1)"
-          fi
-          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
-          echo "NDK_HOME=$NDK_DIR" >> "$GITHUB_ENV"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: android-release
-      - name: Install frontend dependencies
-        working-directory: apps/desktop
-        run: npm ci
-      - name: Initialize & Build Android APK
-        working-directory: apps/desktop
-        run: |
-          npx tauri android init --ci
-          npx tauri android build --apk --target aarch64
-      - name: Collect APK
-        run: |
-          APK_PATH="$(find apps/desktop/src-tauri/gen/android/app/build/outputs/apk -name "*.apk" | head -n 1)"
-          test -n "$APK_PATH"
-          cp "$APK_PATH" "JotLite-${{ github.ref_name }}-android-arm64.apk"
-      - name: Upload Android APK to Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: JotLite-${{ github.ref_name }}-android-arm64.apk
-
   desktop-qt-windows:
     name: Build Native Qt 6 Portable (Windows)
     runs-on: windows-latest
@@ -204,11 +95,11 @@ jobs:
           Copy-Item "apps/desktop-qt/build/jot_ffi.dll" "$stage/"
           & "$qtRoot/bin/windeployqt.exe" --release --no-translations --no-opengl-sw --no-system-d3d-compiler --dir $stage "$stage/jotlite.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Compress-Archive -Path "$stage/*" -DestinationPath "JotLite-${{ github.ref_name }}-native-windows-x64.zip" -Force
+          Compress-Archive -Path "$stage/*" -DestinationPath "JotLite-${{ github.ref_name }}-windows-x64.zip" -Force
       - name: Upload Native Windows ZIP to Release
         uses: softprops/action-gh-release@v2
         with:
-          files: JotLite-${{ github.ref_name }}-native-windows-x64.zip
+          files: JotLite-${{ github.ref_name }}-windows-x64.zip
 
   desktop-qt-linux:
     name: Build Native Qt 6 Tarball (Linux x86_64)
@@ -247,8 +138,8 @@ jobs:
           mkdir -p "$STAGE/bin" "$STAGE/lib" "$STAGE/plugins/platforms" "$STAGE/plugins/imageformats" "$STAGE/plugins/iconengines"
           cp apps/desktop-qt/build/jotlite "$STAGE/bin/"
           cp target/release/libjot_ffi.so "$STAGE/lib/"
-          cp -P "$QT_DIR"/lib/libQt6Core.so* "$QT_DIR"/lib/libQt6Gui.so* "$QT_DIR"/lib/libQt6Widgets.so* "$QT_DIR"/lib/libQt6PrintSupport.so* "$QT_DIR"/lib/libQt6Svg.so* "$QT_DIR"/lib/libQt6Concurrent.so* "$QT_DIR"/lib/libQt6DBus.so* "$QT_DIR"/lib/libQt6XcbQpa.so* "$QT_DIR"/lib/libQt6WaylandClient.so* "$QT_DIR"/lib/libicui18n.so* "$QT_DIR"/lib/libicuuc.so* "$QT_DIR"/lib/libicudata.so* "$STAGE/lib/" 2>/dev/null || true
-          ls -lh "$STAGE/lib/libQt6Core.so"* "$STAGE/lib/libQt6Svg.so"*
+          cp -P "$QT_DIR"/lib/libQt6Core.so* "$QT_DIR"/lib/libQt6Gui.so* "$QT_DIR"/lib/libQt6Widgets.so* "$QT_DIR"/lib/libQt6Network.so* "$QT_DIR"/lib/libQt6PrintSupport.so* "$QT_DIR"/lib/libQt6Svg.so* "$QT_DIR"/lib/libQt6Concurrent.so* "$QT_DIR"/lib/libQt6DBus.so* "$QT_DIR"/lib/libQt6XcbQpa.so* "$QT_DIR"/lib/libQt6WaylandClient.so* "$QT_DIR"/lib/libicui18n.so* "$QT_DIR"/lib/libicuuc.so* "$QT_DIR"/lib/libicudata.so* "$STAGE/lib/" 2>/dev/null || true
+          ls -lh "$STAGE/lib/libQt6Core.so"* "$STAGE/lib/libQt6Network.so"* "$STAGE/lib/libQt6Svg.so"*
           cp "$QT_DIR"/plugins/platforms/libqxcb.so "$STAGE/plugins/platforms/" 2>/dev/null || true
           cp "$QT_DIR"/plugins/platforms/libqwayland*.so "$STAGE/plugins/platforms/" 2>/dev/null || true
           cp "$QT_DIR"/plugins/imageformats/*.so "$STAGE/plugins/imageformats/" 2>/dev/null || true
@@ -261,11 +152,11 @@ jobs:
           exec "$DIR/bin/jotlite" "$@"
           EOF
           chmod +x "$STAGE/jotlite.sh"
-          tar -czf "JotLite-${{ github.ref_name }}-native-linux-x86_64.tar.gz" "$STAGE"
+          tar -czf "JotLite-${{ github.ref_name }}-linux-x86_64.tar.gz" "$STAGE"
       - name: Upload Native Linux Tarball to Release
         uses: softprops/action-gh-release@v2
         with:
-          files: JotLite-${{ github.ref_name }}-native-linux-x86_64.tar.gz
+          files: JotLite-${{ github.ref_name }}-linux-x86_64.tar.gz
 
   web-clipper:
     name: Package Web Clipper Extensions (Chrome & Firefox MV3)

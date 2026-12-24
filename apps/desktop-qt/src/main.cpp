@@ -3,17 +3,22 @@
 #include <QMessageBox>
 #include <QStandardPaths>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
 #include "MainWindow.h"
 #include "core/JotClient.h"
 #include "core/ThemeManager.h"
+#include "platform/SingleInstanceGuard.h"
 
 static QString resolveDataDir() {
     const QString envOverride = qEnvironmentVariable("JOTLITE_DATA_DIR").trimmed();
     if (!envOverride.isEmpty()) {
         return envOverride;
     }
-    // Share the exact same AppData folder as JotLite Desktop (`io.github.feimao999.jotlite`)
-    // so existing notes, settings, sync tokens, and resources load seamlessly with zero migration!
+    // Share the exact same AppData folder (`io.github.feimao999.jotlite`)
+    // so existing notes, settings, sync tokens, and resources load seamlessly.
     const QString base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
     return QDir(base).filePath(QStringLiteral("io.github.feimao999.jotlite"));
 }
@@ -22,16 +27,25 @@ int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("JotLite"));
     app.setOrganizationName(QStringLiteral("JotLite"));
-    app.setApplicationVersion(QStringLiteral("0.3.0"));
+    app.setApplicationVersion(QStringLiteral("0.3.1"));
     app.setWindowIcon(QIcon(QStringLiteral(":/icon.png")));
     app.setQuitOnLastWindowClosed(false);
     ThemeManager::registerBundledFonts();
     QFont uiFont = ThemeManager::editorFont(QString(), 12);
     app.setFont(uiFont);
 
+    const QString dataDir = resolveDataDir();
+    QDir().mkpath(dataDir);
+
+    // Enforce single running instance per data directory (prevents duplicate windows & SQLite lock contention).
+    // If another instance is already open, wake it and exit immediately.
+    SingleInstanceGuard instanceGuard(dataDir);
+    if (!instanceGuard.tryAcquire()) {
+        return 0;
+    }
+
     JotClient client;
     QString err;
-    const QString dataDir = resolveDataDir();
     if (!client.open(dataDir, &err)) {
         QMessageBox::critical(
             nullptr,
@@ -42,6 +56,23 @@ int main(int argc, char *argv[]) {
     }
 
     MainWindow win(&client);
+    QObject::connect(&instanceGuard, &SingleInstanceGuard::activateRequested, &win, [&win]() {
+        if (win.isMinimized() || !win.isVisible()) {
+            win.showNormal();
+        } else {
+            win.show();
+        }
+        win.raise();
+        win.activateWindow();
+#ifdef Q_OS_WIN
+        const HWND hwnd = reinterpret_cast<HWND>(win.winId());
+        if (hwnd) {
+            ShowWindow(hwnd, SW_RESTORE);
+            SetForegroundWindow(hwnd);
+        }
+#endif
+    });
+
     if (!win.shouldStartMinimized()) {
         win.show();
     }
