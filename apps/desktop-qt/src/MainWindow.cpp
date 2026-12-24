@@ -468,7 +468,7 @@ void MainWindow::buildMenus() {
     };
 
     // 1. File
-    QMenu *fileMenu = menuBar()->addMenu(L("文件(&F)", "&File"));
+    QMenu *fileMenu = menuBar()->addMenu(L("文件", "&File"));
     reg(fileMenu, "newNote", L("新建笔记", "New Note"), [this]() { handleNewNote(); });
     reg(fileMenu, "newTodo", L("新建待办", "New To-Do"), [this]() { handleNewTodo(); });
     reg(fileMenu, "newNotebook", L("新建笔记本", "New Notebook"), [this]() { handleNewFolder(); });
@@ -520,7 +520,7 @@ void MainWindow::buildMenus() {
     });
 
     // 2. Edit
-    QMenu *editMenu = menuBar()->addMenu(L("编辑(&E)", "&Edit"));
+    QMenu *editMenu = menuBar()->addMenu(L("编辑", "&Edit"));
     editMenu->addAction(L("撤销", "Undo"), QKeySequence::Undo, [this]() { handleFormatAction("undo"); });
     editMenu->addAction(L("重做", "Redo"), QKeySequence::Redo, [this]() { handleFormatAction("redo"); });
     editMenu->addSeparator();
@@ -538,7 +538,7 @@ void MainWindow::buildMenus() {
     reg(editMenu, "searchAllNotes", L("全局搜索笔记", "Search All Notes"), [this]() { m_noteList->focusSearch(); });
 
     // 3. View
-    QMenu *viewMenu = menuBar()->addMenu(L("视图(&V)", "&View"));
+    QMenu *viewMenu = menuBar()->addMenu(L("视图", "&View"));
     reg(viewMenu, "toggleSidebar", L("切换侧边栏", "Toggle Sidebar"), [this]() {
         m_sidebar->setVisible(!m_sidebar->isVisible());
     });
@@ -586,7 +586,7 @@ void MainWindow::buildMenus() {
     }
 
     // 4. Note
-    QMenu *noteMenu = menuBar()->addMenu(L("笔记(&N)", "&Note"));
+    QMenu *noteMenu = menuBar()->addMenu(L("笔记", "&Note"));
     noteMenu->addAction(L("切换待办类型", "Toggle To-Do Type"), [this]() {
         if (m_activeNoteId.isEmpty()) return;
         const bool nowTodo = !m_activeNote.value(QStringLiteral("is_todo")).toBool();
@@ -619,7 +619,7 @@ void MainWindow::buildMenus() {
     });
 
     // 5. Tools
-    QMenu *toolsMenu = menuBar()->addMenu(L("工具(&T)", "&Tools"));
+    QMenu *toolsMenu = menuBar()->addMenu(L("工具", "&Tools"));
     reg(toolsMenu, "openSettings", L("选项…", "Options…"), [this]() { handleOpenSettings(); });
     reg(toolsMenu, "openAttachments", L("笔记附件…", "Note Attachments…"), [this]() { handleOpenAttachments(); });
     reg(toolsMenu, "openSyncStatus", L("同步状态…", "Synchronisation Status…"), [this]() { handleOpenSyncStatus(); });
@@ -627,7 +627,7 @@ void MainWindow::buildMenus() {
     toolsMenu->addAction(L("立即同步", "Synchronize"), [this]() { handleSyncNow(); });
 
     // 6. Help
-    QMenu *helpMenu = menuBar()->addMenu(L("帮助(&H)", "&Help"));
+    QMenu *helpMenu = menuBar()->addMenu(L("帮助", "&Help"));
     helpMenu->addAction(L("键盘快捷键", "Keyboard Shortcuts"), [this]() { InfoDialog::showShortcuts(m_keymap, this); });
     helpMenu->addAction(L("关于 JotLite", "About JotLite"), [this]() { InfoDialog::showAbout(this); });
 }

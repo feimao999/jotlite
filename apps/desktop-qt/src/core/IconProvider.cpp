@@ -60,7 +60,7 @@ const char *svgBodyFor(const QString &name) {
         return R"(<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>)";
     }
     if (name == "plus-bold") {
-        return R"(<line x1="12" y1="5" x2="12" y2="19" stroke-width="2.8"/><line x1="5" y1="12" x2="19" y2="12" stroke-width="2.8"/>)";
+        return R"(<line x1="12" y1="3.5" x2="12" y2="20.5" stroke-width="3.6"/><line x1="3.5" y1="12" x2="20.5" y2="12" stroke-width="3.6"/>)";
     }
     if (name == "collapse-all") {
         return R"(<rect x="3.5" y="3.5" width="17" height="17" rx="2.5"/>)"

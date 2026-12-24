@@ -220,15 +220,15 @@ NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
 
     auto *btnRow = new QHBoxLayout();
     btnRow->setSpacing(8);
-    m_newNoteBtn = new QPushButton(L("新建笔记", "New note"), this);
+    m_newNoteBtn = new QPushButton(L(" 新建笔记", " New note"), this);
     m_newNoteBtn->setObjectName(QStringLiteral("NewNoteBtn"));
-    m_newNoteBtn->setIconSize(QSize(10, 10));
+    m_newNoteBtn->setIconSize(QSize(11, 11));
     m_newNoteBtn->setCursor(Qt::PointingHandCursor);
     connect(m_newNoteBtn, &QPushButton::clicked, this, &NoteListWidget::newNoteRequested);
 
-    m_newTodoBtn = new QPushButton(L("新建待办", "New to-do"), this);
+    m_newTodoBtn = new QPushButton(L(" 新建待办", " New to-do"), this);
     m_newTodoBtn->setObjectName(QStringLiteral("NewTodoBtn"));
-    m_newTodoBtn->setIconSize(QSize(10, 10));
+    m_newTodoBtn->setIconSize(QSize(11, 11));
     m_newTodoBtn->setCursor(Qt::PointingHandCursor);
     connect(m_newTodoBtn, &QPushButton::clicked, this, &NoteListWidget::newTodoRequested);
 
@@ -349,8 +349,8 @@ void NoteListWidget::setPaletteColors(const ThemePalette &p) {
 }
 
 void NoteListWidget::refreshIcons() {
-    m_newNoteBtn->setIcon(IconProvider::icon(QStringLiteral("plus-bold"), m_palette.accentFg, 10));
-    m_newTodoBtn->setIcon(IconProvider::icon(QStringLiteral("plus-bold"), m_palette.accent, 10));
+    m_newNoteBtn->setIcon(IconProvider::icon(QStringLiteral("plus-bold"), m_palette.accentFg, 11));
+    m_newTodoBtn->setIcon(IconProvider::icon(QStringLiteral("plus-bold"), m_palette.accent, 11));
     m_searchIconAct->setIcon(IconProvider::icon(QStringLiteral("search"), m_palette.fgMuted, 13));
 }
 

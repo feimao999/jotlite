@@ -122,7 +122,7 @@ ThemePalette ThemeManager::paletteFor(const QString &themeId) {
     // Authentic Joplin Desktop Light (`packages/lib/themes/light.ts`)
     return {
         QStringLiteral("light"), false,
-        "#ffffff", "#f4f5f6", "#f0f0f0", "#313640", "#272b33", "#131313",
+        "#ffffff", "#f4f5f6", "#ffffff", "#313640", "#272b33", "#131313",
         "#ffffff", "#e9eef6", "#e5e5e5", "#f3f3f3", "#dcdcdc",
         "#32373f", "#627184", "#555c66", "#ffffff", "#9aa1ad",
         "#dddddd", "#e6e7ea", "#c5c9d0", "#2d5be5", "#224bc6", "#e3eaff", "#ffffff",
@@ -181,16 +181,16 @@ QMainWindow, QDialog {
     background-color: %2;
     color: %3;
 }
-/* Compact Joplin MenuBar */
+/* Compact native-proportioned Joplin MenuBar */
 QMenuBar {
     background-color: %4;
     color: %3;
-    border-bottom: 1px solid %5;
-    padding: 1px 4px;
-    font-size: 12px;
+    border-bottom: 1px solid %9;
+    padding: 0px 2px;
+    font-size: 11px;
 }
 QMenuBar::item {
-    padding: 3px 8px;
+    padding: 2px 7px;
     background: transparent;
     border-radius: 2px;
 }
@@ -337,8 +337,8 @@ QSplitter::handle:hover {
     border-radius: 3px;
     min-height: 26px;
     max-height: 26px;
-    padding: 0px 8px;
-    font-size: 12px;
+    padding: 0px 6px;
+    font-size: 13px;
     font-weight: 500;
 }
 #NewNoteBtn:hover {
@@ -351,8 +351,8 @@ QSplitter::handle:hover {
     border-radius: 3px;
     min-height: 26px;
     max-height: 26px;
-    padding: 0px 8px;
-    font-size: 12px;
+    padding: 0px 6px;
+    font-size: 13px;
     font-weight: 500;
 }
 #NewTodoBtn:hover {
