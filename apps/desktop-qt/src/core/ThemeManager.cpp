@@ -1,6 +1,7 @@
 #include "ThemeManager.h"
 
 #include <QApplication>
+#include <QFontDatabase>
 #include <QStyleHints>
 
 QString ThemeManager::resolveThemeId(const QString &configuredTheme, const QString &preferredDark) {
@@ -129,21 +130,39 @@ ThemePalette ThemeManager::paletteFor(const QString &themeId) {
     };
 }
 
+void ThemeManager::registerBundledFonts() {
+    static bool loaded = false;
+    if (loaded) return;
+    loaded = true;
+    const QStringList paths = {
+        QStringLiteral(":/fonts/Roboto-Regular.ttf"),
+        QStringLiteral(":/fonts/Roboto-Medium.ttf"),
+        QStringLiteral(":/fonts/Roboto-Bold.ttf"),
+        QStringLiteral(":/fonts/Roboto-Italic.ttf"),
+        QStringLiteral(":/fonts/Roboto-BoldItalic.ttf"),
+    };
+    for (const QString &p : paths) {
+        QFontDatabase::addApplicationFont(p);
+    }
+}
+
 QFont ThemeManager::editorFont(const QString &customFamily, int fontSizePx) {
+    registerBundledFonts();
     QFont f;
     QStringList families;
     if (!customFamily.trimmed().isEmpty()) {
         families << customFamily.trimmed();
     }
-    // Canonical Joplin-aligned sans stack shared by Markdown editor, Preview, and WYSIWYG
-    families << QStringLiteral("Segoe UI")
-             << QStringLiteral("Microsoft YaHei UI")
-             << QStringLiteral("Roboto")
+    // Exact Joplin Desktop font stack: bundled Roboto + Microsoft YaHei (full CJK strokes)
+    families << QStringLiteral("Roboto")
+             << QStringLiteral("Microsoft YaHei")
              << QStringLiteral("PingFang SC")
-             << QStringLiteral("Noto Sans CJK SC");
+             << QStringLiteral("Noto Sans CJK SC")
+             << QStringLiteral("Segoe UI");
     f.setFamilies(families);
     f.setPixelSize(qBound(10, fontSizePx, 28));
     f.setWeight(QFont::Normal);
+    f.setHintingPreference(QFont::PreferNoHinting);
     return f;
 }
 
@@ -155,7 +174,7 @@ QString ThemeManager::buildAppStyleSheet(
 ) {
     QString qss = QStringLiteral(R"(
 * {
-    font-family: "Roboto", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    font-family: "Roboto", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", "Segoe UI", sans-serif;
     font-size: %1px;
 }
 QMainWindow, QDialog {
@@ -681,7 +700,7 @@ QString ThemeManager::buildDocumentCss(
     const QString &customStyleCss,
     const QString &customFamily
 ) {
-    QString famCss = QStringLiteral("\"Segoe UI\", \"Microsoft YaHei UI\", \"Roboto\", \"PingFang SC\", \"Noto Sans CJK SC\", sans-serif");
+    QString famCss = QStringLiteral("\"Roboto\", \"Microsoft YaHei\", \"PingFang SC\", \"Noto Sans CJK SC\", sans-serif");
     if (!customFamily.trimmed().isEmpty()) {
         famCss = QStringLiteral("\"%1\", ").arg(customFamily.trimmed()) + famCss;
     }

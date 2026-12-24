@@ -1,5 +1,10 @@
 <RCC>
   <qresource prefix="/">
     <file alias="icon.png">../../desktop/src-tauri/icons/128x128.png</file>
+    <file alias="fonts/Roboto-Regular.ttf">fonts/Roboto-Regular.ttf</file>
+    <file alias="fonts/Roboto-Medium.ttf">fonts/Roboto-Medium.ttf</file>
+    <file alias="fonts/Roboto-Bold.ttf">fonts/Roboto-Bold.ttf</file>
+    <file alias="fonts/Roboto-Italic.ttf">fonts/Roboto-Italic.ttf</file>
+    <file alias="fonts/Roboto-BoldItalic.ttf">fonts/Roboto-BoldItalic.ttf</file>
   </qresource>
 </RCC>

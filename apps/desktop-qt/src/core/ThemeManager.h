@@ -45,7 +45,8 @@ public:
     static QStringList allThemeIds();
     static QString displayName(const QString &themeId);
 
-    static QFont editorFont(const QString &customFamily = QString(), int fontSizePx = 14);
+    static void registerBundledFonts();
+    static QFont editorFont(const QString &customFamily = QString(), int fontSizePx = 15);
 
     static QString buildAppStyleSheet(
         const ThemePalette &p,

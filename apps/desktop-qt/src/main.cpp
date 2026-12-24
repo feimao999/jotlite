@@ -5,6 +5,7 @@
 
 #include "MainWindow.h"
 #include "core/JotClient.h"
+#include "core/ThemeManager.h"
 
 static QString resolveDataDir() {
     const QString envOverride = qEnvironmentVariable("JOTLITE_DATA_DIR").trimmed();
@@ -24,6 +25,9 @@ int main(int argc, char *argv[]) {
     app.setApplicationVersion(QStringLiteral("0.3.0"));
     app.setWindowIcon(QIcon(QStringLiteral(":/icon.png")));
     app.setQuitOnLastWindowClosed(false);
+    ThemeManager::registerBundledFonts();
+    QFont uiFont = ThemeManager::editorFont(QString(), 12);
+    app.setFont(uiFont);
 
     JotClient client;
     QString err;
