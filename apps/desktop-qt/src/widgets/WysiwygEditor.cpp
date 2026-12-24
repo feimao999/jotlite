@@ -45,21 +45,15 @@ WysiwygEditor::WysiwygEditor(JotClient *client, QWidget *parent)
 void WysiwygEditor::setThemeAndStyle(
     const ThemePalette &palette,
     int fontSizePx,
-    const QString &customStyleCss
+    const QString &customStyleCss,
+    const QString &customFamily
 ) {
     m_palette = palette;
-    m_documentCss = ThemeManager::buildDocumentCss(palette, fontSizePx, customStyleCss);
-    m_doc->setDefaultStyleSheet(m_documentCss);
-
-    QFont f;
-    f.setFamilies({
-        QStringLiteral("Roboto"),
-        QStringLiteral("Microsoft YaHei UI"),
-        QStringLiteral("Segoe UI"),
-        QStringLiteral("Noto Sans CJK SC"),
-    });
-    f.setPixelSize(qBound(10, fontSizePx, 28));
+    const QFont f = ThemeManager::editorFont(customFamily, fontSizePx);
     setFont(f);
+    m_doc->setDefaultFont(f);
+    m_documentCss = ThemeManager::buildDocumentCss(palette, fontSizePx, customStyleCss, customFamily);
+    m_doc->setDefaultStyleSheet(m_documentCss);
 }
 
 void WysiwygEditor::loadFromMarkdown(const QString &markdown) {
@@ -260,6 +254,30 @@ void WysiwygEditor::applyAction(const QString &action, const QString &dateTimeTe
         tf.setCellPadding(6);
         tf.setCellSpacing(0);
         c.insertTable(3, 2, tf);
+    } else if (action == QStringLiteral("tableAddRowAbove") ||
+               action == QStringLiteral("tableAddRowBelow") ||
+               action == QStringLiteral("tableAddColLeft") ||
+               action == QStringLiteral("tableAddColRight") ||
+               action == QStringLiteral("tableDelRow") ||
+               action == QStringLiteral("tableDelCol")) {
+        if (QTextTable *table = c.currentTable()) {
+            const QTextTableCell cell = table->cellAt(c);
+            if (action == QStringLiteral("tableAddRowAbove")) table->insertRows(cell.row(), 1);
+            else if (action == QStringLiteral("tableAddRowBelow")) table->insertRows(cell.row() + 1, 1);
+            else if (action == QStringLiteral("tableAddColLeft")) table->insertColumns(cell.column(), 1);
+            else if (action == QStringLiteral("tableAddColRight")) table->insertColumns(cell.column() + 1, 1);
+            else if (action == QStringLiteral("tableDelRow") && table->rows() > 1) table->removeRows(cell.row(), 1);
+            else if (action == QStringLiteral("tableDelCol") && table->columns() > 1) table->removeColumns(cell.column(), 1);
+        }
+    } else if (action.startsWith(QStringLiteral("foreColor:"))) {
+        const QString hex = action.mid(10);
+        QTextCharFormat f;
+        if (hex == QStringLiteral("clear") || hex.isEmpty()) {
+            f.clearForeground();
+        } else {
+            f.setForeground(QColor(hex));
+        }
+        mergeCurrentCharFormat(f);
     } else if (action == QStringLiteral("hr")) {
         c.insertHtml(QStringLiteral("<hr /><p></p>"));
     } else if (action == QStringLiteral("dateTime")) {

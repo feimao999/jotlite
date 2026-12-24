@@ -2,10 +2,25 @@
 
 #include <QFrame>
 #include <QHBoxLayout>
+#include <QPainter>
+#include <QPixmap>
 #include <QResizeEvent>
 
 #include "core/I18n.h"
 #include "core/IconProvider.h"
+
+namespace {
+QIcon makeColorSwatchIcon(const QColor &color) {
+    QPixmap pm(14, 14);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing, true);
+    p.setPen(QPen(QColor(0, 0, 0, 50), 1.0));
+    p.setBrush(color);
+    p.drawRoundedRect(QRectF(1.5, 1.5, 11.0, 11.0), 2.5, 2.5);
+    return QIcon(pm);
+}
+} // namespace
 
 EditorToolbar::EditorToolbar(QWidget *parent) : QWidget(parent) {
     setObjectName(QStringLiteral("EditorToolbar"));
@@ -14,10 +29,10 @@ EditorToolbar::EditorToolbar(QWidget *parent) : QWidget(parent) {
     m_palette = ThemeManager::paletteFor(QStringLiteral("light"));
 
     auto *root = new QHBoxLayout(this);
-    root->setContentsMargins(8, 2, 8, 2);
+    root->setContentsMargins(8, 2, 10, 2);
     root->setSpacing(4);
 
-    // Left pinned navigation group
+    // Left pinned navigation group (shared by Markdown & WYSIWYG — matches Joplin)
     m_leftPinned = new QWidget(this);
     auto *leftLayout = new QHBoxLayout(m_leftPinned);
     leftLayout->setContentsMargins(0, 0, 0, 0);
@@ -47,8 +62,8 @@ EditorToolbar::EditorToolbar(QWidget *parent) : QWidget(parent) {
     leftLayout->addWidget(m_extEditBtn);
     root->addWidget(m_leftPinned);
 
-    auto makeSep = [](QWidget *parent) {
-        auto *sep = new QFrame(parent);
+    auto makeSep = [](QWidget *p) {
+        auto *sep = new QFrame(p);
         sep->setFrameShape(QFrame::VLine);
         sep->setFixedSize(1, 15);
         sep->setStyleSheet(QStringLiteral("background: rgba(128,136,148,0.28); border: none; margin: 0px 2px;"));
@@ -57,14 +72,20 @@ EditorToolbar::EditorToolbar(QWidget *parent) : QWidget(parent) {
 
     root->addWidget(makeSep(this));
 
-    // Middle dynamic formatting container
+    // Middle dynamic formatting container holding both Markdown & WYSIWYG sets
     m_middleContainer = new QWidget(this);
     m_middleLayout = new QHBoxLayout(m_middleContainer);
     m_middleLayout->setContentsMargins(0, 0, 0, 0);
     m_middleLayout->setSpacing(2);
     root->addWidget(m_middleContainer, 1);
 
-    auto addSimple = [this, &makeSep](const QString &id, const QString &iconName, const QString &tip, bool sepBefore = false) {
+    auto addSimpleTo = [this, &makeSep](
+        QList<ToolbarItem> &list,
+        const QString &id,
+        const QString &iconName,
+        const QString &tip,
+        bool sepBefore = false
+    ) {
         QWidget *sep = nullptr;
         if (sepBefore) {
             sep = makeSep(m_middleContainer);
@@ -85,10 +106,17 @@ EditorToolbar::EditorToolbar(QWidget *parent) : QWidget(parent) {
             }
         });
         m_middleLayout->addWidget(btn);
-        m_middleItems.append({id, iconName, tip, btn, nullptr, sepBefore, sep});
+        list.append({id, iconName, tip, btn, nullptr, sepBefore, sep});
     };
 
-    auto addMenuBtn = [this, &makeSep](const QString &id, const QString &iconName, const QString &tip, QMenu *menu, bool sepBefore = false) {
+    auto addMenuTo = [this, &makeSep](
+        QList<ToolbarItem> &list,
+        const QString &id,
+        const QString &iconName,
+        const QString &tip,
+        QMenu *menu,
+        bool sepBefore = false
+    ) {
         QWidget *sep = nullptr;
         if (sepBefore) {
             sep = makeSep(m_middleContainer);
@@ -102,62 +130,106 @@ EditorToolbar::EditorToolbar(QWidget *parent) : QWidget(parent) {
         btn->setMenu(menu);
         btn->setCursor(Qt::PointingHandCursor);
         m_middleLayout->addWidget(btn);
-        m_middleItems.append({id, iconName, tip, btn, menu, sepBefore, sep});
+        list.append({id, iconName, tip, btn, menu, sepBefore, sep});
     };
 
-    // Text formatting group
-    auto *headingMenu = new QMenu(this);
-    headingMenu->addAction(L("正文 (P)", "Paragraph"), [this]() { emit formatAction(QStringLiteral("heading0")); });
+    // =========================================================================
+    // Mode 1: Authentic Joplin Markdown Toolbar (CodeMirror/Toolbar.tsx)
+    // B I | Link InlineCode CodeBlock Attach | UL OL Checklist H HR Quote Table DateTime
+    // =========================================================================
+    addSimpleTo(m_mdItems, "bold", "bold", L("粗体 (Ctrl+B)", "Bold (Ctrl+B)"));
+    addSimpleTo(m_mdItems, "italic", "italic", L("斜体 (Ctrl+I)", "Italic (Ctrl+I)"));
+
+    addSimpleTo(m_mdItems, "link", "link", L("超链接 (Ctrl+K)", "Hyperlink (Ctrl+K)"), true);
+    addSimpleTo(m_mdItems, "inlineCode", "code", L("行内代码", "Code"));
+    addSimpleTo(m_mdItems, "codeBlock", "code-braces", L("代码块", "Code block"));
+    addSimpleTo(m_mdItems, "attachFile", "attach", L("附加文件", "Attach file"));
+
+    addSimpleTo(m_mdItems, "bulletList", "list-ul", L("无序列表", "Bulleted list"), true);
+    addSimpleTo(m_mdItems, "orderedList", "list-ol", L("有序列表", "Numbered list"));
+    addSimpleTo(m_mdItems, "taskList", "checkbox", L("复选框列表", "Checkbox list"));
+
+    auto *mdHeadingMenu = new QMenu(this);
+    mdHeadingMenu->addAction(L("正文", "Paragraph"), [this]() { emit formatAction(QStringLiteral("heading0")); });
     for (int i = 1; i <= 6; ++i) {
-        headingMenu->addAction(QStringLiteral("H%1").arg(i), [this, i]() {
+        mdHeadingMenu->addAction(QStringLiteral("H%1").arg(i), [this, i]() {
             emit formatAction(QStringLiteral("heading%1").arg(i));
         });
     }
-    addMenuBtn("heading", "heading", L("标题级别", "Heading"), headingMenu);
-    addSimple("bold", "bold", L("粗体 (Ctrl+B)", "Bold (Ctrl+B)"));
-    addSimple("italic", "italic", L("斜体 (Ctrl+I)", "Italic (Ctrl+I)"));
-    addSimple("underline", "underline", L("下划线 (Ctrl+U)", "Underline (Ctrl+U)"));
-    addSimple("strike", "strike", L("删除线", "Strikethrough"));
-    addSimple("highlight", "highlight", L("高亮", "Highlight"));
+    addMenuTo(m_mdItems, "heading", "heading", L("标题", "Heading"), mdHeadingMenu);
+    addSimpleTo(m_mdItems, "hr", "hr", L("水平分隔线", "Horizontal line"));
+    addSimpleTo(m_mdItems, "quote", "quote", L("引用", "Blockquote"));
+    addSimpleTo(m_mdItems, "table", "table", L("表格", "Table"));
+    addSimpleTo(m_mdItems, "dateTime", "calendar", L("插入日期时间", "Insert date & time"));
 
-    auto *moreMenu = new QMenu(this);
-    moreMenu->addAction(L("上标 (x²)", "Superscript"), [this]() { emit formatAction(QStringLiteral("superscript")); });
-    moreMenu->addAction(L("下标 (x₂)", "Subscript"), [this]() { emit formatAction(QStringLiteral("subscript")); });
-    moreMenu->addSeparator();
-    moreMenu->addAction(L("清除格式", "Clear formatting"), [this]() { emit formatAction(QStringLiteral("clearFormat")); });
-    addMenuBtn("moreFormat", "superscript", L("上标 / 下标 / 清除格式", "More formatting"), moreMenu);
+    // =========================================================================
+    // Mode 2: Authentic Joplin WYSIWYG Rich Text Toolbar (TinyMCE.tsx)
+    // B I Highlight Strike | U Sup Sub ForeColor | Link Code CodeBlock Attach |
+    // UL OL Checklist | H1 H2 H3 | HR Quote TableMenu DateTime ClearFormat
+    // =========================================================================
+    addSimpleTo(m_rtItems, "bold", "bold", L("粗体 (Ctrl+B)", "Bold (Ctrl+B)"));
+    addSimpleTo(m_rtItems, "italic", "italic", L("斜体 (Ctrl+I)", "Italic (Ctrl+I)"));
+    addSimpleTo(m_rtItems, "highlight", "highlight", L("高亮", "Highlight"));
+    addSimpleTo(m_rtItems, "strike", "strike", L("删除线", "Strikethrough"));
 
-    // Link / code / attachment group
-    addSimple("link", "link", L("插入链接 (Ctrl+K)", "Insert link (Ctrl+K)"), true);
-    addSimple("inlineCode", "code", L("行内代码", "Inline code"));
-    addSimple("codeBlock", "code-block", L("代码块", "Code block"));
-    addSimple("attachFile", "attach", L("插入附件", "Attach file"));
+    addSimpleTo(m_rtItems, "underline", "underline", L("下划线 (Ctrl+U)", "Underline (Ctrl+U)"), true);
+    addSimpleTo(m_rtItems, "superscript", "superscript", L("上标", "Superscript"));
+    addSimpleTo(m_rtItems, "subscript", "subscript", L("下标", "Subscript"));
 
-    // Lists / block group
-    addSimple("bulletList", "list-ul", L("无序列表", "Bulleted list"), true);
-    addSimple("orderedList", "list-ol", L("有序列表", "Numbered list"));
-    addSimple("taskList", "checkbox", L("任务列表", "Checklist"));
-    addSimple("quote", "quote", L("引用", "Blockquote"));
-    addSimple("table", "table", L("插入表格", "Insert table"));
-    addSimple("hr", "hr", L("分隔线", "Horizontal rule"));
+    auto *colorMenu = new QMenu(this);
+    colorMenu->addAction(L("默认文字颜色", "Default color"), [this]() {
+        emit formatAction(QStringLiteral("foreColor:clear"));
+    });
+    colorMenu->addSeparator();
+    const QList<QPair<QString, QString>> swatches = {
+        {L("红色", "Red"), QStringLiteral("#dc2626")},
+        {L("橙色", "Orange"), QStringLiteral("#ea580c")},
+        {L("琥珀黄", "Amber"), QStringLiteral("#ca8a04")},
+        {L("绿色", "Green"), QStringLiteral("#16a34a")},
+        {L("蓝色", "Blue"), QStringLiteral("#2563eb")},
+        {L("紫色", "Purple"), QStringLiteral("#7c3aed")},
+        {L("灰色", "Gray"), QStringLiteral("#64748b")},
+    };
+    for (const auto &sw : swatches) {
+        colorMenu->addAction(makeColorSwatchIcon(QColor(sw.second)), sw.first, [this, hex = sw.second]() {
+            emit formatAction(QStringLiteral("foreColor:") + hex);
+        });
+    }
+    addMenuTo(m_rtItems, "foreColor", "forecolor", L("文字颜色", "Text color"), colorMenu);
 
-    // Math / TOC / DateTime group
-    auto *mathMenu = new QMenu(this);
-    mathMenu->addAction(L("行内公式 ($x$)", "Inline math"), [this]() { emit formatAction(QStringLiteral("mathInline")); });
-    mathMenu->addAction(L("块级公式 ($$)", "Block math"), [this]() { emit formatAction(QStringLiteral("mathBlock")); });
-    mathMenu->addAction(L("Mermaid 代码块", "Mermaid block"), [this]() { emit formatAction(QStringLiteral("mermaid")); });
-    addMenuBtn("math", "math", L("公式 / 图表", "Math / Diagram"), mathMenu, true);
+    addSimpleTo(m_rtItems, "link", "link", L("超链接 (Ctrl+K)", "Insert/edit link (Ctrl+K)"), true);
+    addSimpleTo(m_rtItems, "inlineCode", "code", L("行内代码", "Inline code"));
+    addSimpleTo(m_rtItems, "codeBlock", "code-braces", L("代码块", "Code block"));
+    addSimpleTo(m_rtItems, "attachFile", "attach", L("附加文件", "Attach file"));
 
-    addSimple("toc", "toc", L("插入目录 [toc]", "Insert TOC"));
-    addSimple("dateTime", "calendar", L("插入日期时间", "Insert date & time"));
+    addSimpleTo(m_rtItems, "bulletList", "list-ul", L("无序列表", "Bulleted list"), true);
+    addSimpleTo(m_rtItems, "orderedList", "list-ol", L("有序列表", "Numbered list"));
+    addSimpleTo(m_rtItems, "taskList", "checkbox", L("复选框列表", "Checklist"));
 
-    // Undo / Redo / Find group
-    addSimple("undo", "undo", L("撤销 (Ctrl+Z)", "Undo (Ctrl+Z)"), true);
-    addSimple("redo", "redo", L("重做 (Ctrl+Y)", "Redo (Ctrl+Y)"));
-    addSimple("find", "search", L("笔记内查找 (Ctrl+F)", "Find in note (Ctrl+F)"));
+    addSimpleTo(m_rtItems, "heading1", "h1", L("一级标题 (H1)", "Heading 1"), true);
+    addSimpleTo(m_rtItems, "heading2", "h2", L("二级标题 (H2)", "Heading 2"));
+    addSimpleTo(m_rtItems, "heading3", "h3", L("三级标题 (H3)", "Heading 3"));
+
+    addSimpleTo(m_rtItems, "hr", "hr", L("水平分隔线", "Horizontal line"), true);
+    addSimpleTo(m_rtItems, "quote", "quote", L("引用块", "Blockquote"));
+
+    auto *tableMenu = new QMenu(this);
+    tableMenu->addAction(L("插入表格 (3×2)", "Insert table (3×2)"), [this]() { emit formatAction(QStringLiteral("table")); });
+    tableMenu->addSeparator();
+    tableMenu->addAction(L("在上方插入行", "Insert row above"), [this]() { emit formatAction(QStringLiteral("tableAddRowAbove")); });
+    tableMenu->addAction(L("在下方插入行", "Insert row below"), [this]() { emit formatAction(QStringLiteral("tableAddRowBelow")); });
+    tableMenu->addAction(L("在左侧插入列", "Insert column left"), [this]() { emit formatAction(QStringLiteral("tableAddColLeft")); });
+    tableMenu->addAction(L("在右侧插入列", "Insert column right"), [this]() { emit formatAction(QStringLiteral("tableAddColRight")); });
+    tableMenu->addSeparator();
+    tableMenu->addAction(L("删除当前行", "Delete row"), [this]() { emit formatAction(QStringLiteral("tableDelRow")); });
+    tableMenu->addAction(L("删除当前列", "Delete column"), [this]() { emit formatAction(QStringLiteral("tableDelCol")); });
+    addMenuTo(m_rtItems, "tableMenu", "table", L("表格", "Table"), tableMenu);
+
+    addSimpleTo(m_rtItems, "dateTime", "history", L("插入日期时间", "Insert date & time"));
+    addSimpleTo(m_rtItems, "clearFormat", "clear-format", L("清除格式", "Clear formatting"));
 
     m_overflowBtn = new QToolButton(m_middleContainer);
-    m_overflowBtn->setToolTip(L("更多工具", "More tools"));
+    m_overflowBtn->setToolTip(L("更多工具", "More…"));
     m_overflowBtn->setFixedSize(26, 24);
     m_overflowBtn->setIconSize(QSize(14, 14));
     m_overflowBtn->setVisible(false);
@@ -166,18 +238,11 @@ EditorToolbar::EditorToolbar(QWidget *parent) : QWidget(parent) {
     m_middleLayout->addWidget(m_overflowBtn);
     m_middleLayout->addStretch(1);
 
-    // Right pinned controls: Browser preview icon + authentic Joplin MD/Rich segmented icon pill
+    // Right pinned controls: Authentic Joplin MD / Rich Text toggle pill ONLY
     m_rightPinned = new QWidget(this);
     auto *rightLayout = new QHBoxLayout(m_rightPinned);
     rightLayout->setContentsMargins(0, 0, 0, 0);
-    rightLayout->setSpacing(6);
-
-    m_browserPreviewBtn = new QToolButton(m_rightPinned);
-    m_browserPreviewBtn->setToolTip(L("在系统浏览器中预览（复杂 HTML 笔记兜底）", "Open preview in system browser"));
-    m_browserPreviewBtn->setFixedSize(26, 24);
-    m_browserPreviewBtn->setIconSize(QSize(14, 14));
-    m_browserPreviewBtn->setCursor(Qt::PointingHandCursor);
-    connect(m_browserPreviewBtn, &QToolButton::clicked, this, &EditorToolbar::browserPreviewRequested);
+    rightLayout->setSpacing(4);
 
     auto *pill = new QWidget(m_rightPinned);
     pill->setObjectName(QStringLiteral("ModeSwitchPill"));
@@ -213,12 +278,19 @@ EditorToolbar::EditorToolbar(QWidget *parent) : QWidget(parent) {
     pillLayout->addWidget(m_mdModeBtn);
     pillLayout->addWidget(m_rtModeBtn);
 
-    rightLayout->addWidget(m_browserPreviewBtn);
     rightLayout->addWidget(pill);
     root->addWidget(m_rightPinned);
 
-    m_visibleCount = m_middleItems.size();
     refreshIcons();
+    updateOverflow();
+}
+
+QList<EditorToolbar::ToolbarItem> &EditorToolbar::activeItems() {
+    return m_isWysiwyg ? m_rtItems : m_mdItems;
+}
+
+const QList<EditorToolbar::ToolbarItem> &EditorToolbar::activeItems() const {
+    return m_isWysiwyg ? m_rtItems : m_mdItems;
 }
 
 void EditorToolbar::setTheme(const ThemePalette &palette) {
@@ -234,12 +306,14 @@ void EditorToolbar::refreshIcons() {
     m_fwdBtn->setIcon(IconProvider::icon(QStringLiteral("forward"), ic, 14));
     m_extEditBtn->setIcon(IconProvider::icon(QStringLiteral("external"), ic, 14));
     m_overflowBtn->setIcon(IconProvider::icon(QStringLiteral("more-h"), ic, 14));
-    m_browserPreviewBtn->setIcon(IconProvider::icon(QStringLiteral("globe"), ic, 14));
 
     m_mdModeBtn->setIcon(IconProvider::icon(QStringLiteral("markdown"), m_isWysiwyg ? ic : accent, 15));
     m_rtModeBtn->setIcon(IconProvider::icon(QStringLiteral("wysiwyg"), m_isWysiwyg ? accent : ic, 14));
 
-    for (const auto &item : m_middleItems) {
+    for (const auto &item : m_mdItems) {
+        item.button->setIcon(IconProvider::icon(item.iconName, ic, 14));
+    }
+    for (const auto &item : m_rtItems) {
         item.button->setIcon(IconProvider::icon(item.iconName, ic, 14));
     }
 }
@@ -258,6 +332,7 @@ void EditorToolbar::setWysiwygMode(bool wysiwyg) {
     m_mdModeBtn->setChecked(!wysiwyg);
     m_rtModeBtn->setChecked(wysiwyg);
     refreshIcons();
+    updateOverflow();
 }
 
 void EditorToolbar::resizeEvent(QResizeEvent *event) {
@@ -266,21 +341,27 @@ void EditorToolbar::resizeEvent(QResizeEvent *event) {
 }
 
 void EditorToolbar::updateOverflow() {
-    const int avail = width() - m_leftPinned->sizeHint().width() - m_rightPinned->sizeHint().width() - 36;
-    int used = 0;
-    int fitCount = 0;
+    // Hide the inactive mode's buttons & separators completely
+    auto &inactive = m_isWysiwyg ? m_mdItems : m_rtItems;
+    for (const auto &it : inactive) {
+        it.button->setVisible(false);
+        if (it.sepWidget) it.sepWidget->setVisible(false);
+    }
 
-    // First check if all items fit without overflow button
+    auto &items = activeItems();
+    const int avail = width() - m_leftPinned->sizeHint().width() - m_rightPinned->sizeHint().width() - 36;
     int totalWidth = 0;
-    for (const auto &it : m_middleItems) {
+    for (const auto &it : items) {
         totalWidth += it.button->width() + 2 + (it.hasLeadingSep ? 6 : 0);
     }
 
     const bool needOverflow = (totalWidth > avail);
     const int limit = needOverflow ? qMax(0, avail - 30) : avail;
 
-    for (int i = 0; i < m_middleItems.size(); ++i) {
-        const auto &it = m_middleItems[i];
+    int used = 0;
+    int fitCount = 0;
+    for (int i = 0; i < items.size(); ++i) {
+        const auto &it = items[i];
         const int w = it.button->width() + 2 + (it.hasLeadingSep ? 6 : 0);
         if (used + w <= limit) {
             used += w;
@@ -291,35 +372,35 @@ void EditorToolbar::updateOverflow() {
     }
 
     m_visibleCount = fitCount;
-    for (int i = 0; i < m_middleItems.size(); ++i) {
+    for (int i = 0; i < items.size(); ++i) {
         const bool vis = (i < fitCount);
-        m_middleItems[i].button->setVisible(vis);
-        if (m_middleItems[i].sepWidget) {
-            m_middleItems[i].sepWidget->setVisible(vis && i > 0);
+        items[i].button->setVisible(vis);
+        if (items[i].sepWidget) {
+            items[i].sepWidget->setVisible(vis && i > 0);
         }
     }
-    m_overflowBtn->setVisible(needOverflow);
+    m_overflowBtn->setVisible(fitCount < items.size());
 }
 
 void EditorToolbar::showOverflowMenu() {
     QMenu menu(this);
-    const QColor ic(m_palette.fgIcon);
-    for (int i = m_visibleCount; i < m_middleItems.size(); ++i) {
-        const auto &item = m_middleItems[i];
-        if (item.submenu) {
-            QMenu *sub = menu.addMenu(IconProvider::icon(item.iconName, ic, 14), item.tooltip);
-            for (QAction *a : item.submenu->actions()) {
+    const auto &items = activeItems();
+    for (int i = m_visibleCount; i < items.size(); ++i) {
+        const auto &it = items[i];
+        if (it.hasLeadingSep && i > m_visibleCount) {
+            menu.addSeparator();
+        }
+        const QIcon ic = IconProvider::icon(it.iconName, m_palette.fgIcon, 14);
+        if (it.submenu) {
+            QMenu *sub = menu.addMenu(ic, it.tooltip);
+            for (QAction *a : it.submenu->actions()) {
                 sub->addAction(a);
             }
         } else {
-            menu.addAction(IconProvider::icon(item.iconName, ic, 14), item.tooltip, [this, id = item.id]() {
-                if (id == QStringLiteral("attachFile")) {
-                    emit attachFileRequested();
-                } else if (id == QStringLiteral("find")) {
-                    emit findRequested();
-                } else {
-                    emit formatAction(id);
-                }
+            menu.addAction(ic, it.tooltip, [this, id = it.id]() {
+                if (id == QStringLiteral("attachFile")) emit attachFileRequested();
+                else if (id == QStringLiteral("find")) emit findRequested();
+                else emit formatAction(id);
             });
         }
     }

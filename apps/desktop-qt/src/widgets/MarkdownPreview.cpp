@@ -49,9 +49,13 @@ MarkdownPreview::MarkdownPreview(JotClient *client, QWidget *parent)
 void MarkdownPreview::setThemeAndStyle(
     const ThemePalette &palette,
     int fontSizePx,
-    const QString &customStyleCss
+    const QString &customStyleCss,
+    const QString &customFamily
 ) {
-    m_documentCss = ThemeManager::buildDocumentCss(palette, fontSizePx, customStyleCss);
+    const QFont f = ThemeManager::editorFont(customFamily, fontSizePx);
+    setFont(f);
+    m_doc->setDefaultFont(f);
+    m_documentCss = ThemeManager::buildDocumentCss(palette, fontSizePx, customStyleCss, customFamily);
     m_doc->setDefaultStyleSheet(m_documentCss);
     if (!m_lastRawHtml.isEmpty()) {
         setRenderedHtml(m_lastRawHtml);

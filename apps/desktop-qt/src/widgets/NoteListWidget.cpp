@@ -219,16 +219,16 @@ NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
     headerLayout->setSpacing(6);
 
     auto *btnRow = new QHBoxLayout();
-    btnRow->setSpacing(6);
-    m_newNoteBtn = new QPushButton(L(" 新建笔记", " New note"), this);
+    btnRow->setSpacing(8);
+    m_newNoteBtn = new QPushButton(L("新建笔记", "New note"), this);
     m_newNoteBtn->setObjectName(QStringLiteral("NewNoteBtn"));
-    m_newNoteBtn->setIconSize(QSize(11, 11));
+    m_newNoteBtn->setIconSize(QSize(10, 10));
     m_newNoteBtn->setCursor(Qt::PointingHandCursor);
     connect(m_newNoteBtn, &QPushButton::clicked, this, &NoteListWidget::newNoteRequested);
 
-    m_newTodoBtn = new QPushButton(L(" 新建待办", " New to-do"), this);
+    m_newTodoBtn = new QPushButton(L("新建待办", "New to-do"), this);
     m_newTodoBtn->setObjectName(QStringLiteral("NewTodoBtn"));
-    m_newTodoBtn->setIconSize(QSize(11, 11));
+    m_newTodoBtn->setIconSize(QSize(10, 10));
     m_newTodoBtn->setCursor(Qt::PointingHandCursor);
     connect(m_newTodoBtn, &QPushButton::clicked, this, &NoteListWidget::newTodoRequested);
 
@@ -241,9 +241,9 @@ NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
 
     m_searchInput = new QLineEdit(this);
     m_searchInput->setObjectName(QStringLiteral("SearchInput"));
-    m_searchInput->setPlaceholderText(L("搜索…", "Search…"));
+    m_searchInput->setPlaceholderText(L("搜索……", "Search…"));
     m_searchInput->setClearButtonEnabled(true);
-    m_searchIconAct = m_searchInput->addAction(QIcon(), QLineEdit::LeadingPosition);
+    m_searchIconAct = m_searchInput->addAction(QIcon(), QLineEdit::TrailingPosition);
     connect(m_searchInput, &QLineEdit::textChanged, this, &NoteListWidget::searchChanged);
 
     // Joined flush Joplin sort pair (0px spacing between left and right!)
@@ -349,9 +349,9 @@ void NoteListWidget::setPaletteColors(const ThemePalette &p) {
 }
 
 void NoteListWidget::refreshIcons() {
-    m_newNoteBtn->setIcon(IconProvider::icon(QStringLiteral("plus"), m_palette.accentFg, 11));
-    m_newTodoBtn->setIcon(IconProvider::icon(QStringLiteral("plus"), m_palette.accent, 11));
-    m_searchIconAct->setIcon(IconProvider::icon(QStringLiteral("search"), m_palette.fgMuted, 12));
+    m_newNoteBtn->setIcon(IconProvider::icon(QStringLiteral("plus-bold"), m_palette.accentFg, 10));
+    m_newTodoBtn->setIcon(IconProvider::icon(QStringLiteral("plus-bold"), m_palette.accent, 10));
+    m_searchIconAct->setIcon(IconProvider::icon(QStringLiteral("search"), m_palette.fgMuted, 13));
 }
 
 void NoteListWidget::setDateFormat(const QString &dateFmt, const QString &timeFmt) {

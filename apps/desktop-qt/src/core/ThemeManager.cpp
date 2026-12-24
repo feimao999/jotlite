@@ -129,10 +129,29 @@ ThemePalette ThemeManager::paletteFor(const QString &themeId) {
     };
 }
 
+QFont ThemeManager::editorFont(const QString &customFamily, int fontSizePx) {
+    QFont f;
+    QStringList families;
+    if (!customFamily.trimmed().isEmpty()) {
+        families << customFamily.trimmed();
+    }
+    // Canonical Joplin-aligned sans stack shared by Markdown editor, Preview, and WYSIWYG
+    families << QStringLiteral("Segoe UI")
+             << QStringLiteral("Microsoft YaHei UI")
+             << QStringLiteral("Roboto")
+             << QStringLiteral("PingFang SC")
+             << QStringLiteral("Noto Sans CJK SC");
+    f.setFamilies(families);
+    f.setPixelSize(qBound(10, fontSizePx, 28));
+    f.setWeight(QFont::Normal);
+    return f;
+}
+
 QString ThemeManager::buildAppStyleSheet(
     const ThemePalette &p,
     int baseFontPx,
-    const QString &customChromeCss
+    const QString &customChromeCss,
+    int editorFontPx
 ) {
     QString qss = QStringLiteral(R"(
 * {
@@ -297,10 +316,11 @@ QSplitter::handle:hover {
     color: %8;
     border: none;
     border-radius: 3px;
-    height: 26px;
+    min-height: 26px;
+    max-height: 26px;
     padding: 0px 8px;
     font-size: 12px;
-    font-weight: 400;
+    font-weight: 500;
 }
 #NewNoteBtn:hover {
     background-color: %16;
@@ -310,10 +330,11 @@ QSplitter::handle:hover {
     color: %7;
     border: 1px solid %17;
     border-radius: 3px;
-    height: 26px;
+    min-height: 26px;
+    max-height: 26px;
     padding: 0px 8px;
     font-size: 12px;
-    font-weight: 400;
+    font-weight: 500;
 }
 #NewTodoBtn:hover {
     background-color: %18;
@@ -321,10 +342,11 @@ QSplitter::handle:hover {
 #SearchInput {
     background-color: %19;
     color: %3;
-    border: 1px solid %5;
+    border: 1px solid %17;
     border-radius: 3px;
-    height: 24px;
-    padding: 0px 6px;
+    min-height: 24px;
+    max-height: 24px;
+    padding: 0px 6px 0px 8px;
     font-size: 12px;
 }
 #SearchInput:focus {
@@ -332,7 +354,7 @@ QSplitter::handle:hover {
 }
 #SortFieldBtn {
     background-color: %2;
-    border: 1px solid %5;
+    border: 1px solid %17;
     border-top-left-radius: 3px;
     border-bottom-left-radius: 3px;
     border-top-right-radius: 0px;
@@ -344,7 +366,7 @@ QSplitter::handle:hover {
 }
 #SortOrderBtn {
     background-color: %2;
-    border: 1px solid %5;
+    border: 1px solid %17;
     border-left: none;
     border-top-left-radius: 0px;
     border-bottom-left-radius: 0px;
@@ -380,7 +402,8 @@ QSplitter::handle:hover {
     background-color: %7;
 }
 #EditorToolbar {
-    background-color: %2;
+    background-color: %15;
+    border-top: 1px solid %9;
     border-bottom: 1px solid %5;
 }
 #EditorHeaderBar QToolButton, #EditorToolbar QToolButton {
@@ -450,6 +473,7 @@ QPlainTextEdit, QTextEdit, QTextBrowser {
     border: none;
     selection-background-color: %7;
     selection-color: %8;
+    font-size: %22px;
 }
 /* Dialog inputs & controls + Joplin ConfigScreen styling */
 #SettingsSidebar {
@@ -642,7 +666,8 @@ QScrollBar::handle:horizontal {
         .arg(p.bgHover, p.accent, p.accentFg, p.borderSubtle) // %6 %7 %8 %9
         .arg(p.bgSidebar, p.fgSidebar, p.fgSidebarMuted, p.bgSidebarHover, p.bgSidebarActive) // %10..%14
         .arg(p.bgPanel, p.accentHover, p.borderBtn, p.accentDim, p.bgInput) // %15..%19
-        .arg(p.fgMuted, p.danger);               // %20 %21
+        .arg(p.fgMuted, p.danger)                // %20 %21
+        .arg(qBound(10, editorFontPx, 28));      // %22
 
     if (!customChromeCss.trimmed().isEmpty()) {
         qss += QStringLiteral("\n/* userchrome.css */\n") + customChromeCss;
@@ -653,14 +678,22 @@ QScrollBar::handle:horizontal {
 QString ThemeManager::buildDocumentCss(
     const ThemePalette &p,
     int editorFontPx,
-    const QString &customStyleCss
+    const QString &customStyleCss,
+    const QString &customFamily
 ) {
+    QString famCss = QStringLiteral("\"Segoe UI\", \"Microsoft YaHei UI\", \"Roboto\", \"PingFang SC\", \"Noto Sans CJK SC\", sans-serif");
+    if (!customFamily.trimmed().isEmpty()) {
+        famCss = QStringLiteral("\"%1\", ").arg(customFamily.trimmed()) + famCss;
+    }
+    const int px = qBound(10, editorFontPx, 28);
     QString css = QStringLiteral(R"(
-body {
-    font-family: "Roboto", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+body, p, li, div, td, th, blockquote {
+    font-family: %11;
     font-size: %1px;
-    line-height: 1.6;
+    line-height: 1.55;
     color: %2;
+}
+body {
     background-color: %3;
 }
 h1 { font-size: 1.65em; font-weight: 700; margin: 14px 0 8px 0; border-bottom: 1px solid %4; padding-bottom: 4px; }
@@ -716,8 +749,9 @@ ul, ol {
     margin: 4px 0 10px 0;
 }
 )")
-        .arg(editorFontPx)
-        .arg(p.fg, p.bg, p.border, p.accent, p.bgCode, p.borderCode, p.fgMuted, p.markBg, p.markFg);
+        .arg(px)
+        .arg(p.fg, p.bg, p.border, p.accent, p.bgCode, p.borderCode, p.fgMuted, p.markBg, p.markFg)
+        .arg(famCss);
 
     if (!customStyleCss.trimmed().isEmpty()) {
         css += QStringLiteral("\n") + customStyleCss;

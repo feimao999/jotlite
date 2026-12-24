@@ -24,20 +24,9 @@ void MarkdownCodeEditor::setTheme(const ThemePalette &palette) {
 }
 
 void MarkdownCodeEditor::setEditorFont(const QString &fontFamily, int fontSizePx) {
-    QFont f;
-    if (!fontFamily.trimmed().isEmpty()) {
-        f.setFamily(fontFamily.trimmed());
-    } else {
-        // Unified Joplin typography (Roboto-first sans-serif matching preview & WYSIWYG)
-        f.setFamilies({
-            QStringLiteral("Roboto"),
-            QStringLiteral("Microsoft YaHei UI"),
-            QStringLiteral("Segoe UI"),
-            QStringLiteral("Noto Sans CJK SC"),
-        });
-    }
-    f.setPixelSize(qBound(10, fontSizePx, 28));
+    const QFont f = ThemeManager::editorFont(fontFamily, fontSizePx);
     setFont(f);
+    document()->setDefaultFont(f);
 }
 
 void MarkdownCodeEditor::setMarkdownQuietly(const QString &markdown) {

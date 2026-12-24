@@ -33,7 +33,7 @@ protected:
     void resizeEvent(QResizeEvent *event) override;
 
 private:
-    struct MiddleItem {
+    struct ToolbarItem {
         QString id;
         QString iconName;
         QString tooltip;
@@ -43,6 +43,8 @@ private:
         QWidget *sepWidget = nullptr;
     };
 
+    QList<ToolbarItem> &activeItems();
+    const QList<ToolbarItem> &activeItems() const;
     void refreshIcons();
     void updateOverflow();
     void showOverflowMenu();
@@ -59,11 +61,11 @@ private:
     QToolButton *m_overflowBtn = nullptr;
     QWidget *m_rightPinned = nullptr;
 
-    QToolButton *m_browserPreviewBtn = nullptr;
     QToolButton *m_mdModeBtn = nullptr;
     QToolButton *m_rtModeBtn = nullptr;
 
-    QList<MiddleItem> m_middleItems;
+    QList<ToolbarItem> m_mdItems;
+    QList<ToolbarItem> m_rtItems;
     int m_visibleCount = 0;
     bool m_isWysiwyg = false;
 };

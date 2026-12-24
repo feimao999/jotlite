@@ -12,7 +12,12 @@ class MarkdownPreview : public QTextBrowser {
 public:
     explicit MarkdownPreview(JotClient *client, QWidget *parent = nullptr);
 
-    void setThemeAndStyle(const ThemePalette &palette, int fontSizePx, const QString &customStyleCss = QString());
+    void setThemeAndStyle(
+        const ThemePalette &palette,
+        int fontSizePx,
+        const QString &customStyleCss = QString(),
+        const QString &customFamily = QString()
+    );
     void setRenderedHtml(const QString &sanitizedHtml);
     void clearCache();
 

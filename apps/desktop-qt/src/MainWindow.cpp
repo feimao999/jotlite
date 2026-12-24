@@ -649,7 +649,7 @@ void MainWindow::applySettings(const QJsonObject &settings) {
     const int editorFontPx = settings.value(QStringLiteral("editor_font_size")).toInt(14);
     const QString customFont = settings.value(QStringLiteral("editor_monospace_font")).toString();
 
-    qApp->setStyleSheet(ThemeManager::buildAppStyleSheet(m_palette, 12, userChrome));
+    qApp->setStyleSheet(ThemeManager::buildAppStyleSheet(m_palette, 12, userChrome, editorFontPx));
     m_sidebar->setTheme(m_palette);
     m_noteList->setPaletteColors(m_palette);
     m_toolbar->setTheme(m_palette);
@@ -671,8 +671,8 @@ void MainWindow::applySettings(const QJsonObject &settings) {
 
     m_codeEditor->setTheme(m_palette);
     m_codeEditor->setEditorFont(customFont, editorFontPx);
-    m_preview->setThemeAndStyle(m_palette, editorFontPx, userStyle);
-    m_wysiwyg->setThemeAndStyle(m_palette, editorFontPx, userStyle);
+    m_preview->setThemeAndStyle(m_palette, editorFontPx, userStyle, customFont);
+    m_wysiwyg->setThemeAndStyle(m_palette, editorFontPx, userStyle, customFont);
 
     m_sortField = settings.value(QStringLiteral("default_sort_field")).toString(QStringLiteral("updated_at"));
     m_sortAsc = settings.value(QStringLiteral("default_sort_order")).toString(QStringLiteral("desc")) == QStringLiteral("asc");

@@ -22,10 +22,11 @@ constexpr int RoleDepth = Qt::UserRole + 7;
 constexpr int RoleExpandable = Qt::UserRole + 8;
 constexpr int RoleExpanded = Qt::UserRole + 9;
 constexpr int RoleHasPlusBtn = Qt::UserRole + 10;
+constexpr int RoleHasCollapseBtn = Qt::UserRole + 11;
 
-// Unified Joplin FolderAndTagList delegate: paints All Notes, Todos, collapsible Notebooks (+),
-// nested folders, collapsible Tags, tags, Conflicts, and Trash in ONE continuous vertical scroll
-// list — zero jumping when expanding or collapsing!
+// Unified Joplin FolderAndTagList delegate: exact Joplin Desktop order —
+// Notebooks header ([collapse-all] [+]) → All Notes → To-dos → nested folders →
+// collapsible Tags → tags → Conflicts → Trash in ONE continuous scroll list.
 class UnifiedSidebarDelegate : public QStyledItemDelegate {
 public:
     explicit UnifiedSidebarDelegate(QObject *parent = nullptr) : QStyledItemDelegate(parent) {}
@@ -33,6 +34,9 @@ public:
 
     static QRect plusButtonRect(const QRect &rowRect) {
         return QRect(rowRect.right() - 28, rowRect.top() + 3, 24, 24);
+    }
+    static QRect collapseAllButtonRect(const QRect &rowRect) {
+        return QRect(rowRect.right() - 54, rowRect.top() + 3, 24, 24);
     }
 
     QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &index) const override {
@@ -75,10 +79,11 @@ public:
         const bool showCount = index.data(RoleShowCount).toBool();
         const int count = index.data(RoleCount).toInt();
         const bool hasPlus = index.data(RoleHasPlusBtn).toBool();
+        const bool hasCollapseAll = index.data(RoleHasCollapseBtn).toBool();
 
         int x = r.left() + 10 + depth * 16;
 
-        // Expand/collapse chevron for headers and parent folders
+        // Expand/collapse chevron for parent folders & collapsible Tags header
         if (expandable) {
             const QIcon chev = IconProvider::icon(
                 expanded ? QStringLiteral("chevron-down") : QStringLiteral("chevron-right"),
@@ -87,7 +92,8 @@ public:
             );
             chev.paint(p, QRect(x, r.top() + 9, 12, 12));
             x += 16;
-        } else if (kind == QStringLiteral("folder") || kind == QStringLiteral("tag")) {
+        } else if (kind == QStringLiteral("folder") || kind == QStringLiteral("tag") ||
+                   kind == QStringLiteral("all") || kind == QStringLiteral("todos")) {
             x += 16;
         }
 
@@ -114,7 +120,9 @@ public:
         }
         p->setPen(titleCol);
 
-        const int rightEdge = hasPlus ? (r.right() - 32) : (r.right() - 10);
+        const int rightEdge = hasCollapseAll ? (r.right() - 58)
+                            : hasPlus        ? (r.right() - 32)
+                                             : (r.right() - 10);
         const QString countStr = showCount ? QString::number(count) : QString();
         QFont cf = f;
         cf.setPixelSize(11);
@@ -135,10 +143,15 @@ public:
                         Qt::AlignVCenter | Qt::AlignLeft, countStr);
         }
 
-        // Inline '+' new notebook icon button on the Notebooks section header
+        // Right-side Joplin Notebooks actions: [collapse-all] and [+]
+        if (hasCollapseAll) {
+            const QRect cr = collapseAllButtonRect(r);
+            const QIcon colIc = IconProvider::icon(QStringLiteral("collapse-all"), QColor(palette.fgSidebar), 14);
+            colIc.paint(p, QRect(cr.left() + 5, cr.top() + 5, 14, 14));
+        }
         if (hasPlus) {
             const QRect pr = plusButtonRect(r);
-            const QIcon plusIc = IconProvider::icon(QStringLiteral("plus"), QColor(palette.fgSidebar), 13);
+            const QIcon plusIc = IconProvider::icon(QStringLiteral("plus-bold"), QColor(palette.fgSidebar), 13);
             plusIc.paint(p, QRect(pr.left() + 5, pr.top() + 5, 14, 14));
         }
 
@@ -146,11 +159,12 @@ public:
     }
 };
 
-// Custom QTreeWidget capturing clicks on the inline '+' button on the Notebooks header
+// Custom QTreeWidget capturing clicks on the inline [collapse-all] & [+] buttons
 class UnifiedSidebarTree : public QTreeWidget {
 public:
     explicit UnifiedSidebarTree(QWidget *parent = nullptr) : QTreeWidget(parent) {}
     std::function<void()> onNewNotebookClick;
+    std::function<void()> onCollapseAllClick;
     std::function<void(const QString &)> onFolderChevronClick;
 
 protected:
@@ -162,6 +176,12 @@ protected:
                 if (item->data(0, RoleHasPlusBtn).toBool() &&
                     UnifiedSidebarDelegate::plusButtonRect(rowRect).contains(event->pos())) {
                     if (onNewNotebookClick) onNewNotebookClick();
+                    event->accept();
+                    return;
+                }
+                if (item->data(0, RoleHasCollapseBtn).toBool() &&
+                    UnifiedSidebarDelegate::collapseAllButtonRect(rowRect).contains(event->pos())) {
+                    if (onCollapseAllClick) onCollapseAllClick();
                     event->accept();
                     return;
                 }
@@ -193,9 +213,20 @@ SidebarWidget::SidebarWidget(QWidget *parent) : QWidget(parent) {
     root->setContentsMargins(0, 6, 0, 8);
     root->setSpacing(0);
 
-    // Single unified scrollable list (All Notes, Todos, Notebooks, Tags, Conflicts, Trash)
+    // Single unified scrollable list matching exact Joplin Desktop order
     auto *tree = new UnifiedSidebarTree(this);
     tree->onNewNotebookClick = [this]() { emit createFolderRequested({}); };
+    tree->onCollapseAllClick = [this]() {
+        if (m_collapsedFolders.isEmpty()) {
+            for (const QJsonValue &v : m_folders) {
+                const QString id = v.toObject().value(QStringLiteral("id")).toString();
+                if (!id.isEmpty()) m_collapsedFolders.insert(id);
+            }
+        } else {
+            m_collapsedFolders.clear();
+        }
+        rebuildNavTree();
+    };
     tree->onFolderChevronClick = [this](const QString &fid) {
         if (m_collapsedFolders.contains(fid)) m_collapsedFolders.remove(fid);
         else m_collapsedFolders.insert(fid);
@@ -311,7 +342,8 @@ void SidebarWidget::rebuildNavTree() {
 
     auto addRow = [this](const QString &kind, const QString &id, const QString &title,
                          const QString &icon, int depth, bool showCount, int count,
-                         bool expandable = false, bool expanded = true, bool hasPlus = false) {
+                         bool expandable = false, bool expanded = true,
+                         bool hasPlus = false, bool hasCollapseAll = false) {
         auto *item = new QTreeWidgetItem(m_navTree);
         item->setData(0, RoleKind, kind);
         item->setData(0, RoleId, id);
@@ -323,6 +355,7 @@ void SidebarWidget::rebuildNavTree() {
         item->setData(0, RoleExpandable, expandable);
         item->setData(0, RoleExpanded, expanded);
         item->setData(0, RoleHasPlusBtn, hasPlus);
+        item->setData(0, RoleHasCollapseBtn, hasCollapseAll);
         if (kind == QStringLiteral("spacer")) {
             item->setFlags(Qt::NoItemFlags);
         } else if (kind.startsWith(QStringLiteral("header_"))) {
@@ -333,14 +366,12 @@ void SidebarWidget::rebuildNavTree() {
         return item;
     };
 
-    // 1. All notes & To-dos
+    // Exact Joplin Desktop order:
+    // 1. Notebooks header ([collapse-all] [+]) → All Notes → To-dos → nested folder tree
+    addRow("header_notebooks", {}, L("笔记本", "Notebooks"), "book", 0, false, 0,
+           false, m_notebooksExpanded, true, true);
     addRow("all", {}, L("全部笔记", "All notes"), "all-notes", 0, true, m_allCount);
     addRow("todos", {}, L("待办事项", "To-dos"), "todo", 0, true, m_todoCount);
-    addRow("spacer", {}, {}, {}, 0, false, 0);
-
-    // 2. Notebooks collapsible section + nested folder tree
-    addRow("header_notebooks", {}, L("笔记本", "Notebooks"), "book", 0, false, 0,
-           true, m_notebooksExpanded, true);
 
     if (m_notebooksExpanded) {
         struct FolderInfo {

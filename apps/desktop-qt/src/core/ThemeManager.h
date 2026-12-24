@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QColor>
+#include <QFont>
 #include <QString>
 #include <QStringList>
 
@@ -44,15 +45,19 @@ public:
     static QStringList allThemeIds();
     static QString displayName(const QString &themeId);
 
+    static QFont editorFont(const QString &customFamily = QString(), int fontSizePx = 14);
+
     static QString buildAppStyleSheet(
         const ThemePalette &p,
         int baseFontPx = 12,
-        const QString &customChromeCss = QString()
+        const QString &customChromeCss = QString(),
+        int editorFontPx = 14
     );
 
     static QString buildDocumentCss(
         const ThemePalette &p,
         int editorFontPx = 14,
-        const QString &customStyleCss = QString()
+        const QString &customStyleCss = QString(),
+        const QString &customFamily = QString()
     );
 };

@@ -59,6 +59,13 @@ const char *svgBodyFor(const QString &name) {
     if (name == "plus") {
         return R"(<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>)";
     }
+    if (name == "plus-bold") {
+        return R"(<line x1="12" y1="5" x2="12" y2="19" stroke-width="2.8"/><line x1="5" y1="12" x2="19" y2="12" stroke-width="2.8"/>)";
+    }
+    if (name == "collapse-all") {
+        return R"(<rect x="3.5" y="3.5" width="17" height="17" rx="2.5"/>)"
+               R"(<polyline points="8.5 10 12 13.8 15.5 10"/>)";
+    }
     if (name == "search") {
         return R"(<circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>)";
     }
@@ -145,10 +152,9 @@ const char *svgBodyFor(const QString &name) {
     if (name == "code") {
         return R"(<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>)";
     }
-    if (name == "code-block") {
-        return R"(<rect x="3" y="4" width="18" height="16" rx="2"/>)"
-               R"(<polyline points="9 10 7 12 9 14"/><polyline points="15 10 17 12 15 14"/>)"
-               R"(<line x1="13" y1="9" x2="11" y2="15"/>)";
+    if (name == "code-block" || name == "code-braces") {
+        return R"(<path d="M8 4H6a2 2 0 0 0-2 2v4a2 2 0 0 1-2 2 2 2 0 0 1 2 2v4a2 2 0 0 0 2 2h2"/>)"
+               R"(<path d="M16 4h2a2 2 0 0 1 2 2v4a2 2 0 0 0 2 2 2 2 0 0 0-2 2v4a2 2 0 0 1-2 2h-2"/>)";
     }
     if (name == "attach") {
         return R"(<path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>)";
@@ -165,6 +171,25 @@ const char *svgBodyFor(const QString &name) {
     }
     if (name == "heading") {
         return R"(<path d="M6 4v16"/><path d="M18 4v16"/><path d="M6 12h12"/>)";
+    }
+    if (name == "h1") {
+        return R"(<path d="M4 6v12"/><path d="M12 6v12"/><path d="M4 12h8"/>)"
+               R"(<path d="M16.5 9.5L19 7v11"/><line x1="16.5" y1="18" x2="21" y2="18"/>)";
+    }
+    if (name == "h2") {
+        return R"(<path d="M4 6v12"/><path d="M12 6v12"/><path d="M4 12h8"/>)"
+               R"(<path d="M16 9.5a2.4 2.4 0 0 1 4.5 1.1c0 2-4.5 4.2-4.5 7.4h5"/>)";
+    }
+    if (name == "h3") {
+        return R"(<path d="M4 6v12"/><path d="M12 6v12"/><path d="M4 12h8"/>)"
+               R"(<path d="M16 8.5a2.3 2.3 0 0 1 4.2 1.2c0 1.4-1.2 2.2-2.6 2.3 1.6.1 2.9 1.1 2.9 2.7a2.6 2.6 0 0 1-4.7 1.5"/>)";
+    }
+    if (name == "forecolor") {
+        return R"(<path d="M6.5 16L12 4l5.5 12"/><line x1="8.3" y1="12.5" x2="15.7" y2="12.5"/>)"
+               R"(<line x1="4" y1="20" x2="20" y2="20" stroke="#2d5be5" stroke-width="2.6"/>)";
+    }
+    if (name == "clear-format") {
+        return R"(<path d="M17 3a2.8 2.8 0 0 1 4 4L9 19l-5 1 1-5z"/>)";
     }
     if (name == "hr") {
         return R"(<line x1="3" y1="12" x2="21" y2="12"/>)";
@@ -204,10 +229,10 @@ const char *svgBodyFor(const QString &name) {
                R"(<path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>)";
     }
     if (name == "back") {
-        return R"(<line x1="19" y1="12" x2="5" y2="12"/><polyline points="11 18 5 12 11 6"/>)";
+        return R"(<polyline points="15 18 9 12 15 6"/>)";
     }
     if (name == "forward") {
-        return R"(<line x1="5" y1="12" x2="19" y2="12"/><polyline points="13 6 19 12 13 18"/>)";
+        return R"(<polyline points="9 18 15 12 9 6"/>)";
     }
     if (name == "undo") {
         return R"(<polyline points="9 14 4 9 9 4"/><path d="M20 20v-7a4 4 0 0 0-4-4H4"/>)";

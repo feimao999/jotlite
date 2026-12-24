@@ -122,10 +122,13 @@ private slots:
         client.call(QStringLiteral("toggle_todo_completed"), {
             {QStringLiteral("id"), doneTodo.value.toObject().value(QStringLiteral("id")).toString()},
         });
-        // Re-touch Differential backup so it's the newest note selected on startup (with tags + Markdown + image!)
+        // Re-touch Differential backup with bilingual text so screenshot verifies left/right/WYSIWYG font parity
+        const QString previewMd =
+            QStringLiteral("One Last You\n\nVery end of eternity永恒时光的尽头\n\n"
+                           "The final day has come to an end, it's gone for good最后一天一去不返\n\n") + srcMd;
         client.call(QStringLiteral("save_note"), {
             {QStringLiteral("id"), todoId},
-            {QStringLiteral("body"), srcMd},
+            {QStringLiteral("body"), previewMd},
         });
 
         qApp->setWindowIcon(QIcon(QStringLiteral(":/icon.png")));

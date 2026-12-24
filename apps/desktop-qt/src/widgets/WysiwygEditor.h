@@ -14,7 +14,12 @@ class WysiwygEditor : public QTextEdit {
 public:
     explicit WysiwygEditor(JotClient *client, QWidget *parent = nullptr);
 
-    void setThemeAndStyle(const ThemePalette &palette, int fontSizePx, const QString &customStyleCss = QString());
+    void setThemeAndStyle(
+        const ThemePalette &palette,
+        int fontSizePx,
+        const QString &customStyleCss = QString(),
+        const QString &customFamily = QString()
+    );
     void loadFromMarkdown(const QString &markdown);
     QString exportMarkdown() const;
 
