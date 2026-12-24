@@ -1,0 +1,67 @@
+#pragma once
+
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QLabel>
+#include <QPushButton>
+#include <QTreeWidget>
+#include <QWidget>
+
+#include "core/ThemeManager.h"
+
+struct SidebarFilter {
+    enum Kind { All, Todos, Folder, Tag, Conflicts, Trash };
+    Kind kind = All;
+    QString id;
+    QString label;
+};
+
+class SidebarWidget : public QWidget {
+    Q_OBJECT
+public:
+    explicit SidebarWidget(QWidget *parent = nullptr);
+
+    void setTheme(const ThemePalette &palette);
+    void setCounts(int allNotes, int openTodos, int conflicts, int trash);
+    void setFolders(const QJsonArray &folders);
+    void setTags(const QJsonArray &tags);
+    void setActiveFilter(const SidebarFilter &filter);
+    void setSyncStatus(const QString &shortText, const QString &detailsText, bool syncing);
+
+signals:
+    void filterSelected(const SidebarFilter &filter);
+    void createFolderRequested(const QString &parentId);
+    void renameFolderRequested(const QString &folderId, const QString &currentTitle);
+    void deleteFolderRequested(const QString &folderId, const QString &title);
+    void exportFolderRequested(const QString &folderId, const QString &title);
+    void renameTagRequested(const QString &tagId, const QString &currentTitle);
+    void deleteTagRequested(const QString &tagId, const QString &title);
+    void syncNowRequested();
+    void openSettingsRequested();
+
+private:
+    void rebuildNavTree();
+    void refreshIcons();
+    void updateActiveSelection();
+    void onTreeItemClicked(QTreeWidgetItem *item, int column);
+    void onTreeContextMenu(const QPoint &pos);
+
+    ThemePalette m_palette;
+    QTreeWidget *m_navTree = nullptr;
+
+    QLabel *m_syncStatusLabel = nullptr;
+    QLabel *m_syncDetailsLabel = nullptr;
+    QPushButton *m_syncBtn = nullptr;
+    QPushButton *m_settingsBtn = nullptr;
+
+    SidebarFilter m_active;
+    QJsonArray m_folders;
+    QJsonArray m_tags;
+    int m_allCount = 0;
+    int m_todoCount = 0;
+    int m_conflictCount = 0;
+    int m_trashCount = 0;
+    bool m_notebooksExpanded = true;
+    bool m_tagsExpanded = true;
+    QSet<QString> m_collapsedFolders;
+};

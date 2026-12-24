@@ -11,6 +11,7 @@ pub mod obsidian;
 pub mod raw;
 
 pub use enex::import_enex;
+pub use html_to_md::html_to_markdown;
 pub use jex::import_jex;
 pub use joplin_db::import_joplin_database;
 pub use markdown::{import_html, import_markdown, import_markdown_frontmatter, import_txt};

@@ -3,12 +3,14 @@ resolver = "2"
 members = [
     "crates/jot-model",
     "crates/jot-core",
+    "crates/jot-runtime",
+    "crates/jot-ffi",
     "crates/jot-server",
     "apps/desktop/src-tauri",
 ]
 
 [workspace.package]
-version = "0.2.2"
+version = "0.3.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/feimao999/jotlite"
@@ -16,6 +18,7 @@ repository = "https://github.com/feimao999/jotlite"
 [workspace.dependencies]
 jot-model = { path = "crates/jot-model" }
 jot-core = { path = "crates/jot-core" }
+jot-runtime = { path = "crates/jot-runtime" }
 anyhow = "1"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }

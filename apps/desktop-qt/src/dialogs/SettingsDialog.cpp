@@ -1,0 +1,1186 @@
+#include "SettingsDialog.h"
+
+#include <QApplication>
+#include <QClipboard>
+#include <QFileDialog>
+#include <QFormLayout>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QJsonDocument>
+#include <QKeySequenceEdit>
+#include <QMessageBox>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QUrl>
+#include <QVBoxLayout>
+
+#include "SyncStatusDialog.h"
+#include "core/I18n.h"
+#include "core/IconProvider.h"
+#include "core/JotClient.h"
+#include "core/ThemeManager.h"
+
+namespace {
+
+QWidget *wrapSettingsPage(const QString &title, const QString &subtitle, QWidget *content, QWidget *parent) {
+    auto *scroll = new QScrollArea(parent);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    scroll->setObjectName(QStringLiteral("SettingsContentArea"));
+
+    auto *canvas = new QWidget();
+    canvas->setObjectName(QStringLiteral("SettingsContentArea"));
+    canvas->setAttribute(Qt::WA_StyledBackground, true);
+
+    auto *outer = new QVBoxLayout(canvas);
+    outer->setContentsMargins(28, 22, 28, 24);
+    outer->setSpacing(14);
+
+    // Constrain content column to clean Joplin 640px reading width
+    auto *column = new QWidget(canvas);
+    column->setMaximumWidth(640);
+    auto *colLayout = new QVBoxLayout(column);
+    colLayout->setContentsMargins(0, 0, 0, 0);
+    colLayout->setSpacing(14);
+
+    auto *titleLbl = new QLabel(title, column);
+    titleLbl->setObjectName(QStringLiteral("SettingsPageTitle"));
+    colLayout->addWidget(titleLbl);
+
+    if (!subtitle.isEmpty()) {
+        auto *descLbl = new QLabel(subtitle, column);
+        descLbl->setObjectName(QStringLiteral("SettingsPageDesc"));
+        descLbl->setWordWrap(true);
+        colLayout->addWidget(descLbl);
+    }
+
+    auto *div = new QFrame(column);
+    div->setFrameShape(QFrame::HLine);
+    div->setStyleSheet(QStringLiteral("background: rgba(128,136,148,0.22); max-height: 1px; margin: 2px 0 4px 0;"));
+    colLayout->addWidget(div);
+
+    content->setParent(column);
+    colLayout->addWidget(content);
+    colLayout->addStretch(1);
+
+    outer->addWidget(column);
+    outer->addStretch(1);
+
+    scroll->setWidget(canvas);
+    return scroll;
+}
+
+QFrame *makeCard(const QString &title, QVBoxLayout **outLayout, QWidget *parent = nullptr) {
+    auto *card = new QFrame(parent);
+    card->setObjectName(QStringLiteral("SettingsCard"));
+    card->setAttribute(Qt::WA_StyledBackground, true);
+    auto *lay = new QVBoxLayout(card);
+    lay->setContentsMargins(16, 14, 16, 14);
+    lay->setSpacing(10);
+    if (!title.isEmpty()) {
+        auto *lbl = new QLabel(title, card);
+        lbl->setObjectName(QStringLiteral("SettingsCardTitle"));
+        lay->addWidget(lbl);
+    }
+    if (outLayout) *outLayout = lay;
+    return card;
+}
+
+void addField(QVBoxLayout *parent, const QString &label, QWidget *input, const QString &hint = QString()) {
+    auto *box = new QVBoxLayout();
+    box->setContentsMargins(0, 0, 0, 0);
+    box->setSpacing(4);
+    auto *lbl = new QLabel(label);
+    lbl->setObjectName(QStringLiteral("SettingsFieldLabel"));
+    box->addWidget(lbl);
+    box->addWidget(input);
+    if (!hint.isEmpty()) {
+        auto *h = new QLabel(hint);
+        h->setObjectName(QStringLiteral("SettingsFieldHint"));
+        h->setWordWrap(true);
+        box->addWidget(h);
+    }
+    parent->addLayout(box);
+}
+
+} // namespace
+
+SettingsDialog::SettingsDialog(JotClient *client, const QJsonObject &currentSettings, QWidget *parent)
+    : QDialog(parent), m_client(client), m_draft(currentSettings), m_savedSettings(currentSettings) {
+    setWindowTitle(L("选项", "Options"));
+    resize(920, 640);
+    setMinimumSize(760, 520);
+
+    m_oidcPollTimer = new QTimer(this);
+    m_oidcPollTimer->setInterval(2000);
+    connect(m_oidcPollTimer, &QTimer::timeout, this, [this]() {
+        if (m_pendingOidcFlowId.isEmpty() || m_pendingOidcServerUrl.isEmpty()) {
+            m_oidcPollTimer->stop();
+            return;
+        }
+        m_client->callAsync(
+            QStringLiteral("oidc_poll_login"),
+            {{QStringLiteral("server_url"), m_pendingOidcServerUrl},
+             {QStringLiteral("flow_id"), m_pendingOidcFlowId}},
+            [this](const JotResult &r) {
+                if (!r.ok) {
+                    m_oidcPollTimer->stop();
+                    showFeedback(r.error, true);
+                    return;
+                }
+                const QJsonObject obj = r.value.toObject();
+                const QString status = obj.value(QStringLiteral("status")).toString();
+                if (status == QStringLiteral("completed")) {
+                    m_oidcPollTimer->stop();
+                    const QJsonObject sess = obj.value(QStringLiteral("session")).toObject();
+                    m_draft.insert(QStringLiteral("auth_token"), sess.value(QStringLiteral("token")).toString());
+                    m_draft.insert(QStringLiteral("email"), sess.value(QStringLiteral("email")).toString());
+                    m_draft.insert(QStringLiteral("server_auth_mode"), QStringLiteral("oidc"));
+                    m_oidcStatusLabel->setText(L("已登录：", "Logged in: ") + sess.value(QStringLiteral("email")).toString());
+                    showFeedback(L("OIDC / SSO 登录成功", "OIDC / SSO login succeeded"), false);
+                } else if (status == QStringLiteral("expired") || status == QStringLiteral("error")) {
+                    m_oidcPollTimer->stop();
+                    showFeedback(L("OIDC 登录已过期或失败，请重试", "OIDC login expired or failed"), true);
+                }
+            }
+        );
+    });
+
+    // Edge-to-edge Joplin ConfigScreen layout: left icon rail | right content + bottom bar
+    auto *root = new QHBoxLayout(this);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
+
+    // Left Navigation Rail
+    auto *sidePanel = new QWidget(this);
+    sidePanel->setObjectName(QStringLiteral("SettingsSidebar"));
+    sidePanel->setAttribute(Qt::WA_StyledBackground, true);
+    sidePanel->setFixedWidth(214);
+    auto *sideLayout = new QVBoxLayout(sidePanel);
+    sideLayout->setContentsMargins(0, 14, 0, 10);
+    sideLayout->setSpacing(8);
+
+    auto *sideTitle = new QLabel(L("选项", "Options"), sidePanel);
+    sideTitle->setStyleSheet(QStringLiteral("font-size: 15px; font-weight: 700; padding: 0px 14px 2px 14px;"));
+    sideLayout->addWidget(sideTitle);
+
+    auto *searchWrap = new QWidget(sidePanel);
+    auto *swLay = new QHBoxLayout(searchWrap);
+    swLay->setContentsMargins(10, 0, 10, 4);
+    m_tabSearch = new QLineEdit(searchWrap);
+    m_tabSearch->setPlaceholderText(L("搜索设置…", "Search options…"));
+    m_tabSearch->setClearButtonEnabled(true);
+    m_tabSearch->addAction(IconProvider::icon(QStringLiteral("search"), QColor("#627184"), 12), QLineEdit::LeadingPosition);
+    connect(m_tabSearch, &QLineEdit::textChanged, this, [this](const QString &q) {
+        const QString needle = q.trimmed().toLower();
+        for (int i = 0; i < m_tabList->count(); ++i) {
+            auto *item = m_tabList->item(i);
+            item->setHidden(!needle.isEmpty() && !item->text().toLower().contains(needle));
+        }
+    });
+    swLay->addWidget(m_tabSearch);
+    sideLayout->addWidget(searchWrap);
+
+    m_tabList = new QListWidget(sidePanel);
+    m_tabList->setIconSize(QSize(15, 15));
+    m_tabList->setFocusPolicy(Qt::NoFocus);
+    connect(m_tabList, &QListWidget::currentRowChanged, this, [this](int row) {
+        if (row >= 0 && row < m_pages->count()) {
+            m_pages->setCurrentIndex(row);
+            clearFeedback();
+        }
+    });
+    sideLayout->addWidget(m_tabList, 1);
+    root->addWidget(sidePanel);
+
+    // Right Main Pane (feedback bar + scrollable pages + clean footer bar)
+    auto *rightPane = new QWidget(this);
+    rightPane->setObjectName(QStringLiteral("SettingsContentArea"));
+    rightPane->setAttribute(Qt::WA_StyledBackground, true);
+    auto *rightLayout = new QVBoxLayout(rightPane);
+    rightLayout->setContentsMargins(0, 0, 0, 0);
+    rightLayout->setSpacing(0);
+
+    // Feedback toast bar
+    m_feedbackBar = new QWidget(rightPane);
+    m_feedbackBar->setVisible(false);
+    auto *fbLayout = new QHBoxLayout(m_feedbackBar);
+    fbLayout->setContentsMargins(20, 8, 14, 8);
+    m_feedbackLabel = new QLabel(m_feedbackBar);
+    m_feedbackLabel->setWordWrap(true);
+    auto *fbClose = new QPushButton(QStringLiteral("×"), m_feedbackBar);
+    fbClose->setFixedSize(22, 22);
+    fbClose->setStyleSheet(QStringLiteral("padding: 0px; border: none; background: transparent; font-size: 14px;"));
+    connect(fbClose, &QPushButton::clicked, this, &SettingsDialog::clearFeedback);
+    fbLayout->addWidget(m_feedbackLabel, 1);
+    fbLayout->addWidget(fbClose);
+    rightLayout->addWidget(m_feedbackBar);
+
+    m_pages = new QStackedWidget(rightPane);
+    buildPages();
+    rightLayout->addWidget(m_pages, 1);
+
+    // Bottom Footer Bar
+    auto *footerBar = new QWidget(rightPane);
+    footerBar->setObjectName(QStringLiteral("SettingsFooter"));
+    footerBar->setAttribute(Qt::WA_StyledBackground, true);
+    auto *footer = new QHBoxLayout(footerBar);
+    footer->setContentsMargins(20, 10, 20, 10);
+    footer->setSpacing(8);
+    footer->addStretch();
+
+    auto *cancelBtn = new QPushButton(L("取消", "Cancel"), footerBar);
+    cancelBtn->setMinimumWidth(76);
+    connect(cancelBtn, &QPushButton::clicked, this, &QDialog::reject);
+
+    auto *applyBtn = new QPushButton(L("应用", "Apply"), footerBar);
+    applyBtn->setMinimumWidth(76);
+    connect(applyBtn, &QPushButton::clicked, this, [this]() { handleSave(false); });
+
+    auto *okBtn = new QPushButton(L("确定", "OK"), footerBar);
+    okBtn->setProperty("primary", true);
+    okBtn->setMinimumWidth(76);
+    connect(okBtn, &QPushButton::clicked, this, [this]() { handleSave(true); });
+
+    footer->addWidget(cancelBtn);
+    footer->addWidget(applyBtn);
+    footer->addWidget(okBtn);
+    rightLayout->addWidget(footerBar);
+
+    root->addWidget(rightPane, 1);
+
+    loadFromDraft();
+    m_tabList->setCurrentRow(0);
+}
+
+void SettingsDialog::buildPages() {
+    const QColor iconCol("#627184");
+    auto addTab = [this, iconCol](const QString &iconName, const QString &label,
+                                  const QString &subtitle, QWidget *page) {
+        auto *item = new QListWidgetItem(IconProvider::icon(iconName, iconCol, 15), label, m_tabList);
+        item->setSizeHint(QSize(180, 34));
+        m_pages->addWidget(wrapSettingsPage(label, subtitle, page, m_pages));
+    };
+
+    addTab("settings", L("通用", "General"), L("语言、日期时间格式、打印纸张与外部编辑器", "Language, date format, PDF page size, and external editor"), buildGeneralPage());
+    addTab("sync", L("同步", "Synchronisation"), L("配置 JotLite 自建服务器（普通登录或 OIDC）或 WebDAV 自动同步", "Configure JotLite Server or WebDAV synchronization"), buildSyncPage());
+    addTab("palette", L("外观", "Appearance"), L("切换 8 套 Joplin 官方配色主题、编辑器字号与自定义样式", "Choose from 8 Joplin themes, font sizes, and custom styles"), buildAppearancePage());
+    addTab("all-notes", L("笔记", "Note"), L("笔记列表密度、默认排序、图片压缩与回收站保留策略", "Note list density, sorting, image resizing, and trash retention"), buildNotePage());
+    addTab("markdown", QStringLiteral("Markdown"), L("按需开启或关闭 14 项 Joplin 兼容 Markdown 渲染扩展", "Toggle 14 Joplin-compatible Markdown rendering extensions"), buildMarkdownPage());
+    addTab("edit", L("编辑器", "Editor"), L("配置默认打开的编辑视图模式", "Configure default editor layout mode"), buildEditorPage());
+    addTab("lock", L("加密 (E2EE)", "Encryption"), L("端到端加密（Argon2id + AES-256-GCM）保护你的同步笔记", "End-to-end encryption for synced notes and attachments"), buildEncryptionPage());
+    addTab("history", L("笔记历史", "Note History"), L("自动保存历史修订快照，防止误改丢失内容", "Automatic revision snapshots and retention days"), buildHistoryPage());
+    addTab("sidebar", L("应用程序", "Application"), L("系统托盘常驻、最小化启动与全局唤出快捷键", "System tray icon, start minimized, and global show/hide hotkey"), buildApplicationPage());
+    addTab("clipper", L("网络剪藏", "Web Clipper"), L("本地 127.0.0.1 HTTP 服务，供 Chrome / Firefox 剪藏扩展连接", "Local Web Clipper server for Chrome and Firefox extensions"), buildClipperPage());
+    addTab("keyboard", L("键盘快捷键", "Keyboard Shortcuts"), L("点击任意命令即可录制自定义快捷键，支持冲突检测与 JSON 导入导出", "Customize shortcuts with conflict detection and JSON import/export"), buildKeymapPage());
+    addTab("database", L("维护与诊断", "Maintenance"), L("数据目录位置、同步对象统计以及手动清理过期数据", "Data directory, sync diagnostics, and manual pruning"), buildMaintenancePage());
+}
+
+QWidget *SettingsDialog::buildGeneralPage() {
+    auto *w = new QWidget();
+    auto *root = new QVBoxLayout(w);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(14);
+
+    QVBoxLayout *c1 = nullptr;
+    root->addWidget(makeCard(L("区域与格式", "Locale & Formatting"), &c1, w));
+
+    m_langCombo = new QComboBox(w);
+    m_langCombo->addItem(QStringLiteral("简体中文 (zh-CN)"), QStringLiteral("zh-CN"));
+    m_langCombo->addItem(QStringLiteral("English (en-US)"), QStringLiteral("en-US"));
+    addField(c1, L("界面语言", "Language"), m_langCombo, L("切换语言后，重启应用可刷新全部菜单栏词条。", "Restart to refresh all menu labels after changing language."));
+
+    auto *dtRow = new QHBoxLayout();
+    dtRow->setSpacing(12);
+    m_dateFmtCombo = new QComboBox(w);
+    for (const QString &f : {QStringLiteral("YYYY/MM/DD"), QStringLiteral("YYYY-MM-DD"),
+                             QStringLiteral("DD/MM/YYYY"), QStringLiteral("MM/DD/YYYY"),
+                             QStringLiteral("DD.MM.YYYY")}) {
+        m_dateFmtCombo->addItem(f, f);
+    }
+    m_timeFmtCombo = new QComboBox(w);
+    m_timeFmtCombo->addItem(QStringLiteral("24 小时制 (HH:mm)"), QStringLiteral("HH:mm"));
+    m_timeFmtCombo->addItem(QStringLiteral("12 小时制 (hh:mm A)"), QStringLiteral("hh:mm A"));
+
+    auto *dCol = new QVBoxLayout();
+    addField(dCol, L("日期格式", "Date format"), m_dateFmtCombo);
+    auto *tCol = new QVBoxLayout();
+    addField(tCol, L("时间格式", "Time format"), m_timeFmtCombo);
+    dtRow->addLayout(dCol, 1);
+    dtRow->addLayout(tCol, 1);
+    c1->addLayout(dtRow);
+
+    m_pdfSizeCombo = new QComboBox(w);
+    for (const QString &s : {QStringLiteral("A4"), QStringLiteral("Letter"), QStringLiteral("Legal"), QStringLiteral("A5")}) {
+        m_pdfSizeCombo->addItem(s, s);
+    }
+    addField(c1, L("PDF 导出纸张尺寸", "PDF export page size"), m_pdfSizeCombo);
+
+    QVBoxLayout *c2 = nullptr;
+    root->addWidget(makeCard(L("外部文本编辑器", "External Text Editor"), &c2, w));
+
+    m_extEditorPath = new QLineEdit(w);
+    m_extEditorPath->setPlaceholderText(L("留空则使用系统默认程序打开 .md 文件", "Leave blank for OS default application"));
+    addField(c2, L("可执行文件路径", "Editor path"), m_extEditorPath);
+
+    m_extEditorArgs = new QLineEdit(w);
+    m_extEditorArgs->setPlaceholderText(L("例如 --wait 或留空", "Optional command-line arguments"));
+    addField(c2, L("启动参数", "Arguments"), m_extEditorArgs);
+
+    return w;
+}
+
+QWidget *SettingsDialog::buildSyncPage() {
+    auto *w = new QWidget();
+    auto *root = new QVBoxLayout(w);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(14);
+
+    QVBoxLayout *c1 = nullptr;
+    root->addWidget(makeCard(L("同步目标与频率", "Target & Interval"), &c1, w));
+
+    auto *topRow = new QHBoxLayout();
+    topRow->setSpacing(12);
+    m_syncTargetCombo = new QComboBox(w);
+    m_syncTargetCombo->addItem(L("无（仅本地）", "None (local only)"), QStringLiteral("none"));
+    m_syncTargetCombo->addItem(L("JotLite 自建服务器", "JotLite Server"), QStringLiteral("jot_server"));
+    m_syncTargetCombo->addItem(QStringLiteral("WebDAV"), QStringLiteral("webdav"));
+    connect(m_syncTargetCombo, &QComboBox::currentIndexChanged, this, [this]() {
+        clearFeedback();
+        refreshSyncVisibility();
+    });
+
+    m_syncIntervalCombo = new QComboBox(w);
+    m_syncIntervalCombo->addItem(L("禁用自动同步", "Disabled"), 0);
+    m_syncIntervalCombo->addItem(L("每 1 分钟", "1 minute"), 60);
+    m_syncIntervalCombo->addItem(L("每 5 分钟", "5 minutes"), 300);
+    m_syncIntervalCombo->addItem(L("每 10 分钟", "10 minutes"), 600);
+    m_syncIntervalCombo->addItem(L("每 30 分钟", "30 minutes"), 1800);
+    m_syncIntervalCombo->addItem(L("每 1 小时", "1 hour"), 3600);
+
+    auto *tgCol = new QVBoxLayout();
+    addField(tgCol, L("同步目标", "Synchronisation target"), m_syncTargetCombo);
+    auto *ivCol = new QVBoxLayout();
+    addField(ivCol, L("自动同步间隔", "Synchronisation interval"), m_syncIntervalCombo);
+    topRow->addLayout(tgCol, 1);
+    topRow->addLayout(ivCol, 1);
+    c1->addLayout(topRow);
+
+    // JotLite Server Card (Password vs OIDC)
+    QVBoxLayout *jsLayout = nullptr;
+    m_jotServerBox = makeCard(L("JotLite 服务器配置", "JotLite Server"), &jsLayout, w);
+    root->addWidget(m_jotServerBox);
+
+    m_serverUrlEdit = new QLineEdit(m_jotServerBox);
+    m_serverUrlEdit->setPlaceholderText(QStringLiteral("https://notes.example.com"));
+    connect(m_serverUrlEdit, &QLineEdit::textEdited, this, &SettingsDialog::clearFeedback);
+    addField(jsLayout, L("服务器地址 (URL)", "Server URL"), m_serverUrlEdit);
+
+    m_authTabs = new QTabWidget(m_jotServerBox);
+    connect(m_authTabs, &QTabWidget::currentChanged, this, [this](int) { clearFeedback(); });
+
+    auto *pwTab = new QWidget();
+    auto *pwLay = new QVBoxLayout(pwTab);
+    pwLay->setContentsMargins(14, 14, 14, 14);
+    pwLay->setSpacing(10);
+    m_emailEdit = new QLineEdit(pwTab);
+    m_emailEdit->setPlaceholderText(QStringLiteral("user@example.com"));
+    connect(m_emailEdit, &QLineEdit::textEdited, this, &SettingsDialog::clearFeedback);
+    addField(pwLay, L("账号邮箱", "Email"), m_emailEdit);
+
+    m_serverPassEdit = new QLineEdit(pwTab);
+    m_serverPassEdit->setEchoMode(QLineEdit::Password);
+    connect(m_serverPassEdit, &QLineEdit::textEdited, this, &SettingsDialog::clearFeedback);
+    addField(pwLay, L("密码", "Password"), m_serverPassEdit,
+             L("与原版 Joplin Server 一致：保存后同步时自动认证并在 401 过期时无感续期。",
+               "Auto-authenticates and transparently renews expired sessions during sync."));
+    m_authTabs->addTab(pwTab, L("普通登录（邮箱 / 密码）", "Email / Password"));
+
+    auto *oidcTab = new QWidget();
+    auto *oidcLay = new QVBoxLayout(oidcTab);
+    oidcLay->setContentsMargins(14, 14, 14, 14);
+    oidcLay->setSpacing(10);
+    m_oidcStatusLabel = new QLabel(L("尚未通过 OIDC / SSO 登录", "Not signed in via OIDC / SSO"), oidcTab);
+    oidcLay->addWidget(m_oidcStatusLabel);
+    auto *oidcBtns = new QHBoxLayout();
+    m_oidcLoginBtn = new QPushButton(L("使用 OIDC / SSO 登录", "Sign in with OIDC / SSO"), oidcTab);
+    m_oidcLoginBtn->setProperty("primary", true);
+    connect(m_oidcLoginBtn, &QPushButton::clicked, this, &SettingsDialog::handleStartOidcLogin);
+    m_oidcLogoutBtn = new QPushButton(L("退出登录", "Sign out"), oidcTab);
+    connect(m_oidcLogoutBtn, &QPushButton::clicked, this, &SettingsDialog::handleOidcLogout);
+    oidcBtns->addWidget(m_oidcLoginBtn);
+    oidcBtns->addWidget(m_oidcLogoutBtn);
+    oidcBtns->addStretch();
+    oidcLay->addLayout(oidcBtns);
+    m_authTabs->addTab(oidcTab, L("OIDC / SSO 登录", "OIDC / SSO"));
+    jsLayout->addWidget(m_authTabs);
+
+    // WebDAV Card
+    QVBoxLayout *wdLay = nullptr;
+    m_webdavBox = makeCard(QStringLiteral("WebDAV"), &wdLay, w);
+    root->addWidget(m_webdavBox);
+
+    m_webdavUrlEdit = new QLineEdit(m_webdavBox);
+    m_webdavUrlEdit->setPlaceholderText(QStringLiteral("https://dav.example.com/jotlite/"));
+    connect(m_webdavUrlEdit, &QLineEdit::textEdited, this, &SettingsDialog::clearFeedback);
+    addField(wdLay, L("WebDAV 地址", "WebDAV URL"), m_webdavUrlEdit);
+
+    m_webdavUserEdit = new QLineEdit(m_webdavBox);
+    addField(wdLay, L("用户名", "Username"), m_webdavUserEdit);
+
+    m_webdavPassEdit = new QLineEdit(m_webdavBox);
+    m_webdavPassEdit->setEchoMode(QLineEdit::Password);
+    addField(wdLay, L("密码", "Password"), m_webdavPassEdit);
+
+    // Check Sync button
+    auto *checkRow = new QHBoxLayout();
+    auto *checkBtn = new QPushButton(L("检查同步配置", "Check synchronisation configuration"), w);
+    connect(checkBtn, &QPushButton::clicked, this, &SettingsDialog::handleCheckSyncConfig);
+    checkRow->addWidget(checkBtn);
+    checkRow->addStretch();
+    root->addLayout(checkRow);
+
+    // Advanced Network Card
+    QVBoxLayout *advLay = nullptr;
+    root->addWidget(makeCard(L("高级网络与保护", "Advanced Network Options"), &advLay, w));
+
+    m_ignoreTlsCheck = new QCheckBox(L("忽略自签名 TLS 证书错误", "Ignore TLS certificate errors"), w);
+    advLay->addWidget(m_ignoreTlsCheck);
+
+    m_failsafeCheck = new QCheckBox(L("防误删保护（远端清空时拒绝清空本地笔记）", "Fail-safe wipe protection"), w);
+    advLay->addWidget(m_failsafeCheck);
+
+    m_proxyUrlEdit = new QLineEdit(w);
+    m_proxyUrlEdit->setPlaceholderText(QStringLiteral("http://127.0.0.1:7890"));
+    addField(advLay, L("HTTP 代理地址", "Proxy URL"), m_proxyUrlEdit);
+
+    auto *numRow = new QHBoxLayout();
+    numRow->setSpacing(12);
+    m_timeoutSpin = new QSpinBox(w);
+    m_timeoutSpin->setRange(5, 600);
+    m_timeoutSpin->setSuffix(L(" 秒", " s"));
+    m_concurrencySpin = new QSpinBox(w);
+    m_concurrencySpin->setRange(1, 32);
+
+    auto *toCol = new QVBoxLayout();
+    addField(toCol, L("请求超时", "Timeout"), m_timeoutSpin);
+    auto *ccCol = new QVBoxLayout();
+    addField(ccCol, L("最大并发连接", "Max concurrent connections"), m_concurrencySpin);
+    numRow->addLayout(toCol, 1);
+    numRow->addLayout(ccCol, 1);
+    advLay->addLayout(numRow);
+
+    return w;
+}
+
+QWidget *SettingsDialog::buildAppearancePage() {
+    auto *w = new QWidget();
+    auto *root = new QVBoxLayout(w);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(14);
+
+    QVBoxLayout *c1 = nullptr;
+    root->addWidget(makeCard(L("主题与配色", "Theme"), &c1, w));
+
+    m_themeCombo = new QComboBox(w);
+    for (const QString &id : ThemeManager::allThemeIds()) {
+        m_themeCombo->addItem(ThemeManager::displayName(id), id);
+    }
+    addField(c1, L("当前主题", "Theme"), m_themeCombo);
+
+    m_preferredDarkCombo = new QComboBox(w);
+    for (const QString &id : {QStringLiteral("dark"), QStringLiteral("dracula"),
+                              QStringLiteral("solarized-dark"), QStringLiteral("nord"),
+                              QStringLiteral("aritim-dark"), QStringLiteral("oled-dark")}) {
+        m_preferredDarkCombo->addItem(ThemeManager::displayName(id), id);
+    }
+    addField(c1, L("跟随系统深色时的偏好主题", "Preferred dark theme"), m_preferredDarkCombo);
+
+    QVBoxLayout *c2 = nullptr;
+    root->addWidget(makeCard(L("编辑器排版与自定义样式", "Typography & Custom Styles"), &c2, w));
+
+    m_fontSizeSpin = new QSpinBox(w);
+    m_fontSizeSpin->setRange(10, 26);
+    m_fontSizeSpin->setSuffix(QStringLiteral(" px"));
+    addField(c2, L("编辑器与预览字号", "Editor font size"), m_fontSizeSpin);
+
+    m_editorFontEdit = new QLineEdit(w);
+    m_editorFontEdit->setPlaceholderText(L("留空使用默认统一 Joplin 字体，或填写 Consolas / JetBrains Mono", "Optional font family"));
+    addField(c2, L("自定义编辑器字体", "Editor font family"), m_editorFontEdit);
+
+    auto *cssRow = new QHBoxLayout();
+    auto *chromeBtn = new QPushButton(L("自定义界面样式 (userchrome.css)", "Custom stylesheet (userchrome.css)"), w);
+    connect(chromeBtn, &QPushButton::clicked, this, [this]() {
+        m_client->call(QStringLiteral("open_custom_css_external"), {{QStringLiteral("kind"), QStringLiteral("userchrome")}});
+    });
+    auto *styleBtn = new QPushButton(L("自定义笔记样式 (userstyle.css)", "Custom rendered Markdown (userstyle.css)"), w);
+    connect(styleBtn, &QPushButton::clicked, this, [this]() {
+        m_client->call(QStringLiteral("open_custom_css_external"), {{QStringLiteral("kind"), QStringLiteral("userstyle")}});
+    });
+    cssRow->addWidget(chromeBtn);
+    cssRow->addWidget(styleBtn);
+    cssRow->addStretch();
+    c2->addLayout(cssRow);
+
+    return w;
+}
+
+QWidget *SettingsDialog::buildNotePage() {
+    auto *w = new QWidget();
+    auto *root = new QVBoxLayout(w);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(14);
+
+    QVBoxLayout *c1 = nullptr;
+    root->addWidget(makeCard(L("笔记列表与排序", "Note List & Sorting"), &c1, w));
+
+    m_densityCombo = new QComboBox(w);
+    m_densityCombo->addItem(L("紧凑（单行标题，对齐原版 Joplin）", "Compact"), QStringLiteral("compact"));
+    m_densityCombo->addItem(L("详细（标题 + 摘要）", "Detailed"), QStringLiteral("detailed"));
+    addField(c1, L("列表显示密度", "List density"), m_densityCombo);
+
+    auto *sortRow = new QHBoxLayout();
+    sortRow->setSpacing(12);
+    m_sortFieldCombo = new QComboBox(w);
+    m_sortFieldCombo->addItem(L("更新时间", "Updated date"), QStringLiteral("updated_at"));
+    m_sortFieldCombo->addItem(L("创建时间", "Created date"), QStringLiteral("created_at"));
+    m_sortFieldCombo->addItem(L("标题", "Title"), QStringLiteral("title"));
+
+    m_sortOrderCombo = new QComboBox(w);
+    m_sortOrderCombo->addItem(L("降序（最新在前）", "Descending"), QStringLiteral("desc"));
+    m_sortOrderCombo->addItem(L("升序", "Ascending"), QStringLiteral("asc"));
+
+    auto *sfCol = new QVBoxLayout();
+    addField(sfCol, L("默认排序字段", "Sort field"), m_sortFieldCombo);
+    auto *soCol = new QVBoxLayout();
+    addField(soCol, L("排序方向", "Sort order"), m_sortOrderCombo);
+    sortRow->addLayout(sfCol, 1);
+    sortRow->addLayout(soCol, 1);
+    c1->addLayout(sortRow);
+
+    QVBoxLayout *c2 = nullptr;
+    root->addWidget(makeCard(L("附件与回收站", "Images & Trash"), &c2, w));
+
+    m_imageResizeCombo = new QComboBox(w);
+    m_imageResizeCombo->addItem(L("自动压缩大图 (最大 1920px)", "Always resize"), QStringLiteral("always"));
+    m_imageResizeCombo->addItem(L("保留原图不压缩", "Never resize"), QStringLiteral("never"));
+    addField(c2, L("粘贴图片压缩策略", "Resize large images"), m_imageResizeCombo);
+
+    m_trashAutoDeleteCheck = new QCheckBox(L("启动时自动永久清理过期回收站笔记", "Auto-delete expired trash"), w);
+    c2->addWidget(m_trashAutoDeleteCheck);
+
+    m_trashTtlSpin = new QSpinBox(w);
+    m_trashTtlSpin->setRange(1, 3650);
+    m_trashTtlSpin->setSuffix(L(" 天", " days"));
+    addField(c2, L("回收站保留天数", "Trash retention"), m_trashTtlSpin);
+
+    return w;
+}
+
+QWidget *SettingsDialog::buildMarkdownPage() {
+    auto *w = new QWidget();
+    auto *root = new QVBoxLayout(w);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(14);
+
+    QVBoxLayout *c1 = nullptr;
+    root->addWidget(makeCard(L("Markdown 语法与渲染扩展", "Markdown Extensions"), &c1, w));
+
+    const QList<QPair<QString, QString>> items = {
+        {"softbreaks", L("启用软换行（单个换行即折行）", "Enable soft breaks")},
+        {"typographer", L("智能排版引号与破折号 (Typographer)", "Enable typographer")},
+        {"linkify", L("自动识别纯文本链接 (Linkify)", "Enable linkify")},
+        {"katex", L("启用数学公式语法 ($ / $$)", "Enable math expressions")},
+        {"mermaid", L("启用 Mermaid 代码块标识", "Enable Mermaid blocks")},
+        {"mark", L("启用高亮语法 (==高亮==)", "Enable ==mark==")},
+        {"insert", L("启用下划线语法 (++下划线++)", "Enable ++insert++")},
+        {"sub", L("启用下标语法 (~sub~)", "Enable ~subscript~")},
+        {"sup", L("启用上标语法 (^sup^)", "Enable ^superscript^")},
+        {"footnote", L("启用脚注语法 ([^1])", "Enable footnotes")},
+        {"toc", L("启用目录语法 ([toc])", "Enable [toc]")},
+        {"deflist", L("启用定义列表 (deflist)", "Enable definition lists")},
+        {"emoji", L("启用 Emoji 短码 (:smile:)", "Enable emoji shortcodes")},
+        {"media_player", L("启用附件卡片快捷打开", "Enable attachment cards")},
+    };
+    for (const auto &pair : items) {
+        auto *cb = new QCheckBox(pair.second, w);
+        m_mdChecks.insert(pair.first, cb);
+        c1->addWidget(cb);
+    }
+    return w;
+}
+
+QWidget *SettingsDialog::buildEditorPage() {
+    auto *w = new QWidget();
+    auto *root = new QVBoxLayout(w);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(14);
+
+    QVBoxLayout *c1 = nullptr;
+    root->addWidget(makeCard(L("默认编辑视图", "Default Editor View"), &c1, w));
+
+    m_defaultModeCombo = new QComboBox(w);
+    m_defaultModeCombo->addItem(L("Markdown 分屏（左源码 + 右预览）", "Markdown Split"), QStringLiteral("split"));
+    m_defaultModeCombo->addItem(L("仅 Markdown 源码", "Markdown Editor Only"), QStringLiteral("edit"));
+    m_defaultModeCombo->addItem(L("仅预览", "Preview Only"), QStringLiteral("preview"));
+    m_defaultModeCombo->addItem(L("所见即所得富文本 (WYSIWYG)", "Rich Text (WYSIWYG)"), QStringLiteral("wysiwyg"));
+    addField(c1, L("启动时默认布局", "Default layout"), m_defaultModeCombo);
+    return w;
+}
+
+QWidget *SettingsDialog::buildEncryptionPage() {
+    auto *w = new QWidget();
+    auto *root = new QVBoxLayout(w);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(14);
+
+    QVBoxLayout *c1 = nullptr;
+    root->addWidget(makeCard(L("端到端加密管理", "End-to-End Encryption"), &c1, w));
+
+    m_e2eeStatusLabel = new QLabel(w);
+    m_e2eeStatusLabel->setWordWrap(true);
+    m_e2eeStatusLabel->setStyleSheet(QStringLiteral("font-weight: 600;"));
+    c1->addWidget(m_e2eeStatusLabel);
+
+    m_e2eePassEdit = new QLineEdit(w);
+    m_e2eePassEdit->setEchoMode(QLineEdit::Password);
+    addField(c1, L("主密码", "Master passphrase"), m_e2eePassEdit);
+
+    m_e2eeNewPassEdit = new QLineEdit(w);
+    m_e2eeNewPassEdit->setEchoMode(QLineEdit::Password);
+    m_e2eeNewPassEdit->setPlaceholderText(L("仅修改主密码时填写", "Only needed when changing passphrase"));
+    addField(c1, L("新主密码", "New passphrase"), m_e2eeNewPassEdit);
+
+    auto *btns = new QHBoxLayout();
+    auto *enableBtn = new QPushButton(L("启用加密", "Enable E2EE"), w);
+    enableBtn->setProperty("primary", true);
+    connect(enableBtn, &QPushButton::clicked, this, [this]() {
+        const QString p = m_e2eePassEdit->text();
+        if (p.length() < 6) { showFeedback(L("主密码至少 6 位", "Passphrase must be at least 6 chars"), true); return; }
+        m_client->callAsync(QStringLiteral("enable_e2ee"), {{QStringLiteral("passphrase"), p}}, [this](const JotResult &r) {
+            showFeedback(r.ok ? L("已启用端到端加密", "E2EE enabled") : r.error, !r.ok);
+            refreshE2eePanel();
+        });
+    });
+
+    auto *unlockBtn = new QPushButton(L("解锁", "Unlock"), w);
+    connect(unlockBtn, &QPushButton::clicked, this, [this]() {
+        m_client->callAsync(QStringLiteral("unlock_e2ee"), {{QStringLiteral("passphrase"), m_e2eePassEdit->text()}}, [this](const JotResult &r) {
+            showFeedback(r.ok ? L("已解锁", "Unlocked") : r.error, !r.ok);
+            refreshE2eePanel();
+        });
+    });
+
+    auto *lockBtn = new QPushButton(L("锁定", "Lock"), w);
+    connect(lockBtn, &QPushButton::clicked, this, [this]() {
+        const JotResult r = m_client->call(QStringLiteral("lock_e2ee"));
+        showFeedback(r.ok ? L("已锁定", "Locked") : r.error, !r.ok);
+        refreshE2eePanel();
+    });
+
+    auto *changeBtn = new QPushButton(L("修改主密码", "Change"), w);
+    connect(changeBtn, &QPushButton::clicked, this, [this]() {
+        m_client->callAsync(
+            QStringLiteral("change_e2ee_passphrase"),
+            {{QStringLiteral("old_passphrase"), m_e2eePassEdit->text()},
+             {QStringLiteral("new_passphrase"), m_e2eeNewPassEdit->text()}},
+            [this](const JotResult &r) {
+                showFeedback(r.ok ? L("主密码已更新", "Passphrase updated") : r.error, !r.ok);
+                refreshE2eePanel();
+            }
+        );
+    });
+
+    auto *disableBtn = new QPushButton(L("停用加密", "Disable"), w);
+    disableBtn->setProperty("danger", true);
+    connect(disableBtn, &QPushButton::clicked, this, [this]() {
+        const JotResult r = m_client->call(QStringLiteral("disable_e2ee"));
+        showFeedback(r.ok ? L("已停用加密", "E2EE disabled") : r.error, !r.ok);
+        refreshE2eePanel();
+    });
+
+    btns->addWidget(enableBtn);
+    btns->addWidget(unlockBtn);
+    btns->addWidget(lockBtn);
+    btns->addWidget(changeBtn);
+    btns->addWidget(disableBtn);
+    btns->addStretch();
+    c1->addLayout(btns);
+    return w;
+}
+
+QWidget *SettingsDialog::buildHistoryPage() {
+    auto *w = new QWidget();
+    auto *root = new QVBoxLayout(w);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(14);
+
+    QVBoxLayout *c1 = nullptr;
+    root->addWidget(makeCard(L("版本保留策略", "Revision Retention"), &c1, w));
+
+    m_revEnabledCheck = new QCheckBox(L("启用笔记修订历史自动快照", "Enable note revision history"), w);
+    c1->addWidget(m_revEnabledCheck);
+
+    m_revTtlSpin = new QSpinBox(w);
+    m_revTtlSpin->setRange(1, 3650);
+    m_revTtlSpin->setSuffix(L(" 天", " days"));
+    addField(c1, L("保留历史天数", "Keep note history for"), m_revTtlSpin);
+    return w;
+}
+
+QWidget *SettingsDialog::buildApplicationPage() {
+    auto *w = new QWidget();
+    auto *root = new QVBoxLayout(w);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(14);
+
+    QVBoxLayout *c1 = nullptr;
+    root->addWidget(makeCard(L("托盘与后台行为", "System Tray & Hotkey"), &c1, w));
+
+    m_trayCheck = new QCheckBox(L("显示系统托盘图标（关闭窗口时最小化到托盘）", "Show tray icon"), w);
+    c1->addWidget(m_trayCheck);
+
+    m_startMinCheck = new QCheckBox(L("启动时最小化到托盘", "Start application minimized in tray"), w);
+    c1->addWidget(m_startMinCheck);
+
+    m_globalHotkeyEdit = new QLineEdit(w);
+    m_globalHotkeyEdit->setPlaceholderText(QStringLiteral("Ctrl+Alt+J"));
+    addField(c1, L("全局显示 / 隐藏窗口快捷键", "Global show/hide hotkey"), m_globalHotkeyEdit,
+             L("留空表示禁用全局快捷键。", "Leave blank to disable global hotkey."));
+    return w;
+}
+
+QWidget *SettingsDialog::buildClipperPage() {
+    auto *w = new QWidget();
+    auto *root = new QVBoxLayout(w);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(14);
+
+    QVBoxLayout *c1 = nullptr;
+    root->addWidget(makeCard(L("本地 Web Clipper 服务", "Local Web Clipper Service"), &c1, w));
+
+    m_clipperStatusLabel = new QLabel(w);
+    m_clipperStatusLabel->setStyleSheet(QStringLiteral("font-weight: 600;"));
+    c1->addWidget(m_clipperStatusLabel);
+
+    m_clipperEnabledCheck = new QCheckBox(L("启用本地 Web Clipper 服务 (127.0.0.1)", "Enable Web Clipper service"), w);
+    c1->addWidget(m_clipperEnabledCheck);
+
+    m_clipperPortSpin = new QSpinBox(w);
+    m_clipperPortSpin->setRange(1024, 65535);
+    addField(c1, L("监听端口", "Port"), m_clipperPortSpin);
+
+    auto *tokWidget = new QWidget(w);
+    auto *tokRow = new QHBoxLayout(tokWidget);
+    tokRow->setContentsMargins(0, 0, 0, 0);
+    tokRow->setSpacing(6);
+    m_clipperTokenEdit = new QLineEdit(tokWidget);
+    m_clipperTokenEdit->setReadOnly(true);
+    auto *copyTokBtn = new QPushButton(L("复制", "Copy"), tokWidget);
+    connect(copyTokBtn, &QPushButton::clicked, this, [this]() {
+        QApplication::clipboard()->setText(m_clipperTokenEdit->text());
+        showFeedback(L("已复制 Clipper 令牌", "Clipper token copied"), false);
+    });
+    auto *regenBtn = new QPushButton(L("重新生成", "Regenerate"), tokWidget);
+    connect(regenBtn, &QPushButton::clicked, this, [this]() {
+        const JotResult r = m_client->call(QStringLiteral("regenerate_clipper_token"));
+        if (r.ok) {
+            m_clipperTokenEdit->setText(r.value.toString());
+            m_draft.insert(QStringLiteral("clipper_token"), r.value.toString());
+            showFeedback(L("已重新生成令牌", "Token regenerated"), false);
+        }
+    });
+    tokRow->addWidget(m_clipperTokenEdit, 1);
+    tokRow->addWidget(copyTokBtn);
+    tokRow->addWidget(regenBtn);
+    addField(c1, L("授权令牌", "Authorization token"), tokWidget);
+    return w;
+}
+
+QWidget *SettingsDialog::buildKeymapPage() {
+    auto *w = new QWidget();
+    auto *layout = new QVBoxLayout(w);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(10);
+
+    auto *topBtns = new QHBoxLayout();
+    auto *importBtn = new QPushButton(L("导入 JSON", "Import JSON"), w);
+    connect(importBtn, &QPushButton::clicked, this, [this]() {
+        const QString p = QFileDialog::getOpenFileName(this, L("导入快捷键", "Import keymap"), {}, QStringLiteral("JSON (*.json)"));
+        if (p.isEmpty()) return;
+        QFile f(p);
+        if (f.open(QIODevice::ReadOnly)) {
+            m_keymap.loadOverridesJson(QString::fromUtf8(f.readAll()));
+            populateKeymapTable();
+            showFeedback(L("已导入快捷键配置", "Keymap imported"), false);
+        }
+    });
+    auto *exportBtn = new QPushButton(L("导出 JSON", "Export JSON"), w);
+    connect(exportBtn, &QPushButton::clicked, this, [this]() {
+        const QString p = QFileDialog::getSaveFileName(this, L("导出快捷键", "Export keymap"), QStringLiteral("jotlite-keymap.json"), QStringLiteral("JSON (*.json)"));
+        if (p.isEmpty()) return;
+        QFile f(p);
+        if (f.open(QIODevice::WriteOnly)) {
+            f.write(m_keymap.exportOverridesJson().toUtf8());
+            showFeedback(L("已导出快捷键配置", "Keymap exported"), false);
+        }
+    });
+    auto *resetBtn = new QPushButton(L("全部恢复默认", "Reset all"), w);
+    connect(resetBtn, &QPushButton::clicked, this, [this]() {
+        m_keymap.resetAll();
+        populateKeymapTable();
+    });
+    topBtns->addWidget(importBtn);
+    topBtns->addWidget(exportBtn);
+    topBtns->addStretch();
+    topBtns->addWidget(resetBtn);
+    layout->addLayout(topBtns);
+
+    m_keymapTable = new QTableWidget(0, 2, w);
+    m_keymapTable->setMinimumHeight(380);
+    m_keymapTable->setHorizontalHeaderLabels({L("功能", "Command"), L("快捷键（点击录制）", "Shortcut")});
+    m_keymapTable->horizontalHeader()->setSectionResizeMode(0, QHeaderView::Stretch);
+    m_keymapTable->horizontalHeader()->setSectionResizeMode(1, QHeaderView::Fixed);
+    m_keymapTable->setColumnWidth(1, 180);
+    m_keymapTable->verticalHeader()->setVisible(false);
+    layout->addWidget(m_keymapTable, 1);
+    return w;
+}
+
+QWidget *SettingsDialog::buildMaintenancePage() {
+    auto *w = new QWidget();
+    auto *root = new QVBoxLayout(w);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(14);
+
+    QVBoxLayout *c1 = nullptr;
+    root->addWidget(makeCard(L("本地数据与清理", "Data Directory & Pruning"), &c1, w));
+
+    const JotResult dirRes = m_client->call(QStringLiteral("get_app_data_dir"));
+    auto *dirEdit = new QLineEdit(dirRes.value.toString(), w);
+    dirEdit->setReadOnly(true);
+    addField(c1, L("本地数据目录", "Profile directory"), dirEdit);
+
+    auto *row = new QHBoxLayout();
+    row->setSpacing(8);
+    auto *openDir = new QPushButton(L("打开数据目录", "Open folder"), w);
+    connect(openDir, &QPushButton::clicked, this, [this]() {
+        m_client->call(QStringLiteral("open_app_data_dir"));
+    });
+    auto *diagBtn = new QPushButton(L("同步诊断", "Sync diagnostics"), w);
+    connect(diagBtn, &QPushButton::clicked, this, [this]() {
+        SyncStatusDialog dlg(m_client, this);
+        dlg.exec();
+    });
+    auto *pruneTrashBtn = new QPushButton(L("清理过期回收站", "Prune trash"), w);
+    connect(pruneTrashBtn, &QPushButton::clicked, this, [this]() {
+        const JotResult r = m_client->call(QStringLiteral("prune_trash_now"), {{QStringLiteral("ttl_days"), m_trashTtlSpin->value()}});
+        showFeedback(r.ok ? L("已清理回收站条目数: ", "Pruned trash items: ") + QString::number(r.value.toInt()) : r.error, !r.ok);
+    });
+    auto *pruneRevBtn = new QPushButton(L("清理过期历史", "Prune revisions"), w);
+    connect(pruneRevBtn, &QPushButton::clicked, this, [this]() {
+        const JotResult r = m_client->call(QStringLiteral("prune_revisions_now"), {{QStringLiteral("ttl_days"), m_revTtlSpin->value()}});
+        showFeedback(r.ok ? L("已清理历史条目数: ", "Pruned revisions: ") + QString::number(r.value.toInt()) : r.error, !r.ok);
+    });
+    row->addWidget(openDir);
+    row->addWidget(diagBtn);
+    row->addWidget(pruneTrashBtn);
+    row->addWidget(pruneRevBtn);
+    row->addStretch();
+    c1->addLayout(row);
+    return w;
+}
+
+void SettingsDialog::loadFromDraft() {
+    auto setCombo = [](QComboBox *c, const QVariant &val) {
+        const int idx = c->findData(val);
+        if (idx >= 0) c->setCurrentIndex(idx);
+    };
+
+    setCombo(m_langCombo, m_draft.value(QStringLiteral("language")).toString(QStringLiteral("zh-CN")));
+    setCombo(m_dateFmtCombo, m_draft.value(QStringLiteral("date_format")).toString(QStringLiteral("YYYY/MM/DD")));
+    setCombo(m_timeFmtCombo, m_draft.value(QStringLiteral("time_format")).toString(QStringLiteral("HH:mm")));
+    setCombo(m_pdfSizeCombo, m_draft.value(QStringLiteral("pdf_page_size")).toString(QStringLiteral("A4")));
+    m_extEditorPath->setText(m_draft.value(QStringLiteral("external_editor_path")).toString());
+    m_extEditorArgs->setText(m_draft.value(QStringLiteral("external_editor_args")).toString());
+
+    QString target = m_draft.value(QStringLiteral("sync_target")).toString();
+    if (target.isEmpty() && !m_draft.value(QStringLiteral("server_url")).toString().trimmed().isEmpty()) {
+        target = QStringLiteral("jot_server");
+    }
+    if (target.isEmpty()) target = QStringLiteral("none");
+    setCombo(m_syncTargetCombo, target);
+    setCombo(m_syncIntervalCombo, m_draft.value(QStringLiteral("sync_interval_secs")).toInt(300));
+    m_serverUrlEdit->setText(m_draft.value(QStringLiteral("server_url")).toString());
+    m_emailEdit->setText(m_draft.value(QStringLiteral("email")).toString());
+    m_serverPassEdit->setText(m_draft.value(QStringLiteral("server_password")).toString());
+
+    const QString authMode = m_draft.value(QStringLiteral("server_auth_mode")).toString(QStringLiteral("password"));
+    m_authTabs->setCurrentIndex(authMode == QStringLiteral("oidc") ? 1 : 0);
+    const QString tok = m_draft.value(QStringLiteral("auth_token")).toString();
+    m_oidcStatusLabel->setText(
+        tok.isEmpty() ? L("尚未通过 OIDC / SSO 登录", "Not signed in via OIDC / SSO")
+                      : L("已登录：", "Logged in: ") + m_draft.value(QStringLiteral("email")).toString()
+    );
+
+    m_webdavUrlEdit->setText(m_draft.value(QStringLiteral("webdav_url")).toString());
+    m_webdavUserEdit->setText(m_draft.value(QStringLiteral("webdav_username")).toString());
+    m_webdavPassEdit->setText(m_draft.value(QStringLiteral("webdav_password")).toString());
+    m_ignoreTlsCheck->setChecked(m_draft.value(QStringLiteral("sync_ignore_tls_errors")).toBool(false));
+    m_proxyUrlEdit->setText(m_draft.value(QStringLiteral("sync_proxy_url")).toString());
+    m_timeoutSpin->setValue(m_draft.value(QStringLiteral("sync_timeout_secs")).toInt(60));
+    m_concurrencySpin->setValue(m_draft.value(QStringLiteral("sync_max_concurrent")).toInt(5));
+    m_failsafeCheck->setChecked(m_draft.value(QStringLiteral("sync_fail_safe")).toBool(true));
+
+    setCombo(m_themeCombo, m_draft.value(QStringLiteral("theme")).toString(QStringLiteral("light")));
+    setCombo(m_preferredDarkCombo, m_draft.value(QStringLiteral("preferred_dark_theme")).toString(QStringLiteral("dark")));
+    m_fontSizeSpin->setValue(m_draft.value(QStringLiteral("editor_font_size")).toInt(14));
+    m_editorFontEdit->setText(m_draft.value(QStringLiteral("editor_monospace_font")).toString());
+
+    setCombo(m_densityCombo, m_draft.value(QStringLiteral("note_list_density")).toString(QStringLiteral("compact")));
+    setCombo(m_sortFieldCombo, m_draft.value(QStringLiteral("default_sort_field")).toString(QStringLiteral("updated_at")));
+    setCombo(m_sortOrderCombo, m_draft.value(QStringLiteral("default_sort_order")).toString(QStringLiteral("desc")));
+    setCombo(m_imageResizeCombo, m_draft.value(QStringLiteral("image_resize_mode")).toString(QStringLiteral("always")));
+    m_trashAutoDeleteCheck->setChecked(m_draft.value(QStringLiteral("trash_auto_delete")).toBool(true));
+    m_trashTtlSpin->setValue(m_draft.value(QStringLiteral("trash_ttl_days")).toInt(90));
+
+    const QJsonObject md = m_draft.value(QStringLiteral("markdown")).toObject();
+    for (auto it = m_mdChecks.constBegin(); it != m_mdChecks.constEnd(); ++it) {
+        it.value()->setChecked(md.value(it.key()).toBool(true));
+    }
+
+    setCombo(m_defaultModeCombo, m_draft.value(QStringLiteral("default_editor_mode")).toString(QStringLiteral("split")));
+    m_revEnabledCheck->setChecked(m_draft.value(QStringLiteral("revision_enabled")).toBool(true));
+    m_revTtlSpin->setValue(m_draft.value(QStringLiteral("revision_ttl_days")).toInt(90));
+
+    m_trayCheck->setChecked(m_draft.value(QStringLiteral("show_tray_icon")).toBool(false));
+    m_startMinCheck->setChecked(m_draft.value(QStringLiteral("start_minimized")).toBool(false));
+    m_globalHotkeyEdit->setText(m_draft.value(QStringLiteral("global_hotkey")).toString());
+
+    m_clipperEnabledCheck->setChecked(m_draft.value(QStringLiteral("clipper_enabled")).toBool(false));
+    m_clipperPortSpin->setValue(m_draft.value(QStringLiteral("clipper_port")).toInt(41184));
+    m_clipperTokenEdit->setText(m_draft.value(QStringLiteral("clipper_token")).toString());
+
+    m_keymap.loadOverridesJson(m_draft.value(QStringLiteral("keymap_overrides")).toString());
+    populateKeymapTable();
+
+    refreshSyncVisibility();
+    refreshE2eePanel();
+    refreshClipperPanel();
+}
+
+QJsonObject SettingsDialog::collectDraft() const {
+    QJsonObject s = m_draft;
+    s.insert(QStringLiteral("language"), m_langCombo->currentData().toString());
+    s.insert(QStringLiteral("date_format"), m_dateFmtCombo->currentData().toString());
+    s.insert(QStringLiteral("time_format"), m_timeFmtCombo->currentData().toString());
+    s.insert(QStringLiteral("pdf_page_size"), m_pdfSizeCombo->currentData().toString());
+    s.insert(QStringLiteral("external_editor_path"), m_extEditorPath->text().trimmed());
+    s.insert(QStringLiteral("external_editor_args"), m_extEditorArgs->text().trimmed());
+
+    s.insert(QStringLiteral("sync_target"), m_syncTargetCombo->currentData().toString());
+    s.insert(QStringLiteral("sync_interval_secs"), m_syncIntervalCombo->currentData().toInt());
+    s.insert(QStringLiteral("server_url"), m_serverUrlEdit->text().trimmed());
+    s.insert(QStringLiteral("server_auth_mode"), m_authTabs->currentIndex() == 1 ? QStringLiteral("oidc") : QStringLiteral("password"));
+    s.insert(QStringLiteral("email"), m_emailEdit->text().trimmed());
+    s.insert(QStringLiteral("server_password"), m_serverPassEdit->text());
+    s.insert(QStringLiteral("webdav_url"), m_webdavUrlEdit->text().trimmed());
+    s.insert(QStringLiteral("webdav_username"), m_webdavUserEdit->text().trimmed());
+    s.insert(QStringLiteral("webdav_password"), m_webdavPassEdit->text());
+    s.insert(QStringLiteral("sync_ignore_tls_errors"), m_ignoreTlsCheck->isChecked());
+    s.insert(QStringLiteral("sync_proxy_url"), m_proxyUrlEdit->text().trimmed());
+    s.insert(QStringLiteral("sync_timeout_secs"), m_timeoutSpin->value());
+    s.insert(QStringLiteral("sync_max_concurrent"), m_concurrencySpin->value());
+    s.insert(QStringLiteral("sync_fail_safe"), m_failsafeCheck->isChecked());
+
+    s.insert(QStringLiteral("theme"), m_themeCombo->currentData().toString());
+    s.insert(QStringLiteral("preferred_dark_theme"), m_preferredDarkCombo->currentData().toString());
+    s.insert(QStringLiteral("editor_font_size"), m_fontSizeSpin->value());
+    s.insert(QStringLiteral("editor_monospace_font"), m_editorFontEdit->text().trimmed());
+
+    s.insert(QStringLiteral("note_list_density"), m_densityCombo->currentData().toString());
+    s.insert(QStringLiteral("default_sort_field"), m_sortFieldCombo->currentData().toString());
+    s.insert(QStringLiteral("default_sort_order"), m_sortOrderCombo->currentData().toString());
+    s.insert(QStringLiteral("image_resize_mode"), m_imageResizeCombo->currentData().toString());
+    s.insert(QStringLiteral("trash_auto_delete"), m_trashAutoDeleteCheck->isChecked());
+    s.insert(QStringLiteral("trash_ttl_days"), m_trashTtlSpin->value());
+
+    QJsonObject md;
+    for (auto it = m_mdChecks.constBegin(); it != m_mdChecks.constEnd(); ++it) {
+        md.insert(it.key(), it.value()->isChecked());
+    }
+    s.insert(QStringLiteral("markdown"), md);
+
+    s.insert(QStringLiteral("default_editor_mode"), m_defaultModeCombo->currentData().toString());
+    s.insert(QStringLiteral("revision_enabled"), m_revEnabledCheck->isChecked());
+    s.insert(QStringLiteral("revision_ttl_days"), m_revTtlSpin->value());
+
+    s.insert(QStringLiteral("show_tray_icon"), m_trayCheck->isChecked());
+    s.insert(QStringLiteral("start_minimized"), m_startMinCheck->isChecked());
+    s.insert(QStringLiteral("global_hotkey"), m_globalHotkeyEdit->text().trimmed());
+
+    s.insert(QStringLiteral("clipper_enabled"), m_clipperEnabledCheck->isChecked());
+    s.insert(QStringLiteral("clipper_port"), m_clipperPortSpin->value());
+    s.insert(QStringLiteral("clipper_token"), m_clipperTokenEdit->text().trimmed());
+    s.insert(QStringLiteral("keymap_overrides"), m_keymap.exportOverridesJson());
+    return s;
+}
+
+void SettingsDialog::refreshSyncVisibility() {
+    const QString t = m_syncTargetCombo->currentData().toString();
+    m_jotServerBox->setVisible(t == QStringLiteral("jot_server"));
+    m_webdavBox->setVisible(t == QStringLiteral("webdav"));
+}
+
+void SettingsDialog::refreshE2eePanel() {
+    const JotResult r = m_client->call(QStringLiteral("e2ee_status"));
+    if (!r.ok) return;
+    const QJsonObject o = r.value.toObject();
+    const bool enabled = o.value(QStringLiteral("enabled")).toBool();
+    const bool unlocked = o.value(QStringLiteral("unlocked")).toBool();
+    if (!enabled) {
+        m_e2eeStatusLabel->setText(L("当前状态：未启用端到端加密", "Status: E2EE disabled"));
+    } else if (unlocked) {
+        m_e2eeStatusLabel->setText(L("当前状态：已启用并已解锁", "Status: Enabled & unlocked"));
+    } else {
+        m_e2eeStatusLabel->setText(L("当前状态：已启用但已锁定，请输入主密码解锁", "Status: Enabled & locked"));
+    }
+}
+
+void SettingsDialog::refreshClipperPanel() {
+    const JotResult r = m_client->call(QStringLiteral("clipper_status"));
+    if (!r.ok) return;
+    const QJsonObject o = r.value.toObject();
+    const bool running = o.value(QStringLiteral("running")).toBool();
+    const int port = o.value(QStringLiteral("port")).toInt(41184);
+    const QString err = o.value(QStringLiteral("error")).toString();
+    if (running) {
+        m_clipperStatusLabel->setText(L("运行中：127.0.0.1:", "Running: 127.0.0.1:") + QString::number(port));
+    } else if (!err.isEmpty()) {
+        m_clipperStatusLabel->setText(err);
+    } else {
+        m_clipperStatusLabel->setText(L("未运行", "Stopped"));
+    }
+}
+
+void SettingsDialog::populateKeymapTable() {
+    const auto entries = KeymapManager::defaults();
+    m_keymapTable->setRowCount(entries.size());
+    for (int i = 0; i < entries.size(); ++i) {
+        const auto &e = entries[i];
+        auto *lblItem = new QTableWidgetItem(I18n::instance().isEnglish() ? e.labelEn : e.labelZh);
+        lblItem->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        m_keymapTable->setItem(i, 0, lblItem);
+
+        auto *seqEdit = new QKeySequenceEdit(m_keymap.keySequenceFor(e.id), m_keymapTable);
+        connect(seqEdit, &QKeySequenceEdit::editingFinished, this, [this, id = e.id, seqEdit]() {
+            const QString acc = seqEdit->keySequence().toString(QKeySequence::PortableText);
+            const QString conflict = m_keymap.findConflict(id, acc);
+            if (!conflict.isEmpty()) {
+                showFeedback(L("快捷键冲突，已被占用：", "Shortcut conflict with: ") + conflict, true);
+                seqEdit->setKeySequence(m_keymap.keySequenceFor(id));
+                return;
+            }
+            clearFeedback();
+            m_keymap.setOverride(id, acc);
+        });
+        m_keymapTable->setCellWidget(i, 1, seqEdit);
+    }
+}
+
+bool SettingsDialog::isValidHttpUrl(const QString &url) {
+    const QUrl u(url.trimmed());
+    const QString scheme = u.scheme().toLower();
+    return u.isValid() && (scheme == QStringLiteral("http") || scheme == QStringLiteral("https")) && !u.host().isEmpty();
+}
+
+void SettingsDialog::showFeedback(const QString &msg, bool isError) {
+    m_feedbackLabel->setText(msg);
+    m_feedbackBar->setStyleSheet(
+        isError ? QStringLiteral("background: rgba(208,7,7,0.12); color: #d00707; border-bottom: 1px solid rgba(208,7,7,0.3);")
+                : QStringLiteral("background: rgba(27,127,55,0.12); color: #1b7f37; border-bottom: 1px solid rgba(27,127,55,0.3);")
+    );
+    m_feedbackBar->setVisible(true);
+}
+
+void SettingsDialog::clearFeedback() {
+    m_feedbackBar->setVisible(false);
+    m_feedbackLabel->clear();
+}
+
+void SettingsDialog::handleCheckSyncConfig() {
+    clearFeedback();
+    const QJsonObject draft = collectDraft();
+    const QString target = draft.value(QStringLiteral("sync_target")).toString();
+    if (target == QStringLiteral("jot_server") && !isValidHttpUrl(m_serverUrlEdit->text())) {
+        showFeedback(L("请输入有效的服务器地址（需以 http:// 或 https:// 开头）", "Enter a valid http(s):// server URL"), true);
+        return;
+    }
+    if (target == QStringLiteral("webdav") && !isValidHttpUrl(m_webdavUrlEdit->text())) {
+        showFeedback(L("请输入有效的 WebDAV 地址（需以 http:// 或 https:// 开头）", "Enter a valid http(s):// WebDAV URL"), true);
+        return;
+    }
+    showFeedback(L("正在测试同步连接…", "Testing sync connection…"), false);
+    m_client->callAsync(QStringLiteral("check_sync_config"), {{QStringLiteral("settings"), draft}}, [this](const JotResult &r) {
+        showFeedback(r.ok ? r.value.toString() : r.error, !r.ok);
+    });
+}
+
+void SettingsDialog::handleStartOidcLogin() {
+    clearFeedback();
+    const QString url = m_serverUrlEdit->text().trimmed();
+    if (!isValidHttpUrl(url)) {
+        showFeedback(L("请先填写有效的服务器地址（需以 http:// 或 https:// 开头）", "Enter a valid http(s):// server URL first"), true);
+        return;
+    }
+    showFeedback(L("正在发起 OIDC / SSO 登录…", "Starting OIDC / SSO login…"), false);
+    m_client->callAsync(QStringLiteral("oidc_start_login"), {{QStringLiteral("server_url"), url}}, [this, url](const JotResult &r) {
+        if (!r.ok) {
+            showFeedback(r.error, true);
+            return;
+        }
+        const QJsonObject o = r.value.toObject();
+        m_pendingOidcFlowId = o.value(QStringLiteral("flow_id")).toString();
+        m_pendingOidcServerUrl = url;
+        const QString authUrl = o.value(QStringLiteral("authorize_url")).toString();
+        if (!authUrl.isEmpty()) {
+            m_client->call(QStringLiteral("open_external_url"), {{QStringLiteral("url"), authUrl}});
+        }
+        m_oidcPollTimer->start();
+        showFeedback(L("已打开浏览器，请在浏览器中完成登录…", "Browser opened, waiting for sign-in…"), false);
+    });
+}
+
+void SettingsDialog::handleOidcLogout() {
+    m_oidcPollTimer->stop();
+    m_client->callAsync(QStringLiteral("logout"), {}, [this](const JotResult &r) {
+        if (!r.ok) {
+            showFeedback(r.error, true);
+            return;
+        }
+        m_draft.insert(QStringLiteral("auth_token"), QString());
+        m_oidcStatusLabel->setText(L("尚未通过 OIDC / SSO 登录", "Not signed in via OIDC / SSO"));
+        showFeedback(L("已退出登录", "Signed out"), false);
+    });
+}
+
+void SettingsDialog::handleSave(bool closeAfter) {
+    clearFeedback();
+    const QJsonObject next = collectDraft();
+    const JotResult res = m_client->call(QStringLiteral("set_settings"), {{QStringLiteral("settings"), next}});
+    if (!res.ok) {
+        showFeedback(res.error, true);
+        return;
+    }
+    m_draft = res.value.toObject();
+    m_savedSettings = m_draft;
+    m_wasSaved = true;
+    emit settingsApplied(m_savedSettings);
+    refreshClipperPanel();
+    if (closeAfter) {
+        accept();
+    } else {
+        showFeedback(L("设置已保存", "Settings saved"), false);
+    }
+}

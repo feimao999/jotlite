@@ -1,0 +1,195 @@
+#include <QBuffer>
+#include <QDir>
+#include <QImage>
+#include <QTemporaryDir>
+#include <QtTest/QtTest>
+
+#include "MainWindow.h"
+#include "core/DateFormatter.h"
+#include "core/JotClient.h"
+#include "core/KeymapManager.h"
+#include "core/ThemeManager.h"
+#include "dialogs/SettingsDialog.h"
+#include "widgets/JotTextDocument.h"
+#include "widgets/MarkdownHighlighter.h"
+#include "widgets/WysiwygEditor.h"
+
+class NativeCoreTests : public QObject {
+    Q_OBJECT
+private slots:
+    void testThemePalettesAndStylesheets() {
+        for (const QString &id : ThemeManager::allThemeIds()) {
+            const ThemePalette p = ThemeManager::paletteFor(id);
+            QVERIFY(!p.bg.isEmpty());
+            QVERIFY(!p.fg.isEmpty());
+            const QString qss = ThemeManager::buildAppStyleSheet(p, 13);
+            QVERIFY(qss.contains(QStringLiteral("QMainWindow")));
+            const QString docCss = ThemeManager::buildDocumentCss(p, 14);
+            QVERIFY(docCss.contains(QStringLiteral("blockquote")));
+        }
+    }
+
+    void testKeymapConflictAndJsonRoundtrip() {
+        KeymapManager km;
+        QCOMPARE(km.acceleratorFor(QStringLiteral("newNote")), QStringLiteral("Ctrl+N"));
+        QCOMPARE(km.findConflict(QStringLiteral("newTodo"), QStringLiteral("Ctrl+N")), QStringLiteral("newNote"));
+        km.setOverride(QStringLiteral("newTodo"), QStringLiteral("Ctrl+Shift+T"));
+        const QString json = km.exportOverridesJson();
+
+        KeymapManager km2;
+        km2.loadOverridesJson(json);
+        QCOMPARE(km2.acceleratorFor(QStringLiteral("newTodo")), QStringLiteral("Ctrl+Shift+T"));
+    }
+
+    void testDateFormatting() {
+        const qint64 ts = 1766541600000LL;
+        QVERIFY(!DateFormatter::formatDate(ts, QStringLiteral("YYYY/MM/DD")).isEmpty());
+        QVERIFY(!DateFormatter::formatDateTime(ts, QStringLiteral("DD/MM/YYYY"), QStringLiteral("HH:mm")).isEmpty());
+    }
+
+    void testJotClientWysiwygRoundtripAndOptionalScreenshots() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        JotClient client;
+        QString err;
+        QVERIFY2(client.open(dir.path(), &err), qPrintable(err));
+
+        // 1. Binary image attachment & JotTextDocument resource load
+        QImage sampleImg(64, 32, QImage::Format_ARGB32);
+        sampleImg.fill(QColor("#2d6bdf"));
+        QByteArray png;
+        QBuffer buf(&png);
+        buf.open(QIODevice::WriteOnly);
+        QVERIFY(sampleImg.save(&buf, "PNG"));
+
+        const JotResult att = client.call(QStringLiteral("attach_bytes"), {
+            {QStringLiteral("filename"), QStringLiteral("banner.png")},
+            {QStringLiteral("mime"), QStringLiteral("image/png")},
+            {QStringLiteral("data_base64"), QString::fromLatin1(png.toBase64())},
+        });
+        QVERIFY2(att.ok, qPrintable(att.error));
+        const QString rid = att.value.toObject().value(QStringLiteral("id")).toString();
+
+        JotTextDocument doc(&client);
+        MarkdownHighlighter hl(&doc);
+        hl.setTheme(ThemeManager::paletteFor(QStringLiteral("dark")));
+        doc.setHtml(QStringLiteral("<p><img src=\"jot://%1\"/></p>").arg(rid));
+        const QVariant res = doc.resource(QTextDocument::ImageResource, QUrl(QStringLiteral("jot://") + rid));
+        QVERIFY(!res.isNull());
+        QCOMPARE(res.value<QImage>().width(), 64);
+
+        // 2. Native WYSIWYG editor load & exportMarkdown round-trip
+        WysiwygEditor wysiwyg(&client);
+        wysiwyg.setThemeAndStyle(ThemeManager::paletteFor(QStringLiteral("light")), 14);
+        const QString srcMd = QStringLiteral("# 标题一\n\n这是 **粗体** 和 *斜体* 以及 ==高亮==。\n\n![banner.png](:/%1)\n\n- [x] 已完成任务\n- [ ] 待办任务").arg(rid);
+        wysiwyg.loadFromMarkdown(srcMd);
+        const QString exported = wysiwyg.exportMarkdown();
+        QVERIFY2(exported.contains(QStringLiteral("# 标题一")), qPrintable(exported));
+        QVERIFY2(exported.contains(QStringLiteral("**粗体**")), qPrintable(exported));
+        QVERIFY2(exported.contains(QStringLiteral("==高亮==")), qPrintable(exported));
+        QVERIFY2(exported.contains(QStringLiteral(":/") + rid), qPrintable(exported));
+        QVERIFY2(exported.contains(QStringLiteral("- [x] 已完成任务")), qPrintable(exported));
+        QVERIFY2(exported.contains(QStringLiteral("- [ ] 待办任务")), qPrintable(exported));
+
+        // 3. Seed realistic Joplin-like folders, todos, notes, tags & render screenshots
+        const JotResult foldersRes = client.call(QStringLiteral("list_folders"));
+        const QString folderId = foldersRes.value.toArray().first().toObject().value(QStringLiteral("id")).toString();
+        const JotResult subFolder = client.call(QStringLiteral("create_folder"), {
+            {QStringLiteral("title"), QStringLiteral("工作笔记")},
+            {QStringLiteral("parent_id"), folderId},
+        });
+        Q_UNUSED(subFolder);
+        const JotResult todoNote = client.call(QStringLiteral("create_todo"), {
+            {QStringLiteral("parent_id"), folderId},
+            {QStringLiteral("title"), QStringLiteral("Differential backup")},
+            {QStringLiteral("body"), srcMd},
+        });
+        const QString todoId = todoNote.value.toObject().value(QStringLiteral("id")).toString();
+        client.call(QStringLiteral("add_tag_to_note"), {
+            {QStringLiteral("note_id"), todoId},
+            {QStringLiteral("title"), QStringLiteral("备份")},
+        });
+        client.call(QStringLiteral("add_tag_to_note"), {
+            {QStringLiteral("note_id"), todoId},
+            {QStringLiteral("title"), QStringLiteral("重要")},
+        });
+        const JotResult doneTodo = client.call(QStringLiteral("create_todo"), {
+            {QStringLiteral("parent_id"), folderId},
+            {QStringLiteral("title"), QStringLiteral("generalization")},
+            {QStringLiteral("body"), QStringLiteral("Completed task example")},
+        });
+        client.call(QStringLiteral("toggle_todo_completed"), {
+            {QStringLiteral("id"), doneTodo.value.toObject().value(QStringLiteral("id")).toString()},
+        });
+        // Re-touch Differential backup with bilingual text so screenshot verifies left/right/WYSIWYG font parity
+        const QString previewMd =
+            QStringLiteral("One Last You\n\nVery end of eternity永恒时光的尽头\n\n"
+                           "The final day has come to an end, it's gone for good最后一天一去不返\n\n") + srcMd;
+        client.call(QStringLiteral("save_note"), {
+            {QStringLiteral("id"), todoId},
+            {QStringLiteral("body"), previewMd},
+        });
+
+        qApp->setWindowIcon(QIcon(QStringLiteral(":/icon.png")));
+        MainWindow win(&client);
+        win.resize(1240, 780);
+        win.show();
+        QTest::qWait(180);
+
+        const QString shotDir = qEnvironmentVariable("JOTLITE_SHOT_DIR").trimmed();
+        if (!shotDir.isEmpty()) {
+            QDir().mkpath(shotDir);
+            win.grab().save(QDir(shotDir).filePath(QStringLiteral("qt_v2_light_split.png")));
+
+            // Switch to WYSIWYG Rich Text mode
+            for (QAction *a : win.findChildren<QAction *>()) {
+                if (a->text().contains(QStringLiteral("WYSIWYG"))) {
+                    a->trigger();
+                    break;
+                }
+            }
+            QTest::qWait(150);
+            win.grab().save(QDir(shotDir).filePath(QStringLiteral("qt_v2_wysiwyg.png")));
+
+            // Switch to Dark theme in Split mode
+            for (QAction *a : win.findChildren<QAction *>()) {
+                if (a->text().contains(QStringLiteral("分屏"))) {
+                    a->trigger();
+                    break;
+                }
+            }
+            for (QAction *a : win.findChildren<QAction *>()) {
+                if (a->text().contains(QStringLiteral("深色 (Dark)"))) {
+                    a->trigger();
+                    break;
+                }
+            }
+            QTest::qWait(180);
+            win.grab().save(QDir(shotDir).filePath(QStringLiteral("qt_v2_dark_split.png")));
+
+            // Switch back to Light and capture SettingsDialog on Sync tab
+            for (QAction *a : win.findChildren<QAction *>()) {
+                if (a->text().contains(QStringLiteral("浅色 (Light)"))) {
+                    a->trigger();
+                    break;
+                }
+            }
+            QTest::qWait(120);
+            const JotResult sRes = client.call(QStringLiteral("get_settings"));
+            SettingsDialog dlg(&client, sRes.value.toObject(), &win);
+            dlg.show();
+            if (auto *list = dlg.findChild<QListWidget *>()) {
+                list->setCurrentRow(1); // Sync tab
+            }
+            QTest::qWait(120);
+            dlg.grab().save(QDir(shotDir).filePath(QStringLiteral("qt_v2_settings_sync.png")));
+            dlg.close();
+        }
+        win.close();
+        client.close();
+    }
+};
+
+QTEST_MAIN(NativeCoreTests)
+#include "test_native_core.moc"

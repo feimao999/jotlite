@@ -1,0 +1,540 @@
+#include "SidebarWidget.h"
+
+#include <QHBoxLayout>
+#include <QMenu>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QScrollBar>
+#include <QStyledItemDelegate>
+#include <QVBoxLayout>
+
+#include "core/I18n.h"
+#include "core/IconProvider.h"
+
+namespace {
+constexpr int RoleKind = Qt::UserRole + 1;
+constexpr int RoleId = Qt::UserRole + 2;
+constexpr int RoleTitle = Qt::UserRole + 3;
+constexpr int RoleCount = Qt::UserRole + 4;
+constexpr int RoleShowCount = Qt::UserRole + 5;
+constexpr int RoleIcon = Qt::UserRole + 6;
+constexpr int RoleDepth = Qt::UserRole + 7;
+constexpr int RoleExpandable = Qt::UserRole + 8;
+constexpr int RoleExpanded = Qt::UserRole + 9;
+constexpr int RoleHasPlusBtn = Qt::UserRole + 10;
+constexpr int RoleHasCollapseBtn = Qt::UserRole + 11;
+
+// Unified Joplin FolderAndTagList delegate: exact Joplin Desktop order —
+// Notebooks header ([collapse-all] [+]) → All Notes → To-dos → nested folders →
+// collapsible Tags → tags → Conflicts → Trash in ONE continuous scroll list.
+class UnifiedSidebarDelegate : public QStyledItemDelegate {
+public:
+    explicit UnifiedSidebarDelegate(QObject *parent = nullptr) : QStyledItemDelegate(parent) {}
+    ThemePalette palette = ThemeManager::paletteFor(QStringLiteral("light"));
+
+    static QRect plusButtonRect(const QRect &rowRect) {
+        return QRect(rowRect.right() - 28, rowRect.top() + 3, 24, 24);
+    }
+    static QRect collapseAllButtonRect(const QRect &rowRect) {
+        return QRect(rowRect.right() - 54, rowRect.top() + 3, 24, 24);
+    }
+
+    QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &index) const override {
+        const QString kind = index.data(RoleKind).toString();
+        if (kind == QStringLiteral("spacer")) {
+            return QSize(160, 10);
+        }
+        return QSize(160, 30);
+    }
+
+    void paint(QPainter *p, const QStyleOptionViewItem &opt, const QModelIndex &index) const override {
+        p->save();
+        p->setRenderHint(QPainter::Antialiasing, true);
+
+        const QRect r = opt.rect;
+        const QString kind = index.data(RoleKind).toString();
+        if (kind == QStringLiteral("spacer")) {
+            p->fillRect(r, QColor(palette.bgSidebar));
+            p->restore();
+            return;
+        }
+
+        const bool isHeader = (kind == QStringLiteral("header_notebooks") || kind == QStringLiteral("header_tags"));
+        const bool selected = !isHeader && (opt.state & QStyle::State_Selected);
+        const bool hovered = opt.state & QStyle::State_MouseOver;
+
+        if (selected) {
+            p->fillRect(r, QColor(palette.bgSidebarActive));
+        } else if (hovered) {
+            p->fillRect(r, QColor(palette.bgSidebarHover));
+        } else {
+            p->fillRect(r, QColor(palette.bgSidebar));
+        }
+
+        const int depth = index.data(RoleDepth).toInt();
+        const bool expandable = index.data(RoleExpandable).toBool();
+        const bool expanded = index.data(RoleExpanded).toBool();
+        const QString iconName = index.data(RoleIcon).toString();
+        const QString title = index.data(RoleTitle).toString();
+        const bool showCount = index.data(RoleShowCount).toBool();
+        const int count = index.data(RoleCount).toInt();
+        const bool hasPlus = index.data(RoleHasPlusBtn).toBool();
+        const bool hasCollapseAll = index.data(RoleHasCollapseBtn).toBool();
+
+        int x = r.left() + 10 + depth * 16;
+
+        // Expand/collapse chevron for parent folders & collapsible Tags header
+        if (expandable) {
+            const QIcon chev = IconProvider::icon(
+                expanded ? QStringLiteral("chevron-down") : QStringLiteral("chevron-right"),
+                QColor(palette.fgSidebarMuted),
+                11
+            );
+            chev.paint(p, QRect(x, r.top() + 9, 12, 12));
+            x += 16;
+        } else if (kind == QStringLiteral("folder") || kind == QStringLiteral("tag") ||
+                   kind == QStringLiteral("all") || kind == QStringLiteral("todos")) {
+            x += 16;
+        }
+
+        // Leading Joplin monochrome icon
+        if (!iconName.isEmpty()) {
+            QColor iconCol = isHeader ? QColor(palette.fgSidebar)
+                           : (kind == QStringLiteral("conflicts")) ? QColor(palette.warning)
+                                                                   : QColor(palette.fgSidebarMuted);
+            if (selected) iconCol = QColor(palette.fgSidebar);
+            const QIcon ic = IconProvider::icon(iconName, iconCol, 14);
+            ic.paint(p, QRect(x, r.top() + 8, 14, 14));
+            x += 22;
+        }
+
+        // Title text
+        QFont f = opt.font;
+        f.setPixelSize(13);
+        f.setWeight(isHeader ? QFont::Bold : QFont::Normal);
+        p->setFont(f);
+
+        QColor titleCol(palette.fgSidebar);
+        if (!selected && !isHeader) {
+            titleCol.setAlphaF(0.84);
+        }
+        p->setPen(titleCol);
+
+        const int rightEdge = hasCollapseAll ? (r.right() - 58)
+                            : hasPlus        ? (r.right() - 32)
+                                             : (r.right() - 10);
+        const QString countStr = showCount ? QString::number(count) : QString();
+        QFont cf = f;
+        cf.setPixelSize(11);
+        cf.setWeight(QFont::Normal);
+        const QFontMetrics titleFm(f);
+        const QFontMetrics countFm(cf);
+        const int countW = showCount ? (countFm.horizontalAdvance(countStr) + 12) : 0;
+        const int maxTitleW = qMax(20, rightEdge - x - countW);
+        const QString elided = titleFm.elidedText(title, Qt::ElideRight, maxTitleW);
+        const int drawnTitleW = titleFm.horizontalAdvance(elided);
+
+        p->drawText(QRect(x, r.top(), maxTitleW, r.height()), Qt::AlignVCenter | Qt::AlignLeft, elided);
+
+        if (showCount) {
+            p->setFont(cf);
+            p->setPen(QColor(palette.fgSidebarMuted));
+            p->drawText(QRect(x + drawnTitleW + 8, r.top(), countW, r.height()),
+                        Qt::AlignVCenter | Qt::AlignLeft, countStr);
+        }
+
+        // Right-side Joplin Notebooks actions: [collapse-all] and [+]
+        if (hasCollapseAll) {
+            const QRect cr = collapseAllButtonRect(r);
+            const QIcon colIc = IconProvider::icon(QStringLiteral("collapse-all"), QColor(palette.fgSidebar), 14);
+            colIc.paint(p, QRect(cr.left() + 5, cr.top() + 5, 14, 14));
+        }
+        if (hasPlus) {
+            const QRect pr = plusButtonRect(r);
+            const QIcon plusIc = IconProvider::icon(QStringLiteral("plus-bold"), QColor(palette.fgSidebar), 13);
+            plusIc.paint(p, QRect(pr.left() + 5, pr.top() + 5, 14, 14));
+        }
+
+        p->restore();
+    }
+};
+
+// Custom QTreeWidget capturing clicks on the inline [collapse-all] & [+] buttons
+class UnifiedSidebarTree : public QTreeWidget {
+public:
+    explicit UnifiedSidebarTree(QWidget *parent = nullptr) : QTreeWidget(parent) {}
+    std::function<void()> onNewNotebookClick;
+    std::function<void()> onCollapseAllClick;
+    std::function<void(const QString &)> onFolderChevronClick;
+
+protected:
+    void mousePressEvent(QMouseEvent *event) override {
+        if (event->button() == Qt::LeftButton) {
+            QTreeWidgetItem *item = itemAt(event->pos());
+            if (item) {
+                const QRect rowRect = visualItemRect(item);
+                if (item->data(0, RoleHasPlusBtn).toBool() &&
+                    UnifiedSidebarDelegate::plusButtonRect(rowRect).contains(event->pos())) {
+                    if (onNewNotebookClick) onNewNotebookClick();
+                    event->accept();
+                    return;
+                }
+                if (item->data(0, RoleHasCollapseBtn).toBool() &&
+                    UnifiedSidebarDelegate::collapseAllButtonRect(rowRect).contains(event->pos())) {
+                    if (onCollapseAllClick) onCollapseAllClick();
+                    event->accept();
+                    return;
+                }
+                if (item->data(0, RoleKind).toString() == QStringLiteral("folder") &&
+                    item->data(0, RoleExpandable).toBool()) {
+                    const int depth = item->data(0, RoleDepth).toInt();
+                    const QRect chevRect(rowRect.left() + 6 + depth * 16, rowRect.top(), 20, rowRect.height());
+                    if (chevRect.contains(event->pos())) {
+                        if (onFolderChevronClick) onFolderChevronClick(item->data(0, RoleId).toString());
+                        event->accept();
+                        return;
+                    }
+                }
+            }
+        }
+        QTreeWidget::mousePressEvent(event);
+    }
+};
+
+} // namespace
+
+SidebarWidget::SidebarWidget(QWidget *parent) : QWidget(parent) {
+    setObjectName(QStringLiteral("SidebarWidget"));
+    setAttribute(Qt::WA_StyledBackground, true);
+    setMinimumWidth(185);
+    m_palette = ThemeManager::paletteFor(QStringLiteral("light"));
+
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(0, 6, 0, 8);
+    root->setSpacing(0);
+
+    // Single unified scrollable list matching exact Joplin Desktop order
+    auto *tree = new UnifiedSidebarTree(this);
+    tree->onNewNotebookClick = [this]() { emit createFolderRequested({}); };
+    tree->onCollapseAllClick = [this]() {
+        if (m_collapsedFolders.isEmpty()) {
+            for (const QJsonValue &v : m_folders) {
+                const QString id = v.toObject().value(QStringLiteral("id")).toString();
+                if (!id.isEmpty()) m_collapsedFolders.insert(id);
+            }
+        } else {
+            m_collapsedFolders.clear();
+        }
+        rebuildNavTree();
+    };
+    tree->onFolderChevronClick = [this](const QString &fid) {
+        if (m_collapsedFolders.contains(fid)) m_collapsedFolders.remove(fid);
+        else m_collapsedFolders.insert(fid);
+        rebuildNavTree();
+    };
+    m_navTree = tree;
+    m_navTree->setHeaderHidden(true);
+    m_navTree->setIndentation(0);
+    m_navTree->setRootIsDecorated(false);
+    m_navTree->setAnimated(false);
+    m_navTree->setFocusPolicy(Qt::NoFocus);
+    m_navTree->setMouseTracking(true);
+    m_navTree->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    m_navTree->setItemDelegate(new UnifiedSidebarDelegate(m_navTree));
+    m_navTree->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(m_navTree, &QTreeWidget::itemClicked, this, &SidebarWidget::onTreeItemClicked);
+    connect(m_navTree, &QTreeWidget::customContextMenuRequested, this, &SidebarWidget::onTreeContextMenu);
+    root->addWidget(m_navTree, 1);
+
+    // Fixed Joplin Sync Footer (never jumps)
+    auto *sep = new QFrame(this);
+    sep->setFrameShape(QFrame::HLine);
+    sep->setStyleSheet(QStringLiteral("background: rgba(255,255,255,0.12); max-height: 1px; margin: 4px 10px 4px 10px;"));
+    root->addWidget(sep);
+
+    m_syncStatusLabel = new QLabel(L("就绪", "Ready"), this);
+    m_syncStatusLabel->setStyleSheet(QStringLiteral("font-size: 11px; padding: 2px 12px;"));
+    root->addWidget(m_syncStatusLabel);
+
+    m_syncDetailsLabel = new QLabel(this);
+    m_syncDetailsLabel->setWordWrap(true);
+    m_syncDetailsLabel->setVisible(false);
+    m_syncDetailsLabel->setStyleSheet(QStringLiteral("font-size: 11px; padding: 0px 12px 4px 12px;"));
+    root->addWidget(m_syncDetailsLabel);
+
+    auto *footerRow = new QHBoxLayout();
+    footerRow->setContentsMargins(10, 4, 10, 2);
+    footerRow->setSpacing(6);
+
+    m_syncBtn = new QPushButton(L(" 立即同步", " Synchronize"), this);
+    m_syncBtn->setObjectName(QStringLiteral("SidebarSyncBtn"));
+    m_syncBtn->setIconSize(QSize(13, 13));
+    m_syncBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_syncBtn, &QPushButton::clicked, this, &SidebarWidget::syncNowRequested);
+
+    m_settingsBtn = new QPushButton(this);
+    m_settingsBtn->setObjectName(QStringLiteral("SidebarSettingsBtn"));
+    m_settingsBtn->setFixedSize(28, 28);
+    m_settingsBtn->setIconSize(QSize(14, 14));
+    m_settingsBtn->setToolTip(L("选项", "Options"));
+    m_settingsBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_settingsBtn, &QPushButton::clicked, this, &SidebarWidget::openSettingsRequested);
+
+    footerRow->addWidget(m_syncBtn, 1);
+    footerRow->addWidget(m_settingsBtn);
+    root->addLayout(footerRow);
+
+    refreshIcons();
+    rebuildNavTree();
+}
+
+void SidebarWidget::setTheme(const ThemePalette &palette) {
+    m_palette = palette;
+    static_cast<UnifiedSidebarDelegate *>(m_navTree->itemDelegate())->palette = palette;
+    refreshIcons();
+    m_navTree->viewport()->update();
+}
+
+void SidebarWidget::refreshIcons() {
+    const QColor iconCol(m_palette.fgSidebar);
+    m_syncBtn->setIcon(IconProvider::icon(QStringLiteral("sync"), iconCol, 13));
+    m_settingsBtn->setIcon(IconProvider::icon(QStringLiteral("settings"), iconCol, 14));
+}
+
+void SidebarWidget::setCounts(int allNotes, int openTodos, int conflicts, int trash) {
+    m_allCount = allNotes;
+    m_todoCount = openTodos;
+    m_conflictCount = conflicts;
+    m_trashCount = trash;
+    rebuildNavTree();
+}
+
+void SidebarWidget::setFolders(const QJsonArray &folders) {
+    m_folders = folders;
+    rebuildNavTree();
+}
+
+void SidebarWidget::setTags(const QJsonArray &tags) {
+    m_tags = tags;
+    rebuildNavTree();
+}
+
+void SidebarWidget::setActiveFilter(const SidebarFilter &filter) {
+    m_active = filter;
+    updateActiveSelection();
+}
+
+void SidebarWidget::setSyncStatus(const QString &shortText, const QString &detailsText, bool syncing) {
+    m_syncStatusLabel->setText(shortText);
+    if (!detailsText.isEmpty()) {
+        m_syncDetailsLabel->setText(detailsText);
+        m_syncDetailsLabel->setVisible(true);
+    } else {
+        m_syncDetailsLabel->setVisible(false);
+    }
+    m_syncBtn->setEnabled(!syncing);
+    m_syncBtn->setText(syncing ? L(" 同步中…", " Syncing…") : L(" 立即同步", " Synchronize"));
+}
+
+void SidebarWidget::rebuildNavTree() {
+    const int scrollVal = m_navTree->verticalScrollBar()->value();
+    m_navTree->clear();
+
+    auto addRow = [this](const QString &kind, const QString &id, const QString &title,
+                         const QString &icon, int depth, bool showCount, int count,
+                         bool expandable = false, bool expanded = true,
+                         bool hasPlus = false, bool hasCollapseAll = false) {
+        auto *item = new QTreeWidgetItem(m_navTree);
+        item->setData(0, RoleKind, kind);
+        item->setData(0, RoleId, id);
+        item->setData(0, RoleTitle, title);
+        item->setData(0, RoleIcon, icon);
+        item->setData(0, RoleDepth, depth);
+        item->setData(0, RoleShowCount, showCount);
+        item->setData(0, RoleCount, count);
+        item->setData(0, RoleExpandable, expandable);
+        item->setData(0, RoleExpanded, expanded);
+        item->setData(0, RoleHasPlusBtn, hasPlus);
+        item->setData(0, RoleHasCollapseBtn, hasCollapseAll);
+        if (kind == QStringLiteral("spacer")) {
+            item->setFlags(Qt::NoItemFlags);
+        } else if (kind.startsWith(QStringLiteral("header_"))) {
+            item->setFlags(Qt::ItemIsEnabled);
+        } else {
+            item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable);
+        }
+        return item;
+    };
+
+    // Exact Joplin Desktop order:
+    // 1. Notebooks header ([collapse-all] [+]) → All Notes → To-dos → nested folder tree
+    addRow("header_notebooks", {}, L("笔记本", "Notebooks"), "book", 0, false, 0,
+           false, m_notebooksExpanded, true, true);
+    addRow("all", {}, L("全部笔记", "All notes"), "all-notes", 0, true, m_allCount);
+    addRow("todos", {}, L("待办事项", "To-dos"), "todo", 0, true, m_todoCount);
+
+    if (m_notebooksExpanded) {
+        struct FolderInfo {
+            QString id;
+            QString parentId;
+            QString title;
+            int count = 0;
+        };
+        QList<FolderInfo> allFolders;
+        QHash<QString, QList<int>> childrenOf;
+        QSet<QString> idSet;
+        for (const QJsonValue &v : m_folders) {
+            const QJsonObject f = v.toObject();
+            FolderInfo info{
+                f.value(QStringLiteral("id")).toString(),
+                f.value(QStringLiteral("parent_id")).toString(),
+                f.value(QStringLiteral("title")).toString(),
+                f.value(QStringLiteral("note_count")).toInt()
+            };
+            idSet.insert(info.id);
+            allFolders.append(info);
+        }
+        QList<int> roots;
+        for (int i = 0; i < allFolders.size(); ++i) {
+            const auto &fi = allFolders[i];
+            if (!fi.parentId.isEmpty() && idSet.contains(fi.parentId)) {
+                childrenOf[fi.parentId].append(i);
+            } else {
+                roots.append(i);
+            }
+        }
+        std::function<void(int, int)> emitFolder = [&](int idx, int depth) {
+            const auto &fi = allFolders[idx];
+            const bool hasKids = !childrenOf.value(fi.id).isEmpty();
+            const bool isExp = !m_collapsedFolders.contains(fi.id);
+            addRow("folder", fi.id, fi.title, {}, depth, true, fi.count, hasKids, isExp, false);
+            if (hasKids && isExp) {
+                for (int childIdx : childrenOf.value(fi.id)) {
+                    emitFolder(childIdx, depth + 1);
+                }
+            }
+        };
+        for (int rIdx : roots) {
+            emitFolder(rIdx, 0);
+        }
+    }
+
+    // 3. Tags collapsible section (flows naturally right below Notebooks — ZERO jumping!)
+    addRow("spacer", {}, {}, {}, 0, false, 0);
+    addRow("header_tags", {}, L("标签", "Tags"), "tag", 0, false, 0, true, m_tagsExpanded, false);
+    if (m_tagsExpanded) {
+        for (const QJsonValue &v : m_tags) {
+            const QJsonObject t = v.toObject();
+            addRow("tag",
+                   t.value(QStringLiteral("id")).toString(),
+                   t.value(QStringLiteral("title")).toString(),
+                   {}, 0, true,
+                   t.value(QStringLiteral("note_count")).toInt());
+        }
+    }
+
+    // 4. Conflicts (when present) & Trash (exact Joplin order right below Tags)
+    addRow("spacer", {}, {}, {}, 0, false, 0);
+    if (m_conflictCount > 0 || m_active.kind == SidebarFilter::Conflicts) {
+        addRow("conflicts", {}, L("冲突", "Conflicts"), "conflict", 0, true, m_conflictCount);
+    }
+    addRow("trash", {}, L("回收站", "Trash"), "trash", 0, true, m_trashCount);
+
+    updateActiveSelection();
+    m_navTree->verticalScrollBar()->setValue(scrollVal);
+}
+
+void SidebarWidget::updateActiveSelection() {
+    m_navTree->clearSelection();
+    for (int i = 0; i < m_navTree->topLevelItemCount(); ++i) {
+        QTreeWidgetItem *item = m_navTree->topLevelItem(i);
+        const QString kind = item->data(0, RoleKind).toString();
+        const QString id = item->data(0, RoleId).toString();
+        const bool match =
+            (m_active.kind == SidebarFilter::All && kind == QStringLiteral("all")) ||
+            (m_active.kind == SidebarFilter::Todos && kind == QStringLiteral("todos")) ||
+            (m_active.kind == SidebarFilter::Folder && kind == QStringLiteral("folder") && id == m_active.id) ||
+            (m_active.kind == SidebarFilter::Tag && kind == QStringLiteral("tag") && id == m_active.id) ||
+            (m_active.kind == SidebarFilter::Conflicts && kind == QStringLiteral("conflicts")) ||
+            (m_active.kind == SidebarFilter::Trash && kind == QStringLiteral("trash"));
+        if (match) {
+            item->setSelected(true);
+            break;
+        }
+    }
+}
+
+void SidebarWidget::onTreeItemClicked(QTreeWidgetItem *item, int) {
+    if (!item) return;
+    const QString kind = item->data(0, RoleKind).toString();
+    const QString id = item->data(0, RoleId).toString();
+    const QString title = item->data(0, RoleTitle).toString();
+
+    if (kind == QStringLiteral("header_notebooks")) {
+        m_notebooksExpanded = !m_notebooksExpanded;
+        rebuildNavTree();
+        return;
+    }
+    if (kind == QStringLiteral("header_tags")) {
+        m_tagsExpanded = !m_tagsExpanded;
+        rebuildNavTree();
+        return;
+    }
+    if (kind == QStringLiteral("all")) {
+        emit filterSelected({SidebarFilter::All, {}, title});
+    } else if (kind == QStringLiteral("todos")) {
+        emit filterSelected({SidebarFilter::Todos, {}, title});
+    } else if (kind == QStringLiteral("folder")) {
+        emit filterSelected({SidebarFilter::Folder, id, title});
+    } else if (kind == QStringLiteral("tag")) {
+        emit filterSelected({SidebarFilter::Tag, id, title});
+    } else if (kind == QStringLiteral("conflicts")) {
+        emit filterSelected({SidebarFilter::Conflicts, {}, title});
+    } else if (kind == QStringLiteral("trash")) {
+        emit filterSelected({SidebarFilter::Trash, {}, title});
+    }
+}
+
+void SidebarWidget::onTreeContextMenu(const QPoint &pos) {
+    QTreeWidgetItem *item = m_navTree->itemAt(pos);
+    if (!item) return;
+    const QString kind = item->data(0, RoleKind).toString();
+    const QString id = item->data(0, RoleId).toString();
+    const QString title = item->data(0, RoleTitle).toString();
+
+    QMenu menu(this);
+    if (kind == QStringLiteral("folder")) {
+        const bool hasKids = item->data(0, RoleExpandable).toBool();
+        if (hasKids) {
+            const bool isExp = !m_collapsedFolders.contains(id);
+            menu.addAction(isExp ? L("折叠子笔记本", "Collapse") : L("展开子笔记本", "Expand"), [this, id, isExp]() {
+                if (isExp) m_collapsedFolders.insert(id);
+                else m_collapsedFolders.remove(id);
+                rebuildNavTree();
+            });
+            menu.addSeparator();
+        }
+        menu.addAction(L("新建子笔记本", "New sub-notebook"), [this, id]() {
+            emit createFolderRequested(id);
+        });
+        menu.addAction(L("重命名笔记本", "Rename"), [this, id, title]() {
+            emit renameFolderRequested(id, title);
+        });
+        menu.addAction(L("导出笔记本…", "Export notebook…"), [this, id, title]() {
+            emit exportFolderRequested(id, title);
+        });
+        menu.addSeparator();
+        menu.addAction(L("删除笔记本", "Delete"), [this, id, title]() {
+            emit deleteFolderRequested(id, title);
+        });
+        menu.exec(m_navTree->viewport()->mapToGlobal(pos));
+    } else if (kind == QStringLiteral("tag")) {
+        menu.addAction(L("重命名标签", "Rename tag"), [this, id, title]() {
+            emit renameTagRequested(id, title);
+        });
+        menu.addAction(L("删除标签", "Delete tag"), [this, id, title]() {
+            emit deleteTagRequested(id, title);
+        });
+        menu.exec(m_navTree->viewport()->mapToGlobal(pos));
+    }
+}

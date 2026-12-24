@@ -11,6 +11,8 @@ apps/desktop/.svelte-kit/
 apps/desktop/src-tauri/target/
 apps/desktop/src-tauri/gen/
 apps/clipper/dist/
+apps/desktop-qt/build*/
+apps/desktop-qt/dist/
 
 # Local data / runtime files
 *.db
