@@ -48,11 +48,30 @@ struct UserInfoClaims {
     preferred_username: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OidcFlowMode {
+    ClientPoll,
+    WebBrowser,
+}
+
+#[derive(Debug, Clone)]
+pub enum OidcCallbackOutcome {
+    ClientCompleted {
+        email: String,
+    },
+    WebCompleted {
+        token: String,
+        email: String,
+        expires_at: i64,
+    },
+}
+
 #[derive(Debug, Clone)]
 enum FlowState {
     Pending {
         state_param: String,
         code_verifier: String,
+        mode: OidcFlowMode,
         expires_at: i64,
     },
     Completed {
@@ -121,6 +140,15 @@ impl OidcManager {
     }
 
     pub async fn start_flow(&self) -> Result<OidcStartResponse, String> {
+        self.start_flow_with_mode(OidcFlowMode::ClientPoll).await
+    }
+
+    pub async fn start_web_flow(&self) -> Result<String, String> {
+        let resp = self.start_flow_with_mode(OidcFlowMode::WebBrowser).await?;
+        Ok(resp.auth_url)
+    }
+
+    async fn start_flow_with_mode(&self, mode: OidcFlowMode) -> Result<OidcStartResponse, String> {
         let doc = self.get_discovery().await?;
         self.prune_expired();
 
@@ -155,6 +183,7 @@ impl OidcManager {
                 FlowState::Pending {
                     state_param: state_param.clone(),
                     code_verifier,
+                    mode,
                     expires_at,
                 },
             );
@@ -174,6 +203,7 @@ impl OidcManager {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn handle_callback(
         &self,
         store: &ServerStore,
@@ -181,19 +211,53 @@ impl OidcManager {
         state_param: Option<&str>,
         error: Option<&str>,
         error_description: Option<&str>,
-    ) -> Result<String, String> {
+        default_quota_bytes: i64,
+        oidc_admin_emails: &[String],
+        session_label: &str,
+    ) -> Result<OidcCallbackOutcome, (OidcFlowMode, String)> {
         let Some(state_val) = state_param.filter(|s| !s.is_empty()) else {
-            return Err("missing OIDC state parameter".to_string());
+            return Err((
+                OidcFlowMode::ClientPoll,
+                "missing OIDC state parameter".to_string(),
+            ));
         };
 
         let flow_id = {
             let mut map = self
                 .state_to_flow
                 .lock()
-                .map_err(|_| "oidc state mutex poisoned")?;
+                .map_err(|_| (OidcFlowMode::ClientPoll, "oidc state mutex poisoned".into()))?;
             map.remove(state_val)
         }
-        .ok_or_else(|| "invalid or expired OIDC login session".to_string())?;
+        .ok_or_else(|| {
+            (
+                OidcFlowMode::ClientPoll,
+                "invalid or expired OIDC login session".to_string(),
+            )
+        })?;
+
+        let (code_verifier, mode) = {
+            let flows = self
+                .flows
+                .lock()
+                .map_err(|_| (OidcFlowMode::ClientPoll, "oidc mutex poisoned".into()))?;
+            match flows.get(&flow_id) {
+                Some(FlowState::Pending {
+                    state_param: expected,
+                    code_verifier,
+                    mode,
+                    expires_at,
+                }) if expected == state_val && *expires_at > now_ms() => {
+                    (code_verifier.clone(), *mode)
+                }
+                _ => {
+                    return Err((
+                        OidcFlowMode::ClientPoll,
+                        "OIDC login session has expired, please retry from JotLite".into(),
+                    ));
+                }
+            }
+        };
 
         if let Some(err_code) = error.filter(|s| !s.is_empty()) {
             let msg = match error_description.filter(|s| !s.is_empty()) {
@@ -201,59 +265,73 @@ impl OidcManager {
                 None => err_code.to_string(),
             };
             self.record_failure(&flow_id, msg.clone());
-            return Err(msg);
+            return Err((mode, msg));
         }
 
         let Some(code_val) = code.filter(|s| !s.is_empty()) else {
             let msg = "missing authorization code".to_string();
             self.record_failure(&flow_id, msg.clone());
-            return Err(msg);
+            return Err((mode, msg));
         };
 
-        let code_verifier = {
-            let flows = self.flows.lock().map_err(|_| "oidc mutex poisoned")?;
-            match flows.get(&flow_id) {
-                Some(FlowState::Pending {
-                    state_param: expected,
-                    code_verifier,
-                    expires_at,
-                }) if expected == state_val && *expires_at > now_ms() => code_verifier.clone(),
-                _ => {
-                    return Err("OIDC login session has expired, please retry from JotLite".into());
-                }
-            }
+        let session_kind = match mode {
+            OidcFlowMode::ClientPoll => "api",
+            OidcFlowMode::WebBrowser => "web",
         };
-
         let result = self
-            .exchange_and_create_session(store, code_val, &code_verifier)
+            .exchange_and_create_session(
+                store,
+                code_val,
+                &code_verifier,
+                default_quota_bytes,
+                oidc_admin_emails,
+                session_kind,
+                session_label,
+            )
             .await;
 
         match result {
             Ok(session) => {
-                let email = session.email.clone();
-                if let Ok(mut flows) = self.flows.lock() {
-                    flows.insert(
-                        flow_id,
-                        FlowState::Completed {
-                            session,
-                            expires_at: now_ms().saturating_add(FLOW_TTL_MS),
-                        },
-                    );
+                if mode == OidcFlowMode::WebBrowser {
+                    if let Ok(mut flows) = self.flows.lock() {
+                        flows.remove(&flow_id);
+                    }
+                    Ok(OidcCallbackOutcome::WebCompleted {
+                        token: session.token,
+                        email: session.email,
+                        expires_at: session.expires_at,
+                    })
+                } else {
+                    let email = session.email.clone();
+                    if let Ok(mut flows) = self.flows.lock() {
+                        flows.insert(
+                            flow_id,
+                            FlowState::Completed {
+                                session,
+                                expires_at: now_ms().saturating_add(FLOW_TTL_MS),
+                            },
+                        );
+                    }
+                    Ok(OidcCallbackOutcome::ClientCompleted { email })
                 }
-                Ok(email)
             }
             Err(err) => {
                 self.record_failure(&flow_id, err.clone());
-                Err(err)
+                Err((mode, err))
             }
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn exchange_and_create_session(
         &self,
         store: &ServerStore,
         code: &str,
         code_verifier: &str,
+        default_quota_bytes: i64,
+        oidc_admin_emails: &[String],
+        session_kind: &str,
+        session_label: &str,
     ) -> Result<SessionResponse, String> {
         let doc = self.get_discovery().await?;
         let redirect_uri = self.config.redirect_uri();
@@ -307,12 +385,18 @@ impl OidcManager {
                     .to_string()
             })?;
 
-        let (user, token, expires_at) = store
-            .authenticate_oidc(
+        let email_lower = email.trim().to_lowercase();
+        let auto_admin = oidc_admin_emails.iter().any(|e| e == &email_lower);
+        let (user, token, _csrf, expires_at) = store
+            .authenticate_oidc_with_meta(
                 self.config.issuer.trim_end_matches('/'),
                 &claims.sub,
                 &email,
                 self.config.auto_provision,
+                default_quota_bytes,
+                auto_admin,
+                session_kind,
+                session_label,
             )
             .map_err(|e| format!("failed to create JotLite session for {email}: {e}"))?;
 

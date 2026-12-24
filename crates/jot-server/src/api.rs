@@ -29,13 +29,18 @@ use tower_http::trace::TraceLayer;
 
 use crate::config::Config;
 use crate::db::{ServerDbError, ServerStore, ShareResourceData, UserRecord};
-use crate::oidc::{render_callback_html, OidcManager};
+use crate::oidc::{render_callback_html, OidcCallbackOutcome, OidcFlowMode, OidcManager};
 use crate::shares::{render_not_found_page, render_public_share_page, render_shared_markdown};
+use crate::web;
 
 #[derive(Clone)]
 pub struct AppState {
     pub store: Arc<ServerStore>,
     pub oidc: Option<Arc<OidcManager>>,
+    pub started_at: i64,
+    pub public_base_url: String,
+    pub default_quota_bytes: i64,
+    pub oidc_admin_emails: Vec<String>,
 }
 
 impl AppState {
@@ -46,7 +51,20 @@ impl AppState {
             .filter(|o| o.is_enabled())
             .cloned()
             .map(|o| Arc::new(OidcManager::new(o)));
-        Self { store, oidc }
+        let public_base_url = cfg
+            .oidc
+            .as_ref()
+            .map(|o| o.public_base_url.trim_end_matches('/').to_string())
+            .unwrap_or_default();
+        let default_quota_bytes = (cfg.default_quota_mb as i64).saturating_mul(1024 * 1024);
+        Self {
+            store,
+            oidc,
+            started_at: now_ms(),
+            public_base_url,
+            default_quota_bytes,
+            oidc_admin_emails: cfg.oidc_admin_emails.clone(),
+        }
     }
 }
 
@@ -88,6 +106,7 @@ pub enum ApiError {
     Unauthorized,
     BadRequest(String),
     NotFound(String),
+    PayloadTooLarge(String),
     Conflict {
         id: JotId,
         current_rev: i64,
@@ -117,6 +136,11 @@ impl IntoResponse for ApiError {
             ApiError::NotFound(msg) => {
                 (StatusCode::NOT_FOUND, Json(ErrorBody { error: msg })).into_response()
             }
+            ApiError::PayloadTooLarge(msg) => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                Json(ErrorBody { error: msg }),
+            )
+                .into_response(),
             ApiError::Conflict {
                 id,
                 current_rev,
@@ -167,6 +191,7 @@ pub fn build_router(state: AppState, cfg: &Config) -> Router {
         .route("/api/shares/{share_id}", delete(delete_share))
         .route("/s/{share_id}", get(public_share_page))
         .route("/s/{share_id}/r/{resource_id}", get(public_share_resource))
+        .merge(web::web_routes())
         .layer(RequestBodyLimitLayer::new(body_limit))
         .layer(TraceLayer::new_for_http())
         .with_state(state);
@@ -236,6 +261,7 @@ struct OidcCallbackQuery {
 
 async fn oidc_callback(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(q): Query<OidcCallbackQuery>,
 ) -> Response {
     let Some(mgr) = &state.oidc else {
@@ -250,6 +276,7 @@ async fn oidc_callback(
             .into_response();
     };
 
+    let label = web::user_agent_label(&headers, "OIDC");
     match mgr
         .handle_callback(
             &state.store,
@@ -257,10 +284,13 @@ async fn oidc_callback(
             q.state.as_deref(),
             q.error.as_deref(),
             q.error_description.as_deref(),
+            state.default_quota_bytes,
+            &state.oidc_admin_emails,
+            &label,
         )
         .await
     {
-        Ok(email) => (
+        Ok(OidcCallbackOutcome::ClientCompleted { email }) => (
             StatusCode::OK,
             Html(render_callback_html(
                 true,
@@ -269,12 +299,32 @@ async fn oidc_callback(
             )),
         )
             .into_response(),
-        Err(err) => (
+        Ok(OidcCallbackOutcome::WebCompleted {
+            token, expires_at, ..
+        }) => web::make_web_login_redirect_response(&state, &headers, &token, expires_at, "/home"),
+        Err((OidcFlowMode::WebBrowser, err)) => {
+            axum::response::Redirect::to(&format!("/login?err={}", urlencoding_simple(&err)))
+                .into_response()
+        }
+        Err((OidcFlowMode::ClientPoll, err)) => (
             StatusCode::BAD_REQUEST,
             Html(render_callback_html(false, "登录失败", &err)),
         )
             .into_response(),
     }
+}
+
+fn urlencoding_simple(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
 }
 
 async fn oidc_poll(
@@ -427,11 +477,13 @@ async fn public_share_resource(
 
 async fn login(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(req): Json<LoginRequest>,
 ) -> Result<Json<SessionResponse>, ApiError> {
-    let (user, token, expires_at) = state
+    let label = web::user_agent_label(&headers, "JotLite Client");
+    let (user, token, _csrf, expires_at) = state
         .store
-        .authenticate(&req.email, &req.password)
+        .authenticate_with_meta(&req.email, &req.password, "api", &label)
         .map_err(|_| ApiError::Unauthorized)?;
 
     Ok(Json(SessionResponse {
@@ -542,6 +594,9 @@ async fn put_item(
                 current_rev,
                 deleted,
             },
+            ServerDbError::QuotaExceeded { used, limit } => ApiError::PayloadTooLarge(format!(
+                "storage quota exceeded ({used} / {limit} bytes)"
+            )),
             other => ApiError::Internal(other.to_string()),
         })?;
 
@@ -574,6 +629,9 @@ async fn delete_item(
                 current_rev,
                 deleted,
             },
+            ServerDbError::QuotaExceeded { used, limit } => ApiError::PayloadTooLarge(format!(
+                "storage quota exceeded ({used} / {limit} bytes)"
+            )),
             other => ApiError::Internal(other.to_string()),
         })?;
 
@@ -671,7 +729,12 @@ async fn put_blob(
     let (size, sha256) = state
         .store
         .put_blob(&auth.user.id, id, &body)
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+        .map_err(|e| match e {
+            ServerDbError::QuotaExceeded { used, limit } => ApiError::PayloadTooLarge(format!(
+                "storage quota exceeded ({used} / {limit} bytes)"
+            )),
+            other => ApiError::Internal(other.to_string()),
+        })?;
     Ok(Json(BlobUploadResponse { id, size, sha256 }))
 }
 

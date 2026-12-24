@@ -45,9 +45,18 @@ enum UserAction {
         /// Password (optional; reads from JOT_PASSWORD env var or stdin prompt if omitted)
         #[arg(short, long)]
         password: Option<String>,
+        /// Grant administrator privileges
+        #[arg(long, default_value_t = false)]
+        admin: bool,
     },
     /// List existing users
     List,
+    /// Grant or revoke administrator privileges
+    SetAdmin {
+        email: String,
+        #[arg(long)]
+        admin: bool,
+    },
     /// Reset a user's password
     Passwd {
         email: String,
@@ -75,6 +84,11 @@ async fn main() -> anyhow::Result<()> {
 
     match cli.command.unwrap_or(Command::Serve) {
         Command::Serve => {
+            if let (Some(email), Some(pw)) = (&cfg.admin_email, &cfg.admin_password) {
+                if store.ensure_admin_user(email, pw)? {
+                    info!(email = %email, "bootstrapped initial local administrator account");
+                }
+            }
             let state = AppState::new(store, &cfg);
             let app = build_router(state, &cfg);
             let listener = TcpListener::bind(&cfg.listen)
@@ -86,10 +100,17 @@ async fn main() -> anyhow::Result<()> {
                 .await?;
         }
         Command::User { action } => match action {
-            UserAction::Add { email, password } => {
+            UserAction::Add {
+                email,
+                password,
+                admin,
+            } => {
                 let pw = resolve_password(password)?;
-                let user = store.create_user(&email, &pw)?;
-                println!("Created user {} (id: {})", user.email, user.id);
+                let user = store.create_user_with_options(&email, &pw, admin, 0)?;
+                println!(
+                    "Created user {} (id: {}, admin: {})",
+                    user.email, user.id, user.is_admin
+                );
             }
             UserAction::List => {
                 let users = store.list_users()?;
@@ -97,9 +118,16 @@ async fn main() -> anyhow::Result<()> {
                     println!("No users found.");
                 } else {
                     for u in users {
-                        println!("{}\t{}", u.id, u.email);
+                        let role = if u.is_admin { "admin" } else { "user" };
+                        let status = if u.is_disabled { "disabled" } else { "active" };
+                        let auth = if u.is_oidc { "oidc" } else { "local" };
+                        println!("{}\t{}\t{}\t{}\t{}", u.id, u.email, role, status, auth);
                     }
                 }
+            }
+            UserAction::SetAdmin { email, admin } => {
+                store.set_user_admin_by_email(&email, admin)?;
+                println!("Updated admin={admin} for {email}");
             }
             UserAction::Passwd { email, password } => {
                 let pw = resolve_password(password)?;

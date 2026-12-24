@@ -1,23 +1,17 @@
-# JotLite Server deployment example behind Traefik (HTTPS) + Authentik
+# JotLite Server deployment example (Traefik + Authentik OIDC + Embedded Web Admin Console)
 #
 # Usage:
-#   1. Replace `notes.example.com`, `traefik_proxy`, and `authentik@docker` with your actual values.
-#   2. Start server:   docker compose -f deploy/docker-compose.example.yml up -d
-#   3. Create user:    docker compose -f deploy/docker-compose.example.yml exec jot-server /jot-server user add you@example.com
-#
-# Note:
-#   - `/api` bypasses Authentik forward-auth because JotLite clients authenticate via
-#     `X-API-AUTH` (obtained either by password login or Authentik OIDC SSO below).
-#   - `/s` bypasses Authentik forward-auth so publicly shared note links (`/s/<id>`)
-#     can be opened directly by external visitors.
+#   1. Replace `notes.example.com`, `auth.example.com`, client ID/secret, and admin credentials.
+#   2. Start server: docker compose -f deploy/docker-compose.example.yml up -d
+#   3. Open https://notes.example.com in your browser:
+#      - First login with the single local admin (`JOT_ADMIN_EMAIL` / `JOT_ADMIN_PASSWORD`),
+#        or directly via Authentik SSO.
+#      - Once your Authentik user has logged in, grant it Admin in `/admin/users`,
+#        then you can safely disable the break-glass local admin account.
 
 services:
   jot-server:
     image: ghcr.io/feimao999/jot-server:latest
-    # Or build locally:
-    # build:
-    #   context: ..
-    #   dockerfile: deploy/Dockerfile.server
     container_name: jot-server
     restart: unless-stopped
     environment:
@@ -26,13 +20,23 @@ services:
       JOT_SESSION_TTL_DAYS: "90"
       JOT_MAX_BODY_MB: "50"
       RUST_LOG: "info"
-      # Optional: Authentik OIDC SSO (redirect URI in Authentik: https://notes.example.com/api/auth/oidc/callback)
-      # JOT_OIDC_ISSUER: "https://auth.example.com/application/o/jotlite/"
-      # JOT_OIDC_CLIENT_ID: "your-authentik-client-id"
-      # JOT_OIDC_CLIENT_SECRET: "your-authentik-client-secret"
-      # JOT_OIDC_PUBLIC_BASE_URL: "https://notes.example.com"
-      # JOT_OIDC_DISPLAY_NAME: "Authentik SSO"
-      # JOT_OIDC_AUTO_PROVISION: "true"
+
+      # Single break-glass local administrator (idempotent: only created on first boot)
+      JOT_ADMIN_EMAIL: "admin@example.com"
+      JOT_ADMIN_PASSWORD: "change-me-strong-password"
+
+      # Optional default storage quota (MB) for newly auto-provisioned OIDC users (0 = unlimited)
+      JOT_DEFAULT_QUOTA_MB: "0"
+
+      # Authentik / standard OIDC SSO (redirect URI in Authentik: https://notes.example.com/api/auth/oidc/callback)
+      JOT_OIDC_ISSUER: "https://auth.example.com/application/o/jotlite/"
+      JOT_OIDC_CLIENT_ID: "your-authentik-client-id"
+      JOT_OIDC_CLIENT_SECRET: "your-authentik-client-secret"
+      JOT_OIDC_PUBLIC_BASE_URL: "https://notes.example.com"
+      JOT_OIDC_DISPLAY_NAME: "Authentik SSO"
+      JOT_OIDC_AUTO_PROVISION: "true"
+      # Optional: comma-separated Authentik emails automatically granted Admin privileges
+      # JOT_OIDC_ADMIN_EMAILS: "you@example.com"
     volumes:
       - jot_data:/data
     networks:
@@ -40,22 +44,10 @@ services:
     labels:
       - "traefik.enable=true"
       - "traefik.http.services.jotlite.loadbalancer.server.port=22300"
-
-      # Higher-priority router for `/api` and public note shares `/s` (no Authentik forward-auth)
-      - "traefik.http.routers.jotlite-api.rule=Host(`notes.example.com`) && (PathPrefix(`/api`) || PathPrefix(`/s`))"
-      - "traefik.http.routers.jotlite-api.entrypoints=websecure"
-      - "traefik.http.routers.jotlite-api.tls=true"
-      - "traefik.http.routers.jotlite-api.tls.certresolver=letsencrypt"
-      - "traefik.http.routers.jotlite-api.priority=100"
-      - "traefik.http.routers.jotlite-api.service=jotlite"
-
-      # Optional default router (e.g., future web UI / sharing pages protected by Authentik)
       - "traefik.http.routers.jotlite.rule=Host(`notes.example.com`)"
       - "traefik.http.routers.jotlite.entrypoints=websecure"
       - "traefik.http.routers.jotlite.tls=true"
       - "traefik.http.routers.jotlite.tls.certresolver=letsencrypt"
-      - "traefik.http.routers.jotlite.priority=10"
-      - "traefik.http.routers.jotlite.middlewares=authentik@docker"
       - "traefik.http.routers.jotlite.service=jotlite"
 
 volumes:

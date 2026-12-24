@@ -5,6 +5,7 @@ pub mod config;
 pub mod db;
 pub mod oidc;
 pub mod shares;
+pub mod web;
 
 pub use api::{build_router, AppState};
 pub use config::{Config, OidcConfig};

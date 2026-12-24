@@ -33,6 +33,7 @@ async fn spawn_test_server_with_oidc(oidc: Option<OidcConfig>) -> TestServer {
         max_body_mb: 16,
         cors_origin: None,
         oidc,
+        ..Config::default()
     };
     let store = Arc::new(
         ServerStore::open(&cfg.db_path(), &cfg.blobs_dir(), cfg.session_ttl_days).unwrap(),
@@ -726,4 +727,429 @@ async fn oidc_pkce_login_flow_provisions_user_and_issues_session() {
     let client = SyncClient::new(&srv.base_url, &session.token).unwrap();
     let info = client.get_info().await.unwrap();
     assert_eq!(info.version, 1);
+}
+
+fn extract_cookie_pair(resp: &reqwest::Response) -> Option<String> {
+    for val in resp.headers().get_all(reqwest::header::SET_COOKIE) {
+        if let Ok(s) = val.to_str() {
+            if let Some(pair) = s.split(';').next() {
+                if pair.starts_with("jot_session=") {
+                    return Some(pair.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+fn extract_csrf_from_html(html: &str) -> String {
+    let marker = "name=\"csrf\" value=\"";
+    let start = html.find(marker).expect("csrf hidden input not found") + marker.len();
+    let rest = &html[start..];
+    let end = rest.find('"').expect("closing quote for csrf");
+    rest[..end].to_string()
+}
+
+#[tokio::test]
+async fn web_admin_console_user_promotion_local_admin_disable_quota_and_maintenance() {
+    let srv = spawn_test_server().await;
+    // Bootstrap single local admin (idempotent)
+    assert!(srv
+        .store
+        .ensure_admin_user("local-admin@example.com", "super-secret-123")
+        .unwrap());
+    assert!(!srv
+        .store
+        .ensure_admin_user("local-admin@example.com", "different-pass")
+        .unwrap());
+
+    // Provision an OIDC user
+    let (oidc_user, oidc_web_tok, _oidc_csrf, _exp) = srv
+        .store
+        .authenticate_oidc_with_meta(
+            "https://auth.example.com",
+            "sub-auth-1",
+            "authentik-admin@example.com",
+            true,
+            0,
+            false,
+            "web",
+            "Browser",
+        )
+        .unwrap();
+    let oidc_cookie = format!("jot_session={oidc_web_tok}");
+
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    // Non-admin OIDC user cannot access /admin -> 403
+    let r = http
+        .get(format!("{}/admin", srv.base_url))
+        .header(reqwest::header::COOKIE, &oidc_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+    // Local admin logs in via Web form
+    let login_resp = http
+        .post(format!("{}/login", srv.base_url))
+        .form(&[
+            ("email", "local-admin@example.com"),
+            ("password", "super-secret-123"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(login_resp.status(), StatusCode::SEE_OTHER);
+    let admin_cookie = extract_cookie_pair(&login_resp).expect("session cookie");
+
+    // Load /admin/users and extract CSRF
+    let users_html = http
+        .get(format!("{}/admin/users", srv.base_url))
+        .header(reqwest::header::COOKIE, &admin_cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(users_html.contains("authentik-admin@example.com"));
+    let admin_csrf = extract_csrf_from_html(&users_html);
+
+    // Missing/wrong CSRF is rejected with 403
+    let bad_csrf = http
+        .post(format!(
+            "{}/admin/users/{}/update",
+            srv.base_url, oidc_user.id
+        ))
+        .header(reqwest::header::COOKIE, &admin_cookie)
+        .form(&[("csrf", "invalid"), ("is_admin", "1"), ("quota_mb", "1")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_csrf.status(), StatusCode::FORBIDDEN);
+
+    // Promote Authentik user to admin + set 1 MB storage quota
+    let promote = http
+        .post(format!(
+            "{}/admin/users/{}/update",
+            srv.base_url, oidc_user.id
+        ))
+        .header(reqwest::header::COOKIE, &admin_cookie)
+        .form(&[
+            ("csrf", admin_csrf.as_str()),
+            ("is_admin", "1"),
+            ("quota_mb", "1"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(promote.status(), StatusCode::SEE_OTHER);
+
+    // Now the Authentik user can open /admin/users and disable the break-glass local admin!
+    let oidc_admin_html = http
+        .get(format!("{}/admin/users", srv.base_url))
+        .header(reqwest::header::COOKIE, &oidc_cookie)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(oidc_admin_html.status(), StatusCode::OK);
+    let oidc_csrf = extract_csrf_from_html(&oidc_admin_html.text().await.unwrap());
+
+    let local_admin_id = srv
+        .store
+        .list_users()
+        .unwrap()
+        .into_iter()
+        .find(|u| u.email == "local-admin@example.com")
+        .unwrap()
+        .id;
+    let disable_local = http
+        .post(format!(
+            "{}/admin/users/{local_admin_id}/update",
+            srv.base_url
+        ))
+        .header(reqwest::header::COOKIE, &oidc_cookie)
+        .form(&[
+            ("csrf", oidc_csrf.as_str()),
+            ("is_admin", "1"),
+            ("is_disabled", "1"),
+            ("quota_mb", "0"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(disable_local.status(), StatusCode::SEE_OTHER);
+
+    // Local admin can no longer authenticate via API or Web, and restart bootstrap won't re-enable it
+    assert!(srv
+        .store
+        .authenticate("local-admin@example.com", "super-secret-123")
+        .is_err());
+    assert!(!srv
+        .store
+        .ensure_admin_user("local-admin@example.com", "super-secret-123")
+        .unwrap());
+    assert!(srv
+        .store
+        .authenticate("local-admin@example.com", "super-secret-123")
+        .is_err());
+
+    // Quota enforcement: 1 MB quota blocks a 1.5 MB blob upload with 413
+    let (_, oidc_api_tok, _) = srv
+        .store
+        .authenticate_oidc(
+            "https://auth.example.com",
+            "sub-auth-1",
+            "authentik-admin@example.com",
+            true,
+        )
+        .unwrap();
+    let big_blob = vec![b'A'; 1_500_000];
+    let blob_id = JotId::new();
+    let put_big = http
+        .put(format!("{}/api/blobs/{blob_id}", srv.base_url))
+        .header("X-API-AUTH", &oidc_api_tok)
+        .body(big_blob)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(put_big.status(), StatusCode::PAYLOAD_TOO_LARGE);
+
+    // Maintenance task: orphan blob GC deletes unreferenced file
+    let orphan_path = srv._dir.path().join("blobs").join("orphan-garbage.bin");
+    std::fs::write(&orphan_path, b"unused-bytes").unwrap();
+    assert!(orphan_path.exists());
+    let gc_resp = http
+        .post(format!("{}/admin/tasks/run", srv.base_url))
+        .header(reqwest::header::COOKIE, &oidc_cookie)
+        .form(&[("csrf", oidc_csrf.as_str()), ("task", "gc_orphans")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(gc_resp.status(), StatusCode::SEE_OTHER);
+    assert!(!orphan_path.exists());
+}
+
+#[tokio::test]
+async fn web_readonly_notes_and_e2ee_protection() {
+    let srv = spawn_test_server().await;
+    let user_a = srv.store.create_user("a@example.com", "pass-a").unwrap();
+    let _user_b = srv.store.create_user("b@example.com", "pass-b").unwrap();
+
+    // Seed plaintext folder, note, and binary image resource for user A
+    let folder = jot_model::Folder::new("工作日志", None);
+    let res_id = JotId::new();
+    let mut note = Note::new(
+        Some(folder.id),
+        "周报总结",
+        format!("你好世界\n\n![pic](:/{})", res_id.to_hex()),
+    );
+    note.is_todo = false;
+    let now = jot_model::now_ms();
+    let resource = jot_model::Resource {
+        id: res_id,
+        title: "pic.png".to_string(),
+        mime: "image/png".to_string(),
+        filename: "pic.png".to_string(),
+        file_extension: "png".to_string(),
+        size: 4,
+        sha256: Some("00".to_string()),
+        created_time: now,
+        updated_time: now,
+        user_created_time: now,
+        user_updated_time: now,
+        encryption_applied: false,
+        blob_updated_time: Some(now),
+    };
+    srv.store
+        .put_item(
+            &user_a.id,
+            folder.id,
+            None,
+            &ItemEnvelope::from_folder(&folder).unwrap(),
+        )
+        .unwrap();
+    srv.store
+        .put_item(
+            &user_a.id,
+            note.id,
+            None,
+            &ItemEnvelope::from_note(&note).unwrap(),
+        )
+        .unwrap();
+    srv.store
+        .put_item(
+            &user_a.id,
+            res_id,
+            None,
+            &ItemEnvelope::from_resource(&resource).unwrap(),
+        )
+        .unwrap();
+    srv.store.put_blob(&user_a.id, res_id, b"PNG!").unwrap();
+
+    let (_, tok_a, _, _) = srv
+        .store
+        .authenticate_with_meta("a@example.com", "pass-a", "web", "Test")
+        .unwrap();
+    let (_, tok_b, _, _) = srv
+        .store
+        .authenticate_with_meta("b@example.com", "pass-b", "web", "Test")
+        .unwrap();
+
+    let http = reqwest::Client::new();
+    let notes_html = http
+        .get(format!("{}/notes/{}", srv.base_url, note.id.to_hex()))
+        .header(reqwest::header::COOKIE, format!("jot_session={tok_a}"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(notes_html.contains("工作日志"));
+    assert!(notes_html.contains("周报总结"));
+    assert!(notes_html.contains(&format!("/notes/r/{}", res_id.to_hex())));
+
+    // Resource endpoint serves bytes to owner and 404 to another user
+    let img_ok = http
+        .get(format!("{}/notes/r/{}", srv.base_url, res_id.to_hex()))
+        .header(reqwest::header::COOKIE, format!("jot_session={tok_a}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(img_ok.status(), StatusCode::OK);
+    assert_eq!(img_ok.bytes().await.unwrap().as_ref(), b"PNG!");
+
+    let img_other = http
+        .get(format!("{}/notes/r/{}", srv.base_url, res_id.to_hex()))
+        .header(reqwest::header::COOKIE, format!("jot_session={tok_b}"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(img_other.status(), StatusCode::NOT_FOUND);
+
+    // Enabling E2EE hides plaintext view and shows lock message
+    let mut info = srv.store.get_sync_info(&user_a.id).unwrap();
+    info.e2ee_enabled = true;
+    srv.store.put_sync_info(&user_a.id, &info).unwrap();
+    let e2ee_html = http
+        .get(format!("{}/notes", srv.base_url))
+        .header(reqwest::header::COOKIE, format!("jot_session={tok_a}"))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(e2ee_html.contains("端到端加密（E2EE）已开启"));
+}
+
+#[tokio::test]
+async fn web_oidc_browser_login_sets_session_cookie_and_redirects_home() {
+    let mock_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mock_addr = mock_listener.local_addr().unwrap();
+    let mock_base = format!("http://{mock_addr}");
+    let disc_base = mock_base.clone();
+
+    let mock_router = axum::Router::new()
+        .route(
+            "/.well-known/openid-configuration",
+            axum::routing::get(move || {
+                let base = disc_base.clone();
+                async move {
+                    axum::Json(serde_json::json!({
+                        "issuer": base,
+                        "authorization_endpoint": format!("{base}/authorize"),
+                        "token_endpoint": format!("{base}/token"),
+                        "userinfo_endpoint": format!("{base}/userinfo"),
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/token",
+            axum::routing::post(|| async {
+                axum::Json(serde_json::json!({
+                    "access_token": "web-access-token",
+                    "token_type": "Bearer"
+                }))
+            }),
+        )
+        .route(
+            "/userinfo",
+            axum::routing::get(|| async {
+                axum::Json(serde_json::json!({
+                    "sub": "authentik-web-sub",
+                    "email": "web-sso@example.com"
+                }))
+            }),
+        );
+    tokio::spawn(async move {
+        let _ = axum::serve(mock_listener, mock_router).await;
+    });
+
+    let srv = spawn_test_server_with_oidc(Some(OidcConfig {
+        issuer: mock_base,
+        client_id: "jotlite-web".to_string(),
+        client_secret: Some("secret".to_string()),
+        public_base_url: "http://127.0.0.1:22300".to_string(),
+        display_name: "Authentik".to_string(),
+        scopes: "openid email profile".to_string(),
+        auto_provision: true,
+    }))
+    .await;
+
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    let start_resp = http
+        .get(format!("{}/auth/oidc/login", srv.base_url))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(start_resp.status(), StatusCode::SEE_OTHER);
+    let auth_url = start_resp
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
+    let state_param = auth_url
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("state="))
+        .unwrap();
+
+    // Callback completes WebBrowser mode, sets cookie, and redirects straight to /home!
+    let cb = http
+        .get(format!(
+            "{}/api/auth/oidc/callback?code=web-code&state={state_param}",
+            srv.base_url
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cb.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        cb.headers().get(reqwest::header::LOCATION).unwrap(),
+        "/home"
+    );
+    let web_cookie = extract_cookie_pair(&cb).expect("jot_session cookie");
+
+    let home_html = http
+        .get(format!("{}/home", srv.base_url))
+        .header(reqwest::header::COOKIE, &web_cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(home_html.contains("web-sso@example.com"));
 }

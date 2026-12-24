@@ -66,6 +66,14 @@ pub struct Config {
     #[serde(default)]
     pub cors_origin: Option<String>,
     #[serde(default)]
+    pub admin_email: Option<String>,
+    #[serde(default)]
+    pub admin_password: Option<String>,
+    #[serde(default)]
+    pub default_quota_mb: u64,
+    #[serde(default)]
+    pub oidc_admin_emails: Vec<String>,
+    #[serde(default)]
     pub oidc: Option<OidcConfig>,
 }
 
@@ -93,6 +101,10 @@ impl Default for Config {
             session_ttl_days: default_session_ttl_days(),
             max_body_mb: default_max_body_mb(),
             cors_origin: None,
+            admin_email: None,
+            admin_password: None,
+            default_quota_mb: 0,
+            oidc_admin_emails: Vec::new(),
             oidc: None,
         }
     }
@@ -138,6 +150,31 @@ impl Config {
         if let Ok(cors) = std::env::var("JOT_CORS_ORIGIN") {
             if !cors.trim().is_empty() {
                 cfg.cors_origin = Some(cors);
+            }
+        }
+        if let Ok(admin_email) = std::env::var("JOT_ADMIN_EMAIL") {
+            if !admin_email.trim().is_empty() {
+                cfg.admin_email = Some(admin_email.trim().to_string());
+            }
+        }
+        if let Ok(admin_pw) = std::env::var("JOT_ADMIN_PASSWORD") {
+            if !admin_pw.is_empty() {
+                cfg.admin_password = Some(admin_pw);
+            }
+        }
+        if let Ok(quota_mb) = std::env::var("JOT_DEFAULT_QUOTA_MB") {
+            if let Ok(parsed) = quota_mb.trim().parse::<u64>() {
+                cfg.default_quota_mb = parsed;
+            }
+        }
+        if let Ok(raw_admins) = std::env::var("JOT_OIDC_ADMIN_EMAILS") {
+            let list: Vec<String> = raw_admins
+                .split(',')
+                .map(|s| s.trim().to_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect();
+            if !list.is_empty() {
+                cfg.oidc_admin_emails = list;
             }
         }
 

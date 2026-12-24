@@ -6,9 +6,8 @@ use comrak::{markdown_to_html, Options};
 
 use crate::db::PublicShareRecord;
 
-/// Renders a shared note's Markdown into sanitized HTML, rewriting `:/<id>` links
-/// to `/s/{share_id}/r/{id}` so embedded images and attachments load cleanly.
-pub fn render_shared_markdown(share_id: &str, markdown: &str) -> (String, bool, bool) {
+/// Renders Markdown into sanitized HTML, rewriting `:/<id>` links to `{resource_prefix}/{id}`.
+pub fn render_markdown_with_prefix(resource_prefix: &str, markdown: &str) -> (String, bool, bool) {
     let mut options = Options::default();
     options.extension.strikethrough = true;
     options.extension.tagfilter = true;
@@ -21,7 +20,7 @@ pub fn render_shared_markdown(share_id: &str, markdown: &str) -> (String, bool, 
     options.extension.math_code = true;
     options.render.unsafe_ = false;
 
-    let rewritten = rewrite_share_resource_links(share_id, markdown);
+    let rewritten = rewrite_resource_links(resource_prefix, markdown);
     let raw_html = markdown_to_html(&rewritten, &options);
     let has_math = raw_html.contains("data-math-style=");
     let has_mermaid = raw_html.contains("language-mermaid");
@@ -30,7 +29,13 @@ pub fn render_shared_markdown(share_id: &str, markdown: &str) -> (String, bool, 
     (sanitized, has_math, has_mermaid)
 }
 
-fn rewrite_share_resource_links(share_id: &str, input: &str) -> String {
+/// Renders a shared note's Markdown into sanitized HTML, rewriting `:/<id>` links
+/// to `/s/{share_id}/r/{id}` so embedded images and attachments load cleanly.
+pub fn render_shared_markdown(share_id: &str, markdown: &str) -> (String, bool, bool) {
+    render_markdown_with_prefix(&format!("/s/{share_id}/r"), markdown)
+}
+
+fn rewrite_resource_links(resource_prefix: &str, input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let bytes = input.as_bytes();
     let mut i = 0;
@@ -48,9 +53,9 @@ fn rewrite_share_resource_links(share_id: &str, input: &str) -> String {
                     .filter(|c| *c != '-')
                     .map(|c| c.to_ascii_lowercase())
                     .collect();
-                out.push_str("(/s/");
-                out.push_str(share_id);
-                out.push_str("/r/");
+                out.push('(');
+                out.push_str(resource_prefix);
+                out.push('/');
                 out.push_str(&normalized);
                 i = end;
                 continue;
