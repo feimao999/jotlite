@@ -1,0 +1,383 @@
+#include "WysiwygEditor.h"
+
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QInputDialog>
+#include <QMimeData>
+#include <QRegularExpression>
+#include <QResizeEvent>
+#include <QTextBlock>
+#include <QTextList>
+#include <QTextTable>
+#include <QUrl>
+
+#include "JotTextDocument.h"
+#include "core/I18n.h"
+#include "core/JotClient.h"
+
+WysiwygEditor::WysiwygEditor(JotClient *client, QWidget *parent)
+    : QTextEdit(parent), m_client(client) {
+    m_doc = new JotTextDocument(client, this);
+    m_doc->setDocumentMargin(18);
+    setDocument(m_doc);
+    setAcceptRichText(true);
+    setAcceptDrops(true);
+    setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    m_palette = ThemeManager::paletteFor(QStringLiteral("light"));
+
+    m_syncTimer = new QTimer(this);
+    m_syncTimer->setSingleShot(true);
+    m_syncTimer->setInterval(260);
+    connect(m_syncTimer, &QTimer::timeout, this, [this]() {
+        if (!m_loading) {
+            emit markdownEdited(exportMarkdown());
+        }
+    });
+    connect(this, &QTextEdit::textChanged, this, [this]() {
+        if (!m_loading) {
+            m_syncTimer->start();
+        }
+    });
+}
+
+void WysiwygEditor::setThemeAndStyle(
+    const ThemePalette &palette,
+    int fontSizePx,
+    const QString &customStyleCss
+) {
+    m_palette = palette;
+    m_documentCss = ThemeManager::buildDocumentCss(palette, fontSizePx, customStyleCss);
+    m_doc->setDefaultStyleSheet(m_documentCss);
+
+    QFont f;
+    f.setFamilies({
+        QStringLiteral("Roboto"),
+        QStringLiteral("Microsoft YaHei UI"),
+        QStringLiteral("Segoe UI"),
+        QStringLiteral("Noto Sans CJK SC"),
+    });
+    f.setPixelSize(qBound(10, fontSizePx, 28));
+    setFont(f);
+}
+
+void WysiwygEditor::loadFromMarkdown(const QString &markdown) {
+    m_loading = true;
+    m_syncTimer->stop();
+    m_doc->setMaxImageWidth(qMax(240, viewport()->width() - 48));
+    m_doc->setDefaultStyleSheet(m_documentCss);
+
+    QString html;
+    if (m_client && m_client->isOpen()) {
+        const JotResult res = m_client->call(
+            QStringLiteral("render_markdown_cmd"),
+            QJsonObject{{QStringLiteral("markdown"), markdown}}
+        );
+        if (res.ok) {
+            html = res.value.toObject().value(QStringLiteral("html")).toString();
+        }
+    }
+    if (html.isEmpty() && !markdown.isEmpty()) {
+        m_doc->setMarkdown(markdown);
+    } else {
+        m_doc->setHtml(QStringLiteral("<html><body>") + prepareHtmlForWysiwyg(html) + QStringLiteral("</body></html>"));
+    }
+    m_loading = false;
+}
+
+QString WysiwygEditor::exportMarkdown() const {
+    if (!m_client || !m_client->isOpen()) {
+        return m_doc->toMarkdown();
+    }
+    // Preserve Qt task list markers (QTextBlockFormat::MarkerType) as data-checked on <li>
+    // so `jot_core::html_to_markdown` emits exact `- [x]` / `- [ ]` lines.
+    QString html = m_doc->toHtml();
+
+    // Normalize Qt task checkbox glyphs back to GFM checkboxes if inserted via toolbar
+    html.replace(QStringLiteral("<li>☐ "), QStringLiteral("<li class=\"unchecked\">"));
+    html.replace(QStringLiteral("<li>☑ "), QStringLiteral("<li class=\"checked\">"));
+
+    const JotResult res = m_client->call(
+        QStringLiteral("html_to_markdown"),
+        QJsonObject{{QStringLiteral("html"), html}}
+    );
+    if (res.ok) {
+        return res.value.toString();
+    }
+    return m_doc->toMarkdown();
+}
+
+QString WysiwygEditor::prepareHtmlForWysiwyg(const QString &renderedHtml) const {
+    QString out = renderedHtml;
+    // Convert GFM checkbox inputs into editable list items that round-trip cleanly.
+    static const QRegularExpression checkedRe(
+        QStringLiteral("<input\\b[^>]*checked[^>]*>"),
+        QRegularExpression::CaseInsensitiveOption
+    );
+    static const QRegularExpression uncheckedRe(
+        QStringLiteral("<input\\b[^>]*type=[\"']checkbox[\"'][^>]*>"),
+        QRegularExpression::CaseInsensitiveOption
+    );
+    out.replace(checkedRe, QStringLiteral("☑ "));
+    out.replace(uncheckedRe, QStringLiteral("☐ "));
+    out.replace(QStringLiteral("<li>☑ "), QStringLiteral("<li style=\"list-style-type:none;\">☑ "));
+    out.replace(QStringLiteral("<li>☐ "), QStringLiteral("<li style=\"list-style-type:none;\">☐ "));
+    return out;
+}
+
+void WysiwygEditor::setHeadingLevel(int level) {
+    QTextCursor c = textCursor();
+    c.beginEditBlock();
+    QTextBlockFormat bf = c.blockFormat();
+    bf.setHeadingLevel(qBound(0, level, 6));
+    c.setBlockFormat(bf);
+
+    QTextCharFormat cf;
+    if (level == 0) {
+        cf.setFontWeight(QFont::Normal);
+        cf.setProperty(QTextFormat::FontSizeAdjustment, 0);
+    } else {
+        cf.setFontWeight(QFont::DemiBold);
+        const int adj = qMax(0, 4 - level);
+        cf.setProperty(QTextFormat::FontSizeAdjustment, adj);
+    }
+    c.select(QTextCursor::BlockUnderCursor);
+    c.mergeCharFormat(cf);
+    c.clearSelection();
+    c.endEditBlock();
+    setTextCursor(c);
+    setFocus();
+}
+
+void WysiwygEditor::toggleList(QTextListFormat::Style style, bool taskList) {
+    QTextCursor c = textCursor();
+    c.beginEditBlock();
+    if (c.currentList()) {
+        QTextBlockFormat bf = c.blockFormat();
+        bf.setObjectIndex(-1);
+        c.setBlockFormat(bf);
+    } else {
+        QTextListFormat lf;
+        lf.setStyle(style);
+        c.createList(lf);
+        if (taskList) {
+            c.movePosition(QTextCursor::StartOfBlock);
+            c.insertText(QStringLiteral("☐ "));
+        }
+    }
+    c.endEditBlock();
+    setTextCursor(c);
+    setFocus();
+}
+
+void WysiwygEditor::applyAction(const QString &action, const QString &dateTimeText) {
+    if (action == QStringLiteral("undo")) { undo(); return; }
+    if (action == QStringLiteral("redo")) { redo(); return; }
+
+    QTextCursor c = textCursor();
+    QTextCharFormat cf = c.charFormat();
+
+    if (action == QStringLiteral("bold")) {
+        QTextCharFormat f;
+        f.setFontWeight(cf.fontWeight() >= QFont::Bold ? QFont::Normal : QFont::Bold);
+        mergeCurrentCharFormat(f);
+    } else if (action == QStringLiteral("italic")) {
+        QTextCharFormat f;
+        f.setFontItalic(!cf.fontItalic());
+        mergeCurrentCharFormat(f);
+    } else if (action == QStringLiteral("underline")) {
+        QTextCharFormat f;
+        f.setFontUnderline(!cf.fontUnderline());
+        mergeCurrentCharFormat(f);
+    } else if (action == QStringLiteral("strike")) {
+        QTextCharFormat f;
+        f.setFontStrikeOut(!cf.fontStrikeOut());
+        mergeCurrentCharFormat(f);
+    } else if (action == QStringLiteral("highlight")) {
+        QTextCharFormat f;
+        const bool hasBg = (cf.background().style() != Qt::NoBrush && cf.background().color().alpha() > 0);
+        if (hasBg) {
+            f.clearBackground();
+            f.clearForeground();
+        } else {
+            f.setBackground(QColor(m_palette.markBg));
+            f.setForeground(QColor(m_palette.markFg));
+        }
+        mergeCurrentCharFormat(f);
+    } else if (action == QStringLiteral("superscript")) {
+        QTextCharFormat f;
+        f.setVerticalAlignment(
+            cf.verticalAlignment() == QTextCharFormat::AlignSuperScript
+                ? QTextCharFormat::AlignNormal
+                : QTextCharFormat::AlignSuperScript
+        );
+        mergeCurrentCharFormat(f);
+    } else if (action == QStringLiteral("subscript")) {
+        QTextCharFormat f;
+        f.setVerticalAlignment(
+            cf.verticalAlignment() == QTextCharFormat::AlignSubScript
+                ? QTextCharFormat::AlignNormal
+                : QTextCharFormat::AlignSubScript
+        );
+        mergeCurrentCharFormat(f);
+    } else if (action == QStringLiteral("clearFormat")) {
+        QTextCharFormat plain;
+        c.setCharFormat(plain);
+        QTextBlockFormat bf;
+        c.setBlockFormat(bf);
+        setTextCursor(c);
+    } else if (action == QStringLiteral("inlineCode")) {
+        QTextCharFormat f;
+        f.setFontFamilies({QStringLiteral("Consolas"), QStringLiteral("monospace")});
+        f.setBackground(QColor(m_palette.bgCode));
+        mergeCurrentCharFormat(f);
+    } else if (action == QStringLiteral("codeBlock")) {
+        c.insertHtml(QStringLiteral("<pre><code>code</code></pre><p></p>"));
+    } else if (action == QStringLiteral("link")) {
+        bool ok = false;
+        const QString url = QInputDialog::getText(
+            this, L("插入超链接", "Insert Link"), L("链接地址 (URL):", "URL:"),
+            QLineEdit::Normal, QStringLiteral("https://"), &ok
+        );
+        if (ok && !url.trimmed().isEmpty()) {
+            const QString label = c.hasSelection() ? c.selectedText() : url.trimmed();
+            c.insertHtml(QStringLiteral("<a href=\"%1\">%2</a>").arg(url.trimmed().toHtmlEscaped(), label.toHtmlEscaped()));
+        }
+    } else if (action == QStringLiteral("bulletList")) {
+        toggleList(QTextListFormat::ListDisc, false);
+    } else if (action == QStringLiteral("orderedList")) {
+        toggleList(QTextListFormat::ListDecimal, false);
+    } else if (action == QStringLiteral("taskList")) {
+        toggleList(QTextListFormat::ListDisc, true);
+    } else if (action == QStringLiteral("quote")) {
+        QTextBlockFormat bf = c.blockFormat();
+        bf.setLeftMargin(bf.leftMargin() > 0 ? 0 : 20);
+        c.setBlockFormat(bf);
+    } else if (action == QStringLiteral("table")) {
+        QTextTableFormat tf;
+        tf.setBorder(1);
+        tf.setCellPadding(6);
+        tf.setCellSpacing(0);
+        c.insertTable(3, 2, tf);
+    } else if (action == QStringLiteral("hr")) {
+        c.insertHtml(QStringLiteral("<hr /><p></p>"));
+    } else if (action == QStringLiteral("dateTime")) {
+        c.insertText(dateTimeText);
+    } else if (action == QStringLiteral("mathInline")) {
+        c.insertText(QStringLiteral("$E=mc^2$"));
+    } else if (action == QStringLiteral("mathBlock")) {
+        c.insertText(QStringLiteral("\n$$\n\\sum_{i=1}^{n} i\n$$\n"));
+    } else if (action == QStringLiteral("toc")) {
+        c.insertText(QStringLiteral("[toc]"));
+    } else if (action.startsWith(QStringLiteral("heading"))) {
+        bool ok = false;
+        const int lvl = action.mid(7).toInt(&ok);
+        setHeadingLevel(ok ? lvl : 2);
+    }
+    setFocus();
+}
+
+void WysiwygEditor::insertAttachment(const QString &filename, const QString &resourceId, bool isImage) {
+    QTextCursor c = textCursor();
+    if (isImage) {
+        c.insertHtml(QStringLiteral("<img src=\"jot://%1\" alt=\"%2\" />")
+                         .arg(resourceId, filename.toHtmlEscaped()));
+    } else {
+        c.insertHtml(QStringLiteral("<a href=\"jot://%1\">%2</a>")
+                         .arg(resourceId, filename.toHtmlEscaped()));
+    }
+    setFocus();
+}
+
+bool WysiwygEditor::findText(const QString &query, bool backward, bool caseSensitive) {
+    if (query.isEmpty()) return false;
+    QTextDocument::FindFlags flags;
+    if (backward) flags |= QTextDocument::FindBackward;
+    if (caseSensitive) flags |= QTextDocument::FindCaseSensitively;
+    if (find(query, flags)) return true;
+
+    QTextCursor c = textCursor();
+    c.movePosition(backward ? QTextCursor::End : QTextCursor::Start);
+    setTextCursor(c);
+    return find(query, flags);
+}
+
+int WysiwygEditor::replaceCurrent(const QString &query, const QString &replacement, bool caseSensitive) {
+    if (query.isEmpty()) return 0;
+    QTextCursor c = textCursor();
+    const Qt::CaseSensitivity cs = caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
+    if (c.hasSelection() && c.selectedText().compare(query, cs) == 0) {
+        c.insertText(replacement);
+        findText(query, false, caseSensitive);
+        return 1;
+    }
+    if (findText(query, false, caseSensitive)) {
+        textCursor().insertText(replacement);
+        return 1;
+    }
+    return 0;
+}
+
+int WysiwygEditor::replaceAll(const QString &query, const QString &replacement, bool caseSensitive) {
+    if (query.isEmpty()) return 0;
+    QTextDocument::FindFlags flags;
+    if (caseSensitive) flags |= QTextDocument::FindCaseSensitively;
+
+    int count = 0;
+    QTextCursor c(document());
+    c.beginEditBlock();
+    while (!(c = document()->find(query, c, flags)).isNull()) {
+        c.insertText(replacement);
+        ++count;
+    }
+    c.endEditBlock();
+    return count;
+}
+
+void WysiwygEditor::insertFromMimeData(const QMimeData *source) {
+    if (source && source->hasImage()) {
+        const QImage img = qvariant_cast<QImage>(source->imageData());
+        if (!img.isNull()) {
+            emit imagePasted(img);
+            return;
+        }
+    }
+    if (source && source->hasUrls()) {
+        QStringList localFiles;
+        for (const QUrl &u : source->urls()) {
+            if (u.isLocalFile()) localFiles.append(u.toLocalFile());
+        }
+        if (!localFiles.isEmpty()) {
+            emit filesDropped(localFiles);
+            return;
+        }
+    }
+    QTextEdit::insertFromMimeData(source);
+}
+
+void WysiwygEditor::dragEnterEvent(QDragEnterEvent *event) {
+    if (event->mimeData()->hasUrls()) {
+        event->acceptProposedAction();
+        return;
+    }
+    QTextEdit::dragEnterEvent(event);
+}
+
+void WysiwygEditor::dropEvent(QDropEvent *event) {
+    if (event->mimeData()->hasUrls()) {
+        QStringList localFiles;
+        for (const QUrl &u : event->mimeData()->urls()) {
+            if (u.isLocalFile()) localFiles.append(u.toLocalFile());
+        }
+        if (!localFiles.isEmpty()) {
+            emit filesDropped(localFiles);
+            event->acceptProposedAction();
+            return;
+        }
+    }
+    QTextEdit::dropEvent(event);
+}
+
+void WysiwygEditor::resizeEvent(QResizeEvent *event) {
+    QTextEdit::resizeEvent(event);
+    m_doc->setMaxImageWidth(qMax(240, viewport()->width() - 48));
+}

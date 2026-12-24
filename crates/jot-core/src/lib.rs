@@ -17,8 +17,9 @@ pub use export::{
     ExportScope,
 };
 pub use import::{
-    import_enex, import_html, import_jex, import_joplin_database, import_markdown,
-    import_markdown_frontmatter, import_obsidian_vault, import_raw_dir, import_txt,
+    html_to_markdown, import_enex, import_html, import_jex, import_joplin_database,
+    import_markdown, import_markdown_frontmatter, import_obsidian_vault, import_raw_dir,
+    import_txt,
 };
 pub use render::{
     render_markdown, render_markdown_with_options, MarkdownRenderOptions, RenderedMarkdown,

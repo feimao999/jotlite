@@ -210,6 +210,62 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  native-qt:
+    name: Native Qt 6 Desktop (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            qt_arch: win64_msvc2022_64
+          - os: ubuntu-latest
+            qt_arch: linux_gcc_64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Qt & Xvfb dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build xvfb libgl1-mesa-dev libxkbcommon-dev libxcb-cursor0
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.3"
+          arch: ${{ matrix.qt_arch }}
+          install-deps: "true"
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: native-qt-${{ matrix.os }}
+
+      - name: Build jot-ffi (release)
+        run: cargo build --release -p jot-ffi
+
+      - name: Configure & Build Qt 6 Native App
+        shell: bash
+        run: |
+          cmake -S apps/desktop-qt -B apps/desktop-qt/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$Qt6_DIR" \
+            -DJOT_FFI_LIB_DIR="$PWD/target/release"
+          cmake --build apps/desktop-qt/build
+
+      - name: Run Qt 6 Native Tests (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: ctest --test-dir apps/desktop-qt/build --output-on-failure
+
+      - name: Run Qt 6 Native Tests (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a ctest --test-dir apps/desktop-qt/build --output-on-failure
+
   server-docker-check:
     name: Server Docker Image Check
     runs-on: ubuntu-latest

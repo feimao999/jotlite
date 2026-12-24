@@ -2156,6 +2156,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "jot-ffi"
+version = "0.2.2"
+dependencies = [
+ "jot-runtime",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "jot-model"
 version = "0.2.2"
 dependencies = [
@@ -2164,6 +2176,24 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.21",
  "uuid",
+]
+
+[[package]]
+name = "jot-runtime"
+version = "0.2.2"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "hex",
+ "jot-core",
+ "jot-model",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tower-http",
+ "tracing",
 ]
 
 [[package]]

@@ -167,6 +167,97 @@ jobs:
         with:
           files: JotLite-${{ github.ref_name }}-android-arm64.apk
 
+  desktop-qt-windows:
+    name: Build Native Qt 6 Portable (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.3"
+          arch: win64_msvc2022_64
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: native-qt-win-release
+      - name: Build jot-ffi (release)
+        run: cargo build --release -p jot-ffi
+      - name: Build Qt 6 Native Desktop
+        shell: bash
+        run: |
+          cmake -S apps/desktop-qt -B apps/desktop-qt/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$Qt6_DIR" \
+            -DJOT_FFI_LIB_DIR="$PWD/target/release" \
+            -DJOTLITE_BUILD_TESTS=OFF
+          cmake --build apps/desktop-qt/build
+      - name: Deploy & Package Portable ZIP
+        shell: pwsh
+        run: |
+          $stage = "JotLite-Native-Windows-x64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "apps/desktop-qt/build/jotlite.exe" "$stage/"
+          Copy-Item "apps/desktop-qt/build/jot_ffi.dll" "$stage/"
+          & "$env:Qt6_DIR/bin/windeployqt.exe" --release --no-translations --no-opengl-sw --no-system-d3d-compiler "$stage/jotlite.exe"
+          Compress-Archive -Path "$stage/*" -DestinationPath "JotLite-${{ github.ref_name }}-native-windows-x64.zip" -Force
+      - name: Upload Native Windows ZIP to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: JotLite-${{ github.ref_name }}-native-windows-x64.zip
+
+  desktop-qt-linux:
+    name: Build Native Qt 6 Tarball (Linux x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux Qt build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libgl1-mesa-dev libxkbcommon-dev patchelf
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.8.3"
+          arch: linux_gcc_64
+          install-deps: "true"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: native-qt-linux-release
+      - name: Build jot-ffi (release)
+        run: cargo build --release -p jot-ffi
+      - name: Build Qt 6 Native Desktop
+        run: |
+          cmake -S apps/desktop-qt -B apps/desktop-qt/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="$Qt6_DIR" \
+            -DJOT_FFI_LIB_DIR="$PWD/target/release" \
+            -DJOTLITE_BUILD_TESTS=OFF
+          cmake --build apps/desktop-qt/build
+      - name: Package Linux Tarball
+        run: |
+          STAGE="JotLite-Native-Linux-x86_64"
+          mkdir -p "$STAGE/bin" "$STAGE/lib" "$STAGE/plugins/platforms" "$STAGE/plugins/imageformats"
+          cp apps/desktop-qt/build/jotlite "$STAGE/bin/"
+          cp target/release/libjot_ffi.so "$STAGE/lib/"
+          cp -P "$Qt6_DIR"/lib/libQt6Core.so* "$Qt6_DIR"/lib/libQt6Gui.so* "$Qt6_DIR"/lib/libQt6Widgets.so* "$Qt6_DIR"/lib/libQt6PrintSupport.so* "$Qt6_DIR"/lib/libQt6Concurrent.so* "$Qt6_DIR"/lib/libQt6DBus.so* "$Qt6_DIR"/lib/libQt6XcbQpa.so* "$Qt6_DIR"/lib/libicui18n.so* "$Qt6_DIR"/lib/libicuuc.so* "$Qt6_DIR"/lib/libicudata.so* "$STAGE/lib/" 2>/dev/null || true
+          cp "$Qt6_DIR"/plugins/platforms/libqxcb.so "$STAGE/plugins/platforms/" 2>/dev/null || true
+          cp "$Qt6_DIR"/plugins/platforms/libqwayland*.so "$STAGE/plugins/platforms/" 2>/dev/null || true
+          cp "$Qt6_DIR"/plugins/imageformats/*.so "$STAGE/plugins/imageformats/" 2>/dev/null || true
+          cat <<'EOF' > "$STAGE/jotlite.sh"
+          #!/usr/bin/env bash
+          DIR="$(cd "$(dirname "$0")" && pwd)"
+          export LD_LIBRARY_PATH="$DIR/lib:${LD_LIBRARY_PATH:-}"
+          export QT_PLUGIN_PATH="$DIR/plugins"
+          exec "$DIR/bin/jotlite" "$@"
+          EOF
+          chmod +x "$STAGE/jotlite.sh"
+          tar -czf "JotLite-${{ github.ref_name }}-native-linux-x86_64.tar.gz" "$STAGE"
+      - name: Upload Native Linux Tarball to Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: JotLite-${{ github.ref_name }}-native-linux-x86_64.tar.gz
+
   web-clipper:
     name: Package Web Clipper Extensions (Chrome & Firefox MV3)
     runs-on: ubuntu-latest

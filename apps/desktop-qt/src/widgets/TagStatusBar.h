@@ -1,0 +1,33 @@
+#pragma once
+
+#include <QJsonArray>
+#include <QLabel>
+#include <QLineEdit>
+#include <QWidget>
+
+class QHBoxLayout;
+
+class TagStatusBar : public QWidget {
+    Q_OBJECT
+public:
+    explicit TagStatusBar(QWidget *parent = nullptr);
+
+    void setNoteTags(const QJsonArray &tags);
+    void setAllTagSuggestions(const QStringList &allTags);
+    void setTextStats(const QString &markdown);
+    void setSaveState(const QString &stateText);
+    void setExternalEditing(bool active);
+
+signals:
+    void addTagRequested(const QString &tagTitle);
+    void removeTagRequested(const QString &tagId);
+    void stopExternalEditingRequested();
+
+private:
+    QWidget *m_pillsContainer = nullptr;
+    QHBoxLayout *m_pillsLayout = nullptr;
+    QLineEdit *m_tagInput = nullptr;
+    QLabel *m_extBadge = nullptr;
+    QLabel *m_statsLabel = nullptr;
+    QLabel *m_saveLabel = nullptr;
+};
