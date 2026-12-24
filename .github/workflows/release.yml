@@ -186,20 +186,24 @@ jobs:
       - name: Build Qt 6 Native Desktop
         shell: bash
         run: |
+          QT_DIR="${QT_ROOT_DIR:-$Qt6_DIR}"
           cmake -S apps/desktop-qt -B apps/desktop-qt/build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_PREFIX_PATH="$Qt6_DIR" \
+            -DCMAKE_PREFIX_PATH="$QT_DIR" \
             -DJOT_FFI_LIB_DIR="$PWD/target/release" \
             -DJOTLITE_BUILD_TESTS=OFF
           cmake --build apps/desktop-qt/build
       - name: Deploy & Package Portable ZIP
         shell: pwsh
         run: |
+          $qtRoot = if ($env:QT_ROOT_DIR) { $env:QT_ROOT_DIR } else { $env:Qt6_DIR }
+          if (-not $qtRoot) { throw "QT_ROOT_DIR is not set" }
           $stage = "JotLite-Native-Windows-x64"
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
           Copy-Item "apps/desktop-qt/build/jotlite.exe" "$stage/"
           Copy-Item "apps/desktop-qt/build/jot_ffi.dll" "$stage/"
-          & "$env:Qt6_DIR/bin/windeployqt.exe" --release --no-translations --no-opengl-sw --no-system-d3d-compiler "$stage/jotlite.exe"
+          & "$qtRoot/bin/windeployqt.exe" --release --no-translations --no-opengl-sw --no-system-d3d-compiler --dir $stage "$stage/jotlite.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Compress-Archive -Path "$stage/*" -DestinationPath "JotLite-${{ github.ref_name }}-native-windows-x64.zip" -Force
       - name: Upload Native Windows ZIP to Release
         uses: softprops/action-gh-release@v2
@@ -228,22 +232,27 @@ jobs:
         run: cargo build --release -p jot-ffi
       - name: Build Qt 6 Native Desktop
         run: |
+          QT_DIR="${QT_ROOT_DIR:-$Qt6_DIR}"
           cmake -S apps/desktop-qt -B apps/desktop-qt/build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_PREFIX_PATH="$Qt6_DIR" \
+            -DCMAKE_PREFIX_PATH="$QT_DIR" \
             -DJOT_FFI_LIB_DIR="$PWD/target/release" \
             -DJOTLITE_BUILD_TESTS=OFF
           cmake --build apps/desktop-qt/build
       - name: Package Linux Tarball
         run: |
+          QT_DIR="${QT_ROOT_DIR:-$Qt6_DIR}"
+          test -d "$QT_DIR/lib"
           STAGE="JotLite-Native-Linux-x86_64"
-          mkdir -p "$STAGE/bin" "$STAGE/lib" "$STAGE/plugins/platforms" "$STAGE/plugins/imageformats"
+          mkdir -p "$STAGE/bin" "$STAGE/lib" "$STAGE/plugins/platforms" "$STAGE/plugins/imageformats" "$STAGE/plugins/iconengines"
           cp apps/desktop-qt/build/jotlite "$STAGE/bin/"
           cp target/release/libjot_ffi.so "$STAGE/lib/"
-          cp -P "$Qt6_DIR"/lib/libQt6Core.so* "$Qt6_DIR"/lib/libQt6Gui.so* "$Qt6_DIR"/lib/libQt6Widgets.so* "$Qt6_DIR"/lib/libQt6PrintSupport.so* "$Qt6_DIR"/lib/libQt6Svg.so* "$Qt6_DIR"/lib/libQt6Concurrent.so* "$Qt6_DIR"/lib/libQt6DBus.so* "$Qt6_DIR"/lib/libQt6XcbQpa.so* "$Qt6_DIR"/lib/libicui18n.so* "$Qt6_DIR"/lib/libicuuc.so* "$Qt6_DIR"/lib/libicudata.so* "$STAGE/lib/" 2>/dev/null || true
-          cp "$Qt6_DIR"/plugins/platforms/libqxcb.so "$STAGE/plugins/platforms/" 2>/dev/null || true
-          cp "$Qt6_DIR"/plugins/platforms/libqwayland*.so "$STAGE/plugins/platforms/" 2>/dev/null || true
-          cp "$Qt6_DIR"/plugins/imageformats/*.so "$STAGE/plugins/imageformats/" 2>/dev/null || true
+          cp -P "$QT_DIR"/lib/libQt6Core.so* "$QT_DIR"/lib/libQt6Gui.so* "$QT_DIR"/lib/libQt6Widgets.so* "$QT_DIR"/lib/libQt6PrintSupport.so* "$QT_DIR"/lib/libQt6Svg.so* "$QT_DIR"/lib/libQt6Concurrent.so* "$QT_DIR"/lib/libQt6DBus.so* "$QT_DIR"/lib/libQt6XcbQpa.so* "$QT_DIR"/lib/libQt6WaylandClient.so* "$QT_DIR"/lib/libicui18n.so* "$QT_DIR"/lib/libicuuc.so* "$QT_DIR"/lib/libicudata.so* "$STAGE/lib/" 2>/dev/null || true
+          ls -lh "$STAGE/lib/libQt6Core.so"* "$STAGE/lib/libQt6Svg.so"*
+          cp "$QT_DIR"/plugins/platforms/libqxcb.so "$STAGE/plugins/platforms/" 2>/dev/null || true
+          cp "$QT_DIR"/plugins/platforms/libqwayland*.so "$STAGE/plugins/platforms/" 2>/dev/null || true
+          cp "$QT_DIR"/plugins/imageformats/*.so "$STAGE/plugins/imageformats/" 2>/dev/null || true
+          cp "$QT_DIR"/plugins/iconengines/*.so "$STAGE/plugins/iconengines/" 2>/dev/null || true
           cat <<'EOF' > "$STAGE/jotlite.sh"
           #!/usr/bin/env bash
           DIR="$(cd "$(dirname "$0")" && pwd)"

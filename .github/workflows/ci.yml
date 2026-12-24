@@ -251,9 +251,10 @@ jobs:
       - name: Configure & Build Qt 6 Native App
         shell: bash
         run: |
+          QT_DIR="${QT_ROOT_DIR:-$Qt6_DIR}"
           cmake -S apps/desktop-qt -B apps/desktop-qt/build -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_PREFIX_PATH="$Qt6_DIR" \
+            -DCMAKE_PREFIX_PATH="$QT_DIR" \
             -DJOT_FFI_LIB_DIR="$PWD/target/release"
           cmake --build apps/desktop-qt/build
 
