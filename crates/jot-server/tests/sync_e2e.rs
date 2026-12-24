@@ -753,14 +753,14 @@ fn extract_csrf_from_html(html: &str) -> String {
 #[tokio::test]
 async fn web_admin_console_user_promotion_local_admin_disable_quota_and_maintenance() {
     let srv = spawn_test_server().await;
-    // Bootstrap single local admin (idempotent)
+    // Bootstrap single local admin (idempotent creation; syncs password when active)
     assert!(srv
         .store
-        .ensure_admin_user("local-admin@example.com", "super-secret-123")
+        .ensure_admin_user("local-admin@example.com", "initial-pass-123")
         .unwrap());
     assert!(!srv
         .store
-        .ensure_admin_user("local-admin@example.com", "different-pass")
+        .ensure_admin_user("local-admin@example.com", "super-secret-123")
         .unwrap());
 
     // Provision an OIDC user
@@ -1152,4 +1152,54 @@ async fn web_oidc_browser_login_sets_session_cookie_and_redirects_home() {
         .await
         .unwrap();
     assert!(home_html.contains("web-sso@example.com"));
+
+    // Verify Secure cookie attribute honors X-Forwarded-Proto (not forced on plain HTTP LAN access)
+    let srv_https_cfg = spawn_test_server_with_oidc(Some(OidcConfig {
+        issuer: "https://auth.example.com".to_string(),
+        client_id: "c".to_string(),
+        client_secret: None,
+        public_base_url: "https://notes.example.com".to_string(),
+        display_name: "Authentik".to_string(),
+        scopes: "openid email".to_string(),
+        auto_provision: true,
+    }))
+    .await;
+    srv_https_cfg
+        .store
+        .ensure_admin_user("admin@example.com", "pass123456")
+        .unwrap();
+    let plain_login = http
+        .post(format!("{}/login", srv_https_cfg.base_url))
+        .form(&[("email", "admin@example.com"), ("password", "pass123456")])
+        .send()
+        .await
+        .unwrap();
+    let plain_sc = plain_login
+        .headers()
+        .get(reqwest::header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        !plain_sc.contains("Secure"),
+        "plain HTTP login should not set Secure cookie: {plain_sc}"
+    );
+
+    let https_login = http
+        .post(format!("{}/login", srv_https_cfg.base_url))
+        .header("x-forwarded-proto", "https")
+        .form(&[("email", "admin@example.com"), ("password", "pass123456")])
+        .send()
+        .await
+        .unwrap();
+    let https_sc = https_login
+        .headers()
+        .get(reqwest::header::SET_COOKIE)
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert!(
+        https_sc.contains("Secure"),
+        "HTTPS forwarded login must set Secure cookie: {https_sc}"
+    );
 }

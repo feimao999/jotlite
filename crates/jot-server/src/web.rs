@@ -101,16 +101,30 @@ fn load_web_session(state: &AppState, headers: &HeaderMap) -> Option<WebSession>
     Some(WebSession { user, token, csrf })
 }
 
-fn is_https_request(state: &AppState, headers: &HeaderMap) -> bool {
+fn is_https_request(_state: &AppState, headers: &HeaderMap) -> bool {
     if let Some(proto) = headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
     {
-        if proto.trim().eq_ignore_ascii_case("https") {
+        if proto
+            .split(',')
+            .next()
+            .is_some_and(|p| p.trim().eq_ignore_ascii_case("https"))
+        {
             return true;
         }
     }
-    state.public_base_url.starts_with("https://")
+    if let Some(ssl) = headers.get("x-forwarded-ssl").and_then(|v| v.to_str().ok()) {
+        if ssl.trim().eq_ignore_ascii_case("on") {
+            return true;
+        }
+    }
+    if let Some(fwd) = headers.get("forwarded").and_then(|v| v.to_str().ok()) {
+        if fwd.to_ascii_lowercase().contains("proto=https") {
+            return true;
+        }
+    }
+    false
 }
 
 pub fn build_session_cookie(token: &str, max_age_secs: i64, secure: bool) -> String {
@@ -349,13 +363,18 @@ async fn login_submit(
         .store
         .authenticate_with_meta(&form.email, &form.password, "web", &label)
     {
-        Ok((_user, token, _csrf, expires)) => {
+        Ok((user, token, _csrf, expires)) => {
+            tracing::info!(email = %user.email, "web login succeeded");
             make_web_login_redirect_response(&state, &headers, &token, expires, "/home")
         }
         Err(ServerDbError::Disabled) => {
+            tracing::warn!(email = %form.email, "web login rejected: account disabled");
             redirect_with_flash("/login", None, Some("该账号已被管理员禁用"))
         }
-        Err(_) => redirect_with_flash("/login", None, Some("邮箱或密码错误")),
+        Err(_) => {
+            tracing::warn!(email = %form.email, "web login failed: invalid credentials");
+            redirect_with_flash("/login", None, Some("邮箱或密码错误"))
+        }
     }
 }
 

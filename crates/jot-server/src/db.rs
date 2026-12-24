@@ -411,27 +411,43 @@ impl ServerStore {
     }
 
     /// Idempotent startup bootstrap for the single local administrator account.
-    /// If the email does not yet exist, creates it with `is_admin = 1`.
-    /// If it already exists, leaves its password and disabled flag untouched so
-    /// an admin who later disabled the break-glass account stays disabled across restarts.
+    /// - If the email does not yet exist, creates it with `is_admin = 1`.
+    /// - If it already exists as an active local account and `password` changed in compose,
+    ///   syncs the new password automatically so editing `JOT_ADMIN_PASSWORD` takes effect on restart.
+    /// - If the account was disabled by an admin, leaves it disabled and untouched across restarts.
     pub fn ensure_admin_user(&self, email: &str, password: &str) -> DbResult<bool> {
         let email_norm = email.trim().to_lowercase();
         if email_norm.is_empty() || password.is_empty() {
             return Ok(false);
         }
-        let exists: bool = {
+        let existing: Option<(String, i64)> = {
             let conn = self.lock()?;
             conn.query_row(
-                "SELECT EXISTS(SELECT 1 FROM users WHERE email = ?1)",
+                "SELECT pw_hash, is_disabled FROM users WHERE email = ?1",
                 [&email_norm],
-                |r| r.get(0),
-            )?
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
         };
-        if exists {
+        let Some((pw_hash, is_disabled)) = existing else {
+            self.create_user_with_options(&email_norm, password, true, 0)?;
+            return Ok(true);
+        };
+        if is_disabled != 0 || pw_hash == "!oidc-only" {
             return Ok(false);
         }
-        self.create_user_with_options(&email_norm, password, true, 0)?;
-        Ok(true)
+        let matches = PasswordHash::new(&pw_hash)
+            .ok()
+            .and_then(|parsed| {
+                Argon2::default()
+                    .verify_password(password.as_bytes(), &parsed)
+                    .ok()
+            })
+            .is_some();
+        if !matches {
+            self.update_user_password(&email_norm, password)?;
+        }
+        Ok(false)
     }
 
     pub fn set_user_admin_by_email(&self, email: &str, is_admin: bool) -> DbResult<()> {
