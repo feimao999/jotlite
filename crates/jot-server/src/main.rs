@@ -85,16 +85,53 @@ async fn main() -> anyhow::Result<()> {
     match cli.command.unwrap_or(Command::Serve) {
         Command::Serve => {
             if let (Some(email), Some(pw)) = (&cfg.admin_email, &cfg.admin_password) {
-                if store.ensure_admin_user(email, pw)? {
-                    info!(email = %email, "bootstrapped initial local administrator account");
-                }
+                let created = store.sync_managed_local_admin(email, pw, cfg.admin_enabled)?;
+                info!(
+                    email = %email,
+                    created = created,
+                    enabled = cfg.admin_enabled,
+                    "synced compose-managed local administrator account"
+                );
             }
+            let sched_store = Arc::clone(&store);
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(600));
+                loop {
+                    ticker.tick().await;
+                    let s = Arc::clone(&sched_store);
+                    if let Ok(results) =
+                        tokio::task::spawn_blocking(move || s.run_due_tasks()).await
+                    {
+                        for (task_key, outcome) in results {
+                            match outcome {
+                                Ok(summary) => info!(
+                                    task = %task_key,
+                                    summary = %summary,
+                                    "scheduled maintenance task finished"
+                                ),
+                                Err(err) => tracing::warn!(
+                                    task = %task_key,
+                                    error = %err,
+                                    "scheduled maintenance task failed"
+                                ),
+                            }
+                        }
+                    }
+                }
+            });
             let state = AppState::new(store, &cfg);
+            let tz_label = state.timezone_label.clone();
             let app = build_router(state, &cfg);
             let listener = TcpListener::bind(&cfg.listen)
                 .await
                 .with_context(|| format!("failed to bind {}", cfg.listen))?;
-            info!(listen = %cfg.listen, data_dir = %cfg.data_dir.display(), "jot-server listening");
+            info!(
+                listen = %cfg.listen,
+                data_dir = %cfg.data_dir.display(),
+                timezone = %tz_label,
+                "jot-server listening"
+            );
             axum::serve(listener, app)
                 .with_graceful_shutdown(shutdown_signal())
                 .await?;

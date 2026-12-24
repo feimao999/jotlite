@@ -69,12 +69,24 @@ pub struct Config {
     pub admin_email: Option<String>,
     #[serde(default)]
     pub admin_password: Option<String>,
+    #[serde(default = "default_admin_enabled")]
+    pub admin_enabled: bool,
+    #[serde(default = "default_timezone")]
+    pub timezone: String,
     #[serde(default)]
     pub default_quota_mb: u64,
     #[serde(default)]
     pub oidc_admin_emails: Vec<String>,
     #[serde(default)]
     pub oidc: Option<OidcConfig>,
+}
+
+fn default_admin_enabled() -> bool {
+    true
+}
+
+fn default_timezone() -> String {
+    "UTC".to_string()
 }
 
 fn default_listen() -> String {
@@ -103,6 +115,8 @@ impl Default for Config {
             cors_origin: None,
             admin_email: None,
             admin_password: None,
+            admin_enabled: default_admin_enabled(),
+            timezone: default_timezone(),
             default_quota_mb: 0,
             oidc_admin_emails: Vec::new(),
             oidc: None,
@@ -160,6 +174,19 @@ impl Config {
         if let Ok(admin_pw) = std::env::var("JOT_ADMIN_PASSWORD") {
             if !admin_pw.is_empty() {
                 cfg.admin_password = Some(admin_pw);
+            }
+        }
+        if let Ok(admin_en) = std::env::var("JOT_ADMIN_ENABLED") {
+            let low = admin_en.trim().to_ascii_lowercase();
+            if matches!(low.as_str(), "0" | "false" | "no" | "off") {
+                cfg.admin_enabled = false;
+            } else if matches!(low.as_str(), "1" | "true" | "yes" | "on") {
+                cfg.admin_enabled = true;
+            }
+        }
+        if let Ok(tz) = std::env::var("TZ").or_else(|_| std::env::var("JOT_TZ")) {
+            if !tz.trim().is_empty() {
+                cfg.timezone = tz.trim().to_string();
             }
         }
         if let Ok(quota_mb) = std::env::var("JOT_DEFAULT_QUOTA_MB") {

@@ -849,15 +849,18 @@ async fn web_admin_console_user_promotion_local_admin_disable_quota_and_maintena
         .unwrap();
     assert_eq!(promote.status(), StatusCode::SEE_OTHER);
 
-    // Now the Authentik user can open /admin/users and disable the break-glass local admin!
-    let oidc_admin_html = http
+    // Now the Authentik user can open /admin/users, but CANNOT modify, disable, reset password, or delete
+    // the Compose-managed local admin account!
+    let oidc_admin_resp = http
         .get(format!("{}/admin/users", srv.base_url))
         .header(reqwest::header::COOKIE, &oidc_cookie)
         .send()
         .await
         .unwrap();
-    assert_eq!(oidc_admin_html.status(), StatusCode::OK);
-    let oidc_csrf = extract_csrf_from_html(&oidc_admin_html.text().await.unwrap());
+    assert_eq!(oidc_admin_resp.status(), StatusCode::OK);
+    let oidc_admin_html = oidc_admin_resp.text().await.unwrap();
+    assert!(oidc_admin_html.contains("Compose 托管"));
+    let oidc_csrf = extract_csrf_from_html(&oidc_admin_html);
 
     let local_admin_id = srv
         .store
@@ -867,7 +870,7 @@ async fn web_admin_console_user_promotion_local_admin_disable_quota_and_maintena
         .find(|u| u.email == "local-admin@example.com")
         .unwrap()
         .id;
-    let disable_local = http
+    let try_disable_local = http
         .post(format!(
             "{}/admin/users/{local_admin_id}/update",
             srv.base_url
@@ -882,21 +885,76 @@ async fn web_admin_console_user_promotion_local_admin_disable_quota_and_maintena
         .send()
         .await
         .unwrap();
-    assert_eq!(disable_local.status(), StatusCode::SEE_OTHER);
+    assert_eq!(try_disable_local.status(), StatusCode::SEE_OTHER);
+    assert!(try_disable_local
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("err="));
 
-    // Local admin can no longer authenticate via API or Web, and restart bootstrap won't re-enable it
+    let try_reset_local = http
+        .post(format!(
+            "{}/admin/users/{local_admin_id}/reset-password",
+            srv.base_url
+        ))
+        .header(reqwest::header::COOKIE, &oidc_cookie)
+        .form(&[("csrf", oidc_csrf.as_str()), ("new_password", "hacked1234")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(try_reset_local.status(), StatusCode::SEE_OTHER);
+    assert!(try_reset_local
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("err="));
+
+    let try_delete_local = http
+        .post(format!(
+            "{}/admin/users/{local_admin_id}/delete",
+            srv.base_url
+        ))
+        .header(reqwest::header::COOKIE, &oidc_cookie)
+        .form(&[("csrf", oidc_csrf.as_str())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(try_delete_local.status(), StatusCode::SEE_OTHER);
+    assert!(try_delete_local
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("err="));
+
+    // Local admin is STILL enabled and intact after Web UI attempts by Authentik Admin
+    assert!(srv
+        .store
+        .authenticate("local-admin@example.com", "super-secret-123")
+        .is_ok());
+
+    // Disabling via Compose (JOT_ADMIN_ENABLED=false) disables it & revokes sessions
+    srv.store
+        .sync_managed_local_admin("local-admin@example.com", "super-secret-123", false)
+        .unwrap();
     assert!(srv
         .store
         .authenticate("local-admin@example.com", "super-secret-123")
         .is_err());
-    assert!(!srv
-        .store
-        .ensure_admin_user("local-admin@example.com", "super-secret-123")
-        .unwrap());
+
+    // Re-enabling via Compose (JOT_ADMIN_ENABLED=true) with a new password works immediately
+    srv.store
+        .sync_managed_local_admin("local-admin@example.com", "rotated-pass-456", true)
+        .unwrap();
     assert!(srv
         .store
-        .authenticate("local-admin@example.com", "super-secret-123")
-        .is_err());
+        .authenticate("local-admin@example.com", "rotated-pass-456")
+        .is_ok());
 
     // Quota enforcement: 1 MB quota blocks a 1.5 MB blob upload with 413
     let (_, oidc_api_tok, _) = srv
@@ -1202,4 +1260,193 @@ async fn web_oidc_browser_login_sets_session_cookie_and_redirects_home() {
         https_sc.contains("Secure"),
         "HTTPS forwarded login must set Secure cookie: {https_sc}"
     );
+}
+
+#[tokio::test]
+async fn web_admin_settings_hot_reload_oidc_tasks_and_timezone() {
+    let dir = TempDir::new().unwrap();
+    let cfg = Config {
+        listen: "127.0.0.1:0".to_string(),
+        data_dir: dir.path().to_path_buf(),
+        session_ttl_days: 30,
+        max_body_mb: 16,
+        timezone: "Asia/Shanghai".to_string(),
+        ..Config::default()
+    };
+    let store = Arc::new(
+        ServerStore::open(&cfg.db_path(), &cfg.blobs_dir(), cfg.session_ttl_days).unwrap(),
+    );
+    store
+        .sync_managed_local_admin("root@example.com", "root-secret-123", true)
+        .unwrap();
+    let app = build_router(AppState::new(store.clone(), &cfg), &cfg);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let base_url = format!("http://{addr}");
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+
+    // Initially OIDC is disabled
+    let providers_before: jot_model::AuthProvidersResponse = http
+        .get(format!("{base_url}/api/auth/providers"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(!providers_before.oidc.enabled);
+
+    // Log in as local admin
+    let login = http
+        .post(format!("{base_url}/login"))
+        .form(&[
+            ("email", "root@example.com"),
+            ("password", "root-secret-123"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(login.status(), StatusCode::SEE_OTHER);
+    let cookie = extract_cookie_pair(&login).expect("session cookie");
+
+    // Dashboard shows Asia/Shanghai timezone
+    let dash_html = http
+        .get(format!("{base_url}/admin"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(dash_html.contains("Asia/Shanghai"));
+
+    // Local admin cannot change own password via Web /profile/password
+    let settings_html = http
+        .get(format!("{base_url}/admin/settings"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    let csrf = extract_csrf_from_html(&settings_html);
+
+    let pw_attempt = http
+        .post(format!("{base_url}/profile/password"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .form(&[
+            ("csrf", csrf.as_str()),
+            ("current_password", "root-secret-123"),
+            ("new_password", "other-pass-999"),
+            ("confirm_password", "other-pass-999"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pw_attempt.status(), StatusCode::SEE_OTHER);
+    assert!(pw_attempt
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("err="));
+
+    // Save OIDC settings in /admin/settings/save -> hot-reloads immediately without restart!
+    let save_resp = http
+        .post(format!("{base_url}/admin/settings/save"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .form(&[
+            ("csrf", csrf.as_str()),
+            ("oidc_enabled", "1"),
+            (
+                "oidc_issuer",
+                "https://auth.example.com/application/o/jotlite/",
+            ),
+            ("oidc_client_id", "jotlite-client"),
+            ("oidc_client_secret", "top-secret"),
+            ("oidc_public_base_url", "https://notes.example.com"),
+            ("oidc_display_name", "我的 Authentik"),
+            ("oidc_scopes", "openid email profile"),
+            ("oidc_auto_provision", "1"),
+            ("default_quota_mb", "512"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(save_resp.status(), StatusCode::SEE_OTHER);
+    assert!(save_resp
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .contains("ok="));
+
+    let providers_after: jot_model::AuthProvidersResponse = http
+        .get(format!("{base_url}/api/auth/providers"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(providers_after.oidc.enabled);
+    assert_eq!(
+        providers_after.oidc.display_name.as_deref(),
+        Some("我的 Authentik")
+    );
+
+    // Update task schedule and run a task manually; verify history persisted
+    let sched_resp = http
+        .post(format!("{base_url}/admin/tasks/schedule"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .form(&[
+            ("csrf", csrf.as_str()),
+            ("task", "gc_orphans"),
+            ("enabled", "1"),
+            ("interval_hours", "72"),
+        ])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(sched_resp.status(), StatusCode::SEE_OTHER);
+
+    let run_resp = http
+        .post(format!("{base_url}/admin/tasks/run"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .form(&[("csrf", csrf.as_str()), ("task", "prune_sessions")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(run_resp.status(), StatusCode::SEE_OTHER);
+
+    let tasks_html = http
+        .get(format!("{base_url}/admin/tasks"))
+        .header(reqwest::header::COOKIE, &cookie)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(tasks_html.contains("上次成功"));
+    assert!(tasks_html.contains("已清理"));
+    let gc_row = store
+        .list_tasks()
+        .unwrap()
+        .into_iter()
+        .find(|t| t.task_key == "gc_orphans")
+        .unwrap();
+    assert!(gc_row.enabled);
+    assert_eq!(gc_row.interval_hours, 72);
 }

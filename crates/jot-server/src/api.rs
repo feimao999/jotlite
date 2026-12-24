@@ -1,7 +1,7 @@
 //! Axum HTTP router and API handlers for `jot-server` (v1).
 
 use std::str::FromStr;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 
 use axum::body::Bytes;
 use axum::extract::{FromRequestParts, Path, Query, State};
@@ -28,42 +28,87 @@ use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
 
 use crate::config::Config;
-use crate::db::{ServerDbError, ServerStore, ShareResourceData, UserRecord};
+use crate::db::{RuntimeServerSettings, ServerDbError, ServerStore, ShareResourceData, UserRecord};
 use crate::oidc::{render_callback_html, OidcCallbackOutcome, OidcFlowMode, OidcManager};
 use crate::shares::{render_not_found_page, render_public_share_page, render_shared_markdown};
 use crate::web;
 
 #[derive(Clone)]
-pub struct AppState {
-    pub store: Arc<ServerStore>,
+pub struct RuntimeAuthState {
+    pub settings: RuntimeServerSettings,
     pub oidc: Option<Arc<OidcManager>>,
-    pub started_at: i64,
     pub public_base_url: String,
     pub default_quota_bytes: i64,
+}
+
+impl RuntimeAuthState {
+    pub fn from_settings(settings: RuntimeServerSettings) -> Self {
+        let oidc = settings
+            .to_oidc_config()
+            .map(|o| Arc::new(OidcManager::new(o)));
+        let public_base_url = settings
+            .oidc_public_base_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        let default_quota_bytes = (settings.default_quota_mb as i64).saturating_mul(1024 * 1024);
+        Self {
+            settings,
+            oidc,
+            public_base_url,
+            default_quota_bytes,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct AppState {
+    pub store: Arc<ServerStore>,
+    pub runtime: Arc<RwLock<RuntimeAuthState>>,
+    pub started_at: i64,
     pub oidc_admin_emails: Vec<String>,
+    pub timezone: chrono_tz::Tz,
+    pub timezone_label: String,
 }
 
 impl AppState {
     pub fn new(store: Arc<ServerStore>, cfg: &Config) -> Self {
-        let oidc = cfg
-            .oidc
-            .as_ref()
-            .filter(|o| o.is_enabled())
-            .cloned()
-            .map(|o| Arc::new(OidcManager::new(o)));
-        let public_base_url = cfg
-            .oidc
-            .as_ref()
-            .map(|o| o.public_base_url.trim_end_matches('/').to_string())
-            .unwrap_or_default();
-        let default_quota_bytes = (cfg.default_quota_mb as i64).saturating_mul(1024 * 1024);
+        let settings = store
+            .load_or_seed_runtime_settings(cfg)
+            .unwrap_or_else(|_| RuntimeServerSettings::from_config(cfg));
+        let runtime = Arc::new(RwLock::new(RuntimeAuthState::from_settings(settings)));
+        let (timezone, timezone_label) = match cfg.timezone.trim().parse::<chrono_tz::Tz>() {
+            Ok(tz) => (tz, tz.name().to_string()),
+            Err(_) => {
+                tracing::warn!(
+                    tz = %cfg.timezone,
+                    "unrecognized TZ value, falling back to UTC"
+                );
+                (chrono_tz::UTC, "UTC".to_string())
+            }
+        };
         Self {
             store,
-            oidc,
+            runtime,
             started_at: now_ms(),
-            public_base_url,
-            default_quota_bytes,
             oidc_admin_emails: cfg.oidc_admin_emails.clone(),
+            timezone,
+            timezone_label,
+        }
+    }
+
+    pub fn runtime_snapshot(&self) -> RuntimeAuthState {
+        match self.runtime.read() {
+            Ok(g) => g.clone(),
+            Err(p) => p.into_inner().clone(),
+        }
+    }
+
+    pub fn reload_runtime_settings(&self, settings: RuntimeServerSettings) {
+        let next = RuntimeAuthState::from_settings(settings);
+        match self.runtime.write() {
+            Ok(mut g) => *g = next,
+            Err(p) => *p.into_inner() = next,
         }
     }
 }
@@ -225,7 +270,8 @@ async fn ping() -> &'static str {
 // ----------------------------------------------------------------------------
 
 async fn auth_providers(State(state): State<AppState>) -> Json<AuthProvidersResponse> {
-    let oidc = match &state.oidc {
+    let rt = state.runtime_snapshot();
+    let oidc = match &rt.oidc {
         Some(mgr) => OidcProviderInfo {
             enabled: true,
             display_name: Some(mgr.display_name()),
@@ -242,7 +288,8 @@ async fn auth_providers(State(state): State<AppState>) -> Json<AuthProvidersResp
 }
 
 async fn oidc_start(State(state): State<AppState>) -> Result<Json<OidcStartResponse>, ApiError> {
-    let Some(mgr) = &state.oidc else {
+    let rt = state.runtime_snapshot();
+    let Some(mgr) = rt.oidc else {
         return Err(ApiError::BadRequest(
             "OIDC login is not configured on this server".to_string(),
         ));
@@ -264,7 +311,8 @@ async fn oidc_callback(
     headers: HeaderMap,
     Query(q): Query<OidcCallbackQuery>,
 ) -> Response {
-    let Some(mgr) = &state.oidc else {
+    let rt = state.runtime_snapshot();
+    let Some(mgr) = rt.oidc else {
         return (
             StatusCode::BAD_REQUEST,
             Html(render_callback_html(
@@ -284,7 +332,7 @@ async fn oidc_callback(
             q.state.as_deref(),
             q.error.as_deref(),
             q.error_description.as_deref(),
-            state.default_quota_bytes,
+            rt.default_quota_bytes,
             &state.oidc_admin_emails,
             &label,
         )
@@ -331,7 +379,8 @@ async fn oidc_poll(
     State(state): State<AppState>,
     Path(flow_id): Path<String>,
 ) -> Result<Json<OidcPollResponse>, ApiError> {
-    let Some(mgr) = &state.oidc else {
+    let rt = state.runtime_snapshot();
+    let Some(mgr) = rt.oidc else {
         return Err(ApiError::BadRequest(
             "OIDC login is not configured on this server".to_string(),
         ));

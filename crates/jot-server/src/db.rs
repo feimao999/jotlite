@@ -14,9 +14,12 @@ use jot_model::{
 };
 use rand::RngCore;
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
+
+use crate::config::{Config, OidcConfig};
 
 const SERVER_SCHEMA_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS users (
@@ -108,6 +111,21 @@ CREATE TABLE IF NOT EXISTS share_resources (
     blob_path   TEXT NOT NULL,
     PRIMARY KEY(share_id, resource_id)
 );
+
+CREATE TABLE IF NOT EXISTS server_settings (
+    key     TEXT PRIMARY KEY,
+    value   TEXT NOT NULL,
+    updated INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS server_tasks (
+    task_key       TEXT PRIMARY KEY,
+    enabled        INTEGER NOT NULL DEFAULT 1,
+    interval_hours INTEGER NOT NULL DEFAULT 24,
+    last_run_at    INTEGER,
+    last_status    TEXT NOT NULL DEFAULT '',
+    last_summary   TEXT NOT NULL DEFAULT ''
+);
 "#;
 
 #[derive(Debug, Error)]
@@ -150,6 +168,136 @@ pub struct UserRecord {
     pub quota_bytes: i64,
     pub is_oidc: bool,
     pub has_local_password: bool,
+}
+
+impl UserRecord {
+    /// Returns true if this account is the Compose-managed break-glass local administrator.
+    /// Such accounts can only be enabled, disabled, or password-changed via `docker-compose.yml`.
+    pub fn is_compose_managed_local_admin(&self) -> bool {
+        self.is_admin && !self.is_oidc && self.has_local_password
+    }
+}
+
+fn default_rt_oidc_display_name() -> String {
+    "Authentik SSO".to_string()
+}
+
+fn default_rt_oidc_scopes() -> String {
+    "openid email profile".to_string()
+}
+
+fn default_rt_oidc_auto_provision() -> bool {
+    true
+}
+
+/// Persistent runtime settings stored in SQLite (`server_settings`) and hot-reloaded in memory.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RuntimeServerSettings {
+    #[serde(default)]
+    pub oidc_enabled: bool,
+    #[serde(default)]
+    pub oidc_issuer: String,
+    #[serde(default)]
+    pub oidc_client_id: String,
+    #[serde(default)]
+    pub oidc_client_secret: Option<String>,
+    #[serde(default)]
+    pub oidc_public_base_url: String,
+    #[serde(default = "default_rt_oidc_display_name")]
+    pub oidc_display_name: String,
+    #[serde(default = "default_rt_oidc_scopes")]
+    pub oidc_scopes: String,
+    #[serde(default = "default_rt_oidc_auto_provision")]
+    pub oidc_auto_provision: bool,
+    #[serde(default)]
+    pub default_quota_mb: u64,
+}
+
+impl Default for RuntimeServerSettings {
+    fn default() -> Self {
+        Self {
+            oidc_enabled: false,
+            oidc_issuer: String::new(),
+            oidc_client_id: String::new(),
+            oidc_client_secret: None,
+            oidc_public_base_url: String::new(),
+            oidc_display_name: default_rt_oidc_display_name(),
+            oidc_scopes: default_rt_oidc_scopes(),
+            oidc_auto_provision: default_rt_oidc_auto_provision(),
+            default_quota_mb: 0,
+        }
+    }
+}
+
+impl RuntimeServerSettings {
+    pub fn from_config(cfg: &Config) -> Self {
+        let mut s = Self {
+            default_quota_mb: cfg.default_quota_mb,
+            ..Self::default()
+        };
+        if let Some(o) = &cfg.oidc {
+            s.oidc_enabled = o.is_enabled();
+            s.oidc_issuer = o.issuer.clone();
+            s.oidc_client_id = o.client_id.clone();
+            s.oidc_client_secret = o.client_secret.clone();
+            s.oidc_public_base_url = o.public_base_url.clone();
+            if !o.display_name.trim().is_empty() {
+                s.oidc_display_name = o.display_name.clone();
+            }
+            if !o.scopes.trim().is_empty() {
+                s.oidc_scopes = o.scopes.clone();
+            }
+            s.oidc_auto_provision = o.auto_provision;
+        }
+        s
+    }
+
+    pub fn to_oidc_config(&self) -> Option<OidcConfig> {
+        if !self.oidc_enabled {
+            return None;
+        }
+        let cfg = OidcConfig {
+            issuer: self.oidc_issuer.trim().to_string(),
+            client_id: self.oidc_client_id.trim().to_string(),
+            client_secret: self
+                .oidc_client_secret
+                .as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .map(str::to_string),
+            public_base_url: self
+                .oidc_public_base_url
+                .trim()
+                .trim_end_matches('/')
+                .to_string(),
+            display_name: if self.oidc_display_name.trim().is_empty() {
+                default_rt_oidc_display_name()
+            } else {
+                self.oidc_display_name.trim().to_string()
+            },
+            scopes: if self.oidc_scopes.trim().is_empty() {
+                default_rt_oidc_scopes()
+            } else {
+                self.oidc_scopes.trim().to_string()
+            },
+            auto_provision: self.oidc_auto_provision,
+        };
+        if cfg.is_enabled() {
+            Some(cfg)
+        } else {
+            None
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct TaskScheduleRow {
+    pub task_key: String,
+    pub enabled: bool,
+    pub interval_hours: i64,
+    pub last_run_at: Option<i64>,
+    pub last_status: String,
+    pub last_summary: String,
 }
 
 #[derive(Debug, Clone)]
@@ -410,32 +558,56 @@ impl ServerStore {
         })
     }
 
-    /// Idempotent startup bootstrap for the single local administrator account.
-    /// - If the email does not yet exist, creates it with `is_admin = 1`.
-    /// - If it already exists as an active local account and `password` changed in compose,
-    ///   syncs the new password automatically so editing `JOT_ADMIN_PASSWORD` takes effect on restart.
-    /// - If the account was disabled by an admin, leaves it disabled and untouched across restarts.
-    pub fn ensure_admin_user(&self, email: &str, password: &str) -> DbResult<bool> {
+    /// Idempotent startup sync for the single Compose-managed local administrator account.
+    /// - Controlled exclusively by `JOT_ADMIN_EMAIL`, `JOT_ADMIN_PASSWORD`, and `JOT_ADMIN_ENABLED`.
+    /// - Creates the local admin on first boot; updates password and enabled/disabled state on every boot.
+    /// - When `enabled == false`, immediately revokes all existing sessions for that local admin.
+    pub fn sync_managed_local_admin(
+        &self,
+        email: &str,
+        password: &str,
+        enabled: bool,
+    ) -> DbResult<bool> {
         let email_norm = email.trim().to_lowercase();
         if email_norm.is_empty() || password.is_empty() {
             return Ok(false);
         }
-        let existing: Option<(String, i64)> = {
+        let existing: Option<(String, String, i64, i64)> = {
             let conn = self.lock()?;
             conn.query_row(
-                "SELECT pw_hash, is_disabled FROM users WHERE email = ?1",
+                "SELECT id, pw_hash, is_admin, is_disabled FROM users WHERE email = ?1",
                 [&email_norm],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?
         };
-        let Some((pw_hash, is_disabled)) = existing else {
-            self.create_user_with_options(&email_norm, password, true, 0)?;
+        let Some((user_id, pw_hash, is_admin, is_disabled)) = existing else {
+            let created = self.create_user_with_options(&email_norm, password, true, 0)?;
+            if !enabled {
+                let conn = self.lock()?;
+                conn.execute(
+                    "UPDATE users SET is_disabled = 1 WHERE id = ?1",
+                    [&created.id],
+                )?;
+            }
             return Ok(true);
         };
-        if is_disabled != 0 || pw_hash == "!oidc-only" {
+        if pw_hash == "!oidc-only" {
             return Ok(false);
         }
+
+        let want_disabled = i64::from(!enabled);
+        if is_admin == 0 || is_disabled != want_disabled {
+            let conn = self.lock()?;
+            conn.execute(
+                "UPDATE users SET is_admin = 1, is_disabled = ?1 WHERE id = ?2",
+                params![want_disabled, &user_id],
+            )?;
+            if !enabled {
+                conn.execute("DELETE FROM sessions WHERE user_id = ?1", [&user_id])?;
+            }
+        }
+
         let matches = PasswordHash::new(&pw_hash)
             .ok()
             .and_then(|parsed| {
@@ -448,6 +620,11 @@ impl ServerStore {
             self.update_user_password(&email_norm, password)?;
         }
         Ok(false)
+    }
+
+    /// Backwards-compatible wrapper that bootstraps an enabled local administrator account.
+    pub fn ensure_admin_user(&self, email: &str, password: &str) -> DbResult<bool> {
+        self.sync_managed_local_admin(email, password, true)
     }
 
     pub fn set_user_admin_by_email(&self, email: &str, is_admin: bool) -> DbResult<()> {
@@ -494,17 +671,27 @@ impl ServerStore {
             ));
         }
         let conn = self.lock()?;
-        let pw_hash: Option<String> = conn
-            .query_row("SELECT pw_hash FROM users WHERE id = ?1", [user_id], |r| {
-                r.get(0)
-            })
+        let row: Option<(String, i64, i64)> = conn
+            .query_row(
+                "SELECT u.pw_hash, u.is_admin,
+                        EXISTS(SELECT 1 FROM oidc_identities oi WHERE oi.user_id = u.id) AS is_oidc
+                 FROM users u WHERE u.id = ?1",
+                [user_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
             .optional()?;
-        let Some(pw_hash) = pw_hash else {
+        let Some((pw_hash, is_admin, is_oidc)) = row else {
             return Err(ServerDbError::NotFound("user".to_string()));
         };
         if pw_hash == "!oidc-only" {
             return Err(ServerDbError::BadRequest(
                 "OIDC 账号请前往 Authentik 修改密码".to_string(),
+            ));
+        }
+        if is_admin != 0 && is_oidc == 0 {
+            return Err(ServerDbError::BadRequest(
+                "本地兜底管理员密码由 docker-compose.yml（JOT_ADMIN_PASSWORD）独占管理，无法在网页端修改"
+                    .to_string(),
             ));
         }
         let parsed = PasswordHash::new(&pw_hash).map_err(|_| ServerDbError::Unauthorized)?;
@@ -590,16 +777,25 @@ impl ServerStore {
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
 
-        let target: Option<(i64, i64)> = tx
+        let target: Option<(i64, i64, String, i64)> = tx
             .query_row(
-                "SELECT is_admin, is_disabled FROM users WHERE id = ?1",
+                "SELECT u.is_admin, u.is_disabled, u.pw_hash,
+                        EXISTS(SELECT 1 FROM oidc_identities oi WHERE oi.user_id = u.id) AS is_oidc
+                 FROM users u WHERE u.id = ?1",
                 [target_user_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
-        let Some((was_admin, was_disabled)) = target else {
+        let Some((was_admin, was_disabled, pw_hash, is_oidc)) = target else {
             return Err(ServerDbError::NotFound("user".to_string()));
         };
+
+        if was_admin != 0 && is_oidc == 0 && pw_hash != "!oidc-only" {
+            return Err(ServerDbError::BadRequest(
+                "本地兜底管理员由 docker-compose.yml（JOT_ADMIN_ENABLED / JOT_ADMIN_PASSWORD）独占管理，任何网页管理员均无法修改"
+                    .to_string(),
+            ));
+        }
 
         if actor_user_id == target_user_id {
             if is_disabled {
@@ -660,19 +856,27 @@ impl ServerStore {
             ));
         }
         let conn = self.lock()?;
-        let pw_hash: Option<String> = conn
+        let row: Option<(String, i64, i64)> = conn
             .query_row(
-                "SELECT pw_hash FROM users WHERE id = ?1",
+                "SELECT u.pw_hash, u.is_admin,
+                        EXISTS(SELECT 1 FROM oidc_identities oi WHERE oi.user_id = u.id) AS is_oidc
+                 FROM users u WHERE u.id = ?1",
                 [target_user_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        let Some(pw_hash) = pw_hash else {
+        let Some((pw_hash, is_admin, is_oidc)) = row else {
             return Err(ServerDbError::NotFound("user".to_string()));
         };
         if pw_hash == "!oidc-only" {
             return Err(ServerDbError::BadRequest(
                 "该账号由 Authentik/OIDC 管理，无法设置本地密码".to_string(),
+            ));
+        }
+        if is_admin != 0 && is_oidc == 0 {
+            return Err(ServerDbError::BadRequest(
+                "本地兜底管理员密码由 docker-compose.yml（JOT_ADMIN_PASSWORD）独占管理，无法在网页端重置"
+                    .to_string(),
             ));
         }
         let salt = SaltString::generate(&mut OsRng);
@@ -695,14 +899,22 @@ impl ServerStore {
         }
         let email: Option<String> = {
             let conn = self.lock()?;
-            let row: Option<(String, i64, i64)> = conn
+            let row: Option<(String, i64, i64, String, i64)> = conn
                 .query_row(
-                    "SELECT email, is_admin, is_disabled FROM users WHERE id = ?1",
+                    "SELECT u.email, u.is_admin, u.is_disabled, u.pw_hash,
+                            EXISTS(SELECT 1 FROM oidc_identities oi WHERE oi.user_id = u.id) AS is_oidc
+                     FROM users u WHERE u.id = ?1",
                     [target_user_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()?;
-            if let Some((email, is_admin, is_disabled)) = row {
+            if let Some((email, is_admin, is_disabled, pw_hash, is_oidc)) = row {
+                if is_admin != 0 && is_oidc == 0 && pw_hash != "!oidc-only" {
+                    return Err(ServerDbError::BadRequest(
+                        "本地兜底管理员由 docker-compose.yml 独占管理，无法在网页端删除"
+                            .to_string(),
+                    ));
+                }
                 if is_admin != 0 && is_disabled == 0 {
                     let other_active_admins: i64 = conn.query_row(
                         "SELECT COUNT(*) FROM users WHERE is_admin = 1 AND is_disabled = 0 AND id != ?1",
@@ -2212,6 +2424,170 @@ impl ServerStore {
         conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")?;
         Ok(())
     }
+
+    // ------------------------------------------------------------------------
+    // Runtime Server Settings (OIDC & Quota) & Scheduled Maintenance Tasks
+    // ------------------------------------------------------------------------
+
+    pub fn load_or_seed_runtime_settings(&self, cfg: &Config) -> DbResult<RuntimeServerSettings> {
+        let conn = self.lock()?;
+        let stored: Option<String> = conn
+            .query_row(
+                "SELECT value FROM server_settings WHERE key = 'runtime_settings'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(raw) = stored {
+            if let Ok(parsed) = serde_json::from_str::<RuntimeServerSettings>(&raw) {
+                return Ok(parsed);
+            }
+        }
+        Ok(RuntimeServerSettings::from_config(cfg))
+    }
+
+    pub fn save_runtime_settings(&self, settings: &RuntimeServerSettings) -> DbResult<()> {
+        let json = serde_json::to_string(settings)?;
+        let now = now_ms();
+        let conn = self.lock()?;
+        conn.execute(
+            "INSERT INTO server_settings(key, value, updated)
+             VALUES ('runtime_settings', ?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated = excluded.updated",
+            params![json, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_tasks(&self) -> DbResult<Vec<TaskScheduleRow>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT task_key, enabled, interval_hours, last_run_at, last_status, last_summary
+             FROM server_tasks",
+        )?;
+        let mut by_key: HashMap<String, TaskScheduleRow> = HashMap::new();
+        let rows = stmt.query_map([], |r| {
+            let key: String = r.get(0)?;
+            let enabled: i64 = r.get(1)?;
+            Ok(TaskScheduleRow {
+                task_key: key,
+                enabled: enabled != 0,
+                interval_hours: r.get(2)?,
+                last_run_at: r.get(3)?,
+                last_status: r.get(4)?,
+                last_summary: r.get(5)?,
+            })
+        })?;
+        for row in rows {
+            let r = row?;
+            by_key.insert(r.task_key.clone(), r);
+        }
+        let order = ["prune_sessions", "prune_shares", "gc_orphans", "vacuum_db"];
+        let mut out = Vec::with_capacity(order.len());
+        for key in order {
+            if let Some(r) = by_key.remove(key) {
+                out.push(r);
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn update_task_schedule(
+        &self,
+        task_key: &str,
+        enabled: bool,
+        interval_hours: i64,
+    ) -> DbResult<()> {
+        if !matches!(
+            task_key,
+            "prune_sessions" | "prune_shares" | "gc_orphans" | "vacuum_db"
+        ) {
+            return Err(ServerDbError::BadRequest(format!(
+                "未知定时任务: {task_key}"
+            )));
+        }
+        let hours = interval_hours.clamp(1, 24 * 365);
+        let conn = self.lock()?;
+        conn.execute(
+            "UPDATE server_tasks SET enabled = ?1, interval_hours = ?2 WHERE task_key = ?3",
+            params![i64::from(enabled), hours, task_key],
+        )?;
+        Ok(())
+    }
+
+    pub fn run_task_and_record(&self, task_key: &str) -> DbResult<String> {
+        let outcome: DbResult<String> = match task_key {
+            "prune_sessions" => self
+                .prune_expired_sessions()
+                .map(|n| format!("已清理 {n} 条过期会话")),
+            "prune_shares" => self
+                .prune_expired_shares()
+                .map(|n| format!("已清理 {n} 个过期分享")),
+            "gc_orphans" => self.gc_orphan_files().map(|(files, bytes)| {
+                format!("已回收 {files} 个孤立文件，释放 {}", fmt_bytes_short(bytes))
+            }),
+            "vacuum_db" => self
+                .vacuum_database()
+                .map(|()| "SQLite WAL 合并与 VACUUM 压缩完成".to_string()),
+            _ => return Err(ServerDbError::BadRequest("未知维护任务".to_string())),
+        };
+
+        let now = now_ms();
+        let (status, summary) = match &outcome {
+            Ok(msg) => ("ok", msg.clone()),
+            Err(e) => ("err", e.to_string()),
+        };
+        if let Ok(conn) = self.lock() {
+            let _ = conn.execute(
+                "UPDATE server_tasks
+                 SET last_run_at = ?1, last_status = ?2, last_summary = ?3
+                 WHERE task_key = ?4",
+                params![now, status, summary, task_key],
+            );
+        }
+        outcome
+    }
+
+    pub fn run_due_tasks(&self) -> Vec<(String, Result<String, String>)> {
+        let Ok(tasks) = self.list_tasks() else {
+            return Vec::new();
+        };
+        let now = now_ms();
+        let mut results = Vec::new();
+        for t in tasks {
+            if !t.enabled || t.interval_hours <= 0 {
+                continue;
+            }
+            let interval_ms = t.interval_hours.saturating_mul(3_600_000);
+            let is_due = match t.last_run_at {
+                None => true,
+                Some(last) => now.saturating_sub(last) >= interval_ms,
+            };
+            if is_due {
+                let res = self
+                    .run_task_and_record(&t.task_key)
+                    .map_err(|e| e.to_string());
+                results.push((t.task_key, res));
+            }
+        }
+        results
+    }
+}
+
+fn fmt_bytes_short(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = KB * 1024.0;
+    const GB: f64 = MB * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.2} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.1} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
 }
 
 fn migrate_server_schema(conn: &Connection) -> DbResult<()> {
@@ -2223,6 +2599,24 @@ fn migrate_server_schema(conn: &Connection) -> DbResult<()> {
     ensure_column(conn, "sessions", "kind", "TEXT NOT NULL DEFAULT 'api'")?;
     ensure_column(conn, "sessions", "label", "TEXT NOT NULL DEFAULT ''")?;
     ensure_column(conn, "sessions", "csrf_token", "TEXT NOT NULL DEFAULT ''")?;
+    // Seed default scheduled maintenance tasks (idempotent; preserves user customization).
+    // Recommended frequencies:
+    // - prune_sessions / prune_shares: every 24h (lightweight indexed SQL deletes)
+    // - gc_orphans: every 7 days / 168h (scans blobs directory on disk)
+    // - vacuum_db: every 30 days / 720h (rewrites SQLite DB file under write lock)
+    let defaults = [
+        ("prune_sessions", 1i64, 24i64),
+        ("prune_shares", 1i64, 24i64),
+        ("gc_orphans", 1i64, 168i64),
+        ("vacuum_db", 1i64, 720i64),
+    ];
+    for (key, enabled, hours) in defaults {
+        conn.execute(
+            "INSERT OR IGNORE INTO server_tasks(task_key, enabled, interval_hours)
+             VALUES (?1, ?2, ?3)",
+            params![key, enabled, hours],
+        )?;
+    }
     Ok(())
 }
 

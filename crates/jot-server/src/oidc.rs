@@ -111,6 +111,28 @@ impl OidcManager {
         self.config.display_name.clone()
     }
 
+    pub async fn test_discovery(&self) -> Result<(String, String), String> {
+        let issuer = self.config.issuer.trim_end_matches('/');
+        if issuer.is_empty() {
+            return Err("Issuer URL 不能为空".to_string());
+        }
+        let url = format!("{issuer}/.well-known/openid-configuration");
+        let resp = self
+            .http
+            .get(&url)
+            .send()
+            .await
+            .map_err(|e| format!("无法访问 {url}: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("发现端点返回 HTTP {}", resp.status()));
+        }
+        let doc = resp
+            .json::<DiscoveryDoc>()
+            .await
+            .map_err(|e| format!("返回的 OIDC 发现文档格式无效: {e}"))?;
+        Ok((doc.authorization_endpoint, doc.token_endpoint))
+    }
+
     async fn get_discovery(&self) -> Result<DiscoveryDoc, String> {
         let mut guard = self.discovery.lock().await;
         if let Some(doc) = guard.as_ref() {

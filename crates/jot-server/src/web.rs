@@ -17,11 +17,14 @@ use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::Router;
 use chrono::{TimeZone, Utc};
+use chrono_tz::Tz;
 use jot_model::{now_ms, ItemType, JotId};
 use serde::Deserialize;
 
 use crate::api::AppState;
-use crate::db::{ServerDbError, UserRecord};
+use crate::config::OidcConfig;
+use crate::db::{RuntimeServerSettings, ServerDbError, UserRecord};
+use crate::oidc::OidcManager;
 use crate::shares::render_markdown_with_prefix;
 
 pub const SESSION_COOKIE_NAME: &str = "jot_session";
@@ -65,7 +68,14 @@ pub fn web_routes() -> Router<AppState> {
             post(admin_delete_user_submit),
         )
         .route("/admin/items", get(admin_items_page))
+        .route("/admin/settings", get(admin_settings_page))
+        .route("/admin/settings/save", post(admin_settings_save_submit))
+        .route(
+            "/admin/settings/test-oidc",
+            post(admin_settings_test_oidc_submit),
+        )
         .route("/admin/tasks", get(admin_tasks_page))
+        .route("/admin/tasks/schedule", post(admin_task_schedule_submit))
         .route("/admin/tasks/run", post(admin_run_task_submit))
 }
 
@@ -293,7 +303,8 @@ async fn login_page(
         return Redirect::to("/home").into_response();
     }
 
-    let oidc_block = if let Some(mgr) = &state.oidc {
+    let rt = state.runtime_snapshot();
+    let oidc_block = if let Some(mgr) = &rt.oidc {
         format!(
             r#"<a class="btn btn-primary btn-block" href="/auth/oidc/login">使用 {} 登录</a>
             <div class="divider"><span>或使用本地管理员账号</span></div>"#,
@@ -327,7 +338,7 @@ async fn login_page(
     </form>
   </div>
 </div>"#,
-        btn_cls = if state.oidc.is_some() {
+        btn_cls = if rt.oidc.is_some() {
             "btn-secondary"
         } else {
             "btn-primary"
@@ -379,7 +390,8 @@ async fn login_submit(
 }
 
 async fn oidc_web_login(State(state): State<AppState>) -> Response {
-    let Some(mgr) = &state.oidc else {
+    let rt = state.runtime_snapshot();
+    let Some(mgr) = rt.oidc else {
         return redirect_with_flash("/login", None, Some("服务器尚未启用 OIDC 登录"));
     };
     match mgr.start_web_flow().await {
@@ -522,7 +534,7 @@ async fn home_page(
         stats.active_sessions,
         stats
             .last_sync_at
-            .map(fmt_ts)
+            .map(|ms| fmt_ts(ms, state.timezone))
             .unwrap_or_else(|| "尚未同步".to_string()),
         stats.total_items,
         esc(&server_url),
@@ -690,7 +702,7 @@ fn render_notes_shell(
                 r#"<a class="note-row{}" href="{href}"><div class="note-title">{prefix}{}</div><div class="note-meta">{}</div></a>"#,
                 if is_sel { " active" } else { "" },
                 esc(title),
-                fmt_ts(n.updated_time)
+                fmt_ts(n.updated_time, state.timezone)
             );
         }
     }
@@ -709,7 +721,7 @@ fn render_notes_shell(
 </div>
 <article class="markdown-body">{rendered}</article>"#,
             esc(&detail.folder_title),
-            fmt_ts(detail.updated_time),
+            fmt_ts(detail.updated_time, state.timezone),
             esc(title)
         )
     } else {
@@ -809,7 +821,7 @@ async fn shares_page(
             let full_url = format!("{}/s/{}", base_url.trim_end_matches('/'), s.share_id);
             let exp = s
                 .expires_at
-                .map(fmt_ts)
+                .map(|ms| fmt_ts(ms, state.timezone))
                 .unwrap_or_else(|| "永不过期".to_string());
             let _ = write!(
                 rows,
@@ -829,7 +841,7 @@ async fn shares_page(
                 esc(&s.title),
                 url_encode(&s.share_id),
                 esc(&full_url),
-                fmt_ts(s.updated),
+                fmt_ts(s.updated, state.timezone),
                 url_encode(&s.share_id),
                 esc(&sess.csrf),
             );
@@ -896,7 +908,13 @@ async fn profile_page(
         .list_user_sessions(&sess.user.id, &sess.token)
         .unwrap_or_default();
 
-    let pw_card = if sess.user.has_local_password {
+    let pw_card = if sess.user.is_compose_managed_local_admin() {
+        r#"<div class="card">
+  <h3>本地兜底管理员（Compose 独占托管）</h3>
+  <p class="muted">当前账号为 <code>docker-compose.yml</code> 托管的本地兜底管理员，密码与启用/禁用状态均仅通过 <code>JOT_ADMIN_PASSWORD</code> 与 <code>JOT_ADMIN_ENABLED</code> 控制，修改后重启容器即生效，网页端无法更改。</p>
+</div>"#
+            .to_string()
+    } else if sess.user.has_local_password {
         format!(
             r#"<div class="card">
   <h3>修改本地密码</h3>
@@ -958,11 +976,11 @@ async fn profile_page(
             esc(label),
             esc(&s.token_prefix),
             if s.last_used > 0 {
-                fmt_ts(s.last_used)
+                fmt_ts(s.last_used, state.timezone)
             } else {
                 "-".to_string()
             },
-            fmt_ts(s.expires),
+            fmt_ts(s.expires, state.timezone),
         );
     }
 
@@ -987,7 +1005,7 @@ async fn profile_page(
   </div>
 </div>"#,
         esc(&sess.user.email),
-        fmt_ts(sess.user.created),
+        fmt_ts(sess.user.created, state.timezone),
         sessions.len(),
         esc(&sess.csrf),
     );
@@ -1095,8 +1113,9 @@ fn admin_tabs(active: &str) -> String {
     let items = [
         ("dashboard", "/admin", "系统总览"),
         ("users", "/admin/users", "用户管理"),
+        ("settings", "/admin/settings", "系统与 OIDC 设置"),
         ("items", "/admin/items", "同步条目排障"),
-        ("tasks", "/admin/tasks", "维护工具"),
+        ("tasks", "/admin/tasks", "定时维护"),
     ];
     let mut out = String::from(r#"<div class="subtabs">"#);
     for (k, href, label) in items {
@@ -1137,17 +1156,21 @@ async fn admin_dashboard_page(
         }
     };
 
+    let rt = state.runtime_snapshot();
     let uptime_secs = ((now_ms() - state.started_at).max(0)) / 1000;
-    let oidc_status = match &state.oidc {
-        Some(mgr) => format!("已启用（{}）", esc(&mgr.display_name())),
-        None => "未配置（仅本地密码登录）".to_string(),
+    let oidc_status = match &rt.oidc {
+        Some(mgr) => format!(
+            r#"<span class="badge badge-green">已启用</span> {} · <a href="/admin/settings">修改配置</a>"#,
+            esc(&mgr.display_name())
+        ),
+        None => r#"<span class="badge badge-gray">未启用</span> · <a href="/admin/settings">前往配置 Authentik / OIDC</a>"#.to_string(),
     };
     let total_disk = (stats.items_bytes as u64)
         .saturating_add(stats.blobs_bytes as u64)
         .saturating_add(stats.db_file_bytes);
 
     let content = format!(
-        r#"<div class="page-head"><div><h1>管理员控制台</h1><p class="muted">JotLite Server v{} · 已运行 {}</p></div></div>
+        r#"<div class="page-head"><div><h1>管理员控制台</h1><p class="muted">JotLite Server v{} · 已运行 {} · 当前时区 {}（{}）</p></div></div>
 {}
 <div class="stats-grid">
   <div class="stat-card"><div class="stat-label">总用户数</div><div class="stat-val">{}</div><div class="stat-sub">管理员 {} · OIDC {} · 已禁用 {}</div></div>
@@ -1163,12 +1186,15 @@ async fn admin_dashboard_page(
     <tbody>
       <tr><th>OIDC 单点登录</th><td>{oidc_status}</td></tr>
       <tr><th>新 OIDC 用户默认配额</th><td>{}</td></tr>
-      <tr><th>账号策略</th><td>单本地管理员兜底 + 其余用户通过 Authentik / OIDC 自动创建；已授予其他账号管理员后，可在「用户管理」中禁用本地管理员。</td></tr>
+      <tr><th>服务端时区（TZ）</th><td><code>{}</code>（当前时间：{}）</td></tr>
+      <tr><th>本地管理员策略</th><td>本地兜底管理员仅由 <code>docker-compose.yml</code> 中的 <code>JOT_ADMIN_ENABLED</code> / <code>JOT_ADMIN_PASSWORD</code> 控制，任何网页管理员（含 Authentik 管理员）均不可修改或禁用。</td></tr>
     </tbody>
   </table>
 </div>"#,
         env!("CARGO_PKG_VERSION"),
         fmt_duration(uptime_secs),
+        esc(&state.timezone_label),
+        fmt_ts(now_ms(), state.timezone),
         admin_tabs("dashboard"),
         stats.total_users,
         stats.admin_users,
@@ -1182,11 +1208,13 @@ async fn admin_dashboard_page(
         stats.total_shares,
         fmt_bytes(total_disk),
         fmt_bytes(stats.db_file_bytes),
-        if state.default_quota_bytes > 0 {
-            fmt_bytes(state.default_quota_bytes as u64)
+        if rt.default_quota_bytes > 0 {
+            fmt_bytes(rt.default_quota_bytes as u64)
         } else {
             "无限制".to_string()
-        }
+        },
+        esc(&state.timezone_label),
+        fmt_ts(now_ms(), state.timezone),
     );
 
     html_response(
@@ -1227,10 +1255,13 @@ async fn admin_users_page(
     for row in &users {
         let u = &row.user;
         let is_self = u.id == sess.user.id;
+        let is_managed_local = u.is_compose_managed_local_admin();
         let source_badge = if u.is_oidc {
             r#"<span class="badge badge-blue">Authentik / OIDC</span>"#
+        } else if is_managed_local {
+            r#"<span class="badge badge-gray">本地兜底管理员</span>"#
         } else {
-            r#"<span class="badge badge-gray">本地管理员</span>"#
+            r#"<span class="badge badge-gray">本地账号</span>"#
         };
         let status_badge = if u.is_disabled {
             r#"<span class="badge badge-red">已禁用</span>"#
@@ -1247,32 +1278,54 @@ async fn admin_users_page(
         } else {
             ""
         };
-        let reset_pw_html = if u.has_local_password {
-            format!(
-                r#"<details class="inline-details"><summary>改密</summary>
+
+        let (controls_cell, ops_cell) = if is_managed_local {
+            (
+                r#"<div class="muted small">由 <code>docker-compose.yml</code> 独占管理（<code>JOT_ADMIN_ENABLED</code> / <code>JOT_ADMIN_PASSWORD</code>），任何网页管理员均无法修改或禁用。</div>"#.to_string(),
+                r#"<span class="badge badge-gray">Compose 托管</span>"#.to_string(),
+            )
+        } else {
+            let reset_pw_html = if u.has_local_password {
+                format!(
+                    r#"<details class="inline-details"><summary>改密</summary>
 <form method="post" action="/admin/users/{}/reset-password" class="mini-form">
   <input type="hidden" name="csrf" value="{}" />
   <input type="password" name="new_password" placeholder="新密码(>=6位)" required minlength="6" />
   <button type="submit" class="btn btn-secondary btn-sm">确定</button>
 </form></details>"#,
-                url_encode(&u.id),
-                esc(&sess.csrf)
-            )
-        } else {
-            String::new()
-        };
-        let delete_html = if is_self {
-            String::new()
-        } else {
-            format!(
-                r#"<form method="post" action="/admin/users/{}/delete" class="inline" onsubmit="return confirm('确认永久删除用户 {} 及其全部同步数据？此操作不可撤销！')">
+                    url_encode(&u.id),
+                    esc(&sess.csrf)
+                )
+            } else {
+                String::new()
+            };
+            let delete_html = if is_self {
+                String::new()
+            } else {
+                format!(
+                    r#"<form method="post" action="/admin/users/{}/delete" class="inline" onsubmit="return confirm('确认永久删除用户 {} 及其全部同步数据？此操作不可撤销！')">
   <input type="hidden" name="csrf" value="{}" />
   <button type="submit" class="btn btn-danger btn-sm">删除</button>
 </form>"#,
+                    url_encode(&u.id),
+                    esc(&u.email),
+                    esc(&sess.csrf)
+                )
+            };
+            let form_html = format!(
+                r#"<form method="post" action="/admin/users/{}/update" class="user-edit-form">
+      <input type="hidden" name="csrf" value="{}" />
+      <label class="chk"><input type="checkbox" name="is_admin" value="1"{} /> 管理员</label>
+      <label class="chk"><input type="checkbox" name="is_disabled" value="1"{} /> 禁用</label>
+      <label class="quota-in">配额(MB)<input type="number" name="quota_mb" min="0" value="{quota_mb}" title="0 表示无限制" /></label>
+      <button type="submit" class="btn btn-primary btn-sm">保存</button>
+    </form>"#,
                 url_encode(&u.id),
-                esc(&u.email),
-                esc(&sess.csrf)
-            )
+                esc(&sess.csrf),
+                if u.is_admin { " checked" } else { "" },
+                if u.is_disabled { " checked" } else { "" },
+            );
+            (form_html, format!("{reset_pw_html} {delete_html}"))
         };
 
         let _ = write!(
@@ -1287,16 +1340,8 @@ async fn admin_users_page(
     <div class="muted small">{} 条目 · {} 附件 · {} 会话</div>
   </td>
   <td class="nowrap small muted">{}</td>
-  <td>
-    <form method="post" action="/admin/users/{}/update" class="user-edit-form">
-      <input type="hidden" name="csrf" value="{}" />
-      <label class="chk"><input type="checkbox" name="is_admin" value="1"{} /> 管理员</label>
-      <label class="chk"><input type="checkbox" name="is_disabled" value="1"{} /> 禁用</label>
-      <label class="quota-in">配额(MB)<input type="number" name="quota_mb" min="0" value="{quota_mb}" title="0 表示无限制" /></label>
-      <button type="submit" class="btn btn-primary btn-sm">保存</button>
-    </form>
-  </td>
-  <td class="nowrap">{reset_pw_html} {delete_html}</td>
+  <td>{controls_cell}</td>
+  <td class="nowrap">{ops_cell}</td>
 </tr>"#,
             esc(&u.email),
             fmt_bytes(row.used_bytes as u64),
@@ -1304,17 +1349,13 @@ async fn admin_users_page(
             row.blob_count,
             row.active_sessions,
             row.last_sync_at
-                .map(fmt_ts)
+                .map(|ms| fmt_ts(ms, state.timezone))
                 .unwrap_or_else(|| "从未".to_string()),
-            url_encode(&u.id),
-            esc(&sess.csrf),
-            if u.is_admin { " checked" } else { "" },
-            if u.is_disabled { " checked" } else { "" },
         );
     }
 
     let content = format!(
-        r#"<div class="page-head"><div><h1>用户管理</h1><p class="muted">所有普通账号由 Authentik / OIDC 登录后自动创建；你可以在此给 Authentik 账号授予管理员权限、设置存储配额，或禁用本地兜底管理员。</p></div></div>
+        r#"<div class="page-head"><div><h1>用户管理</h1><p class="muted">Authentik / OIDC 账号登录后会自动出现在此处，可在此授予管理员权限、设置存储配额或禁用；本地兜底管理员仅受 <code>docker-compose.yml</code> 控制。</p></div></div>
 {}
 <div class="card">
   <form method="get" action="/admin/users" class="search-form">
@@ -1538,7 +1579,7 @@ async fn admin_items_page(
                 item_type_label(r.item_type),
                 r.rev,
                 fmt_bytes(r.size as u64),
-                fmt_ts(r.updated),
+                fmt_ts(r.updated, state.timezone),
             );
         }
     }
@@ -1607,6 +1648,282 @@ async fn admin_items_page(
     )
 }
 
+// ============================================================================
+// Routes: Admin System & OIDC Settings (/admin/settings)
+// ============================================================================
+
+async fn admin_settings_page(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(flash): Query<FlashQuery>,
+) -> Response {
+    let sess = match require_admin(&state, &headers) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let rt = state.runtime_snapshot();
+    let s = &rt.settings;
+    let detected_base = infer_server_url(&state, &headers);
+    let callback_base = if s.oidc_public_base_url.trim().is_empty() {
+        detected_base.clone()
+    } else {
+        s.oidc_public_base_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string()
+    };
+    let callback_uri = format!("{callback_base}/api/auth/oidc/callback");
+    let has_secret = s
+        .oidc_client_secret
+        .as_deref()
+        .is_some_and(|v| !v.trim().is_empty());
+    let secret_placeholder = if has_secret {
+        "已保存 Client Secret（留空保持不变）"
+    } else {
+        "可选（Authentik Confidential Client 填写；Public Client 可留空）"
+    };
+    let clear_secret_html = if has_secret {
+        r#"<label class="chk"><input type="checkbox" name="clear_client_secret" value="1" /> 清空当前已保存的 Client Secret</label>"#
+    } else {
+        ""
+    };
+
+    let content = format!(
+        r#"<div class="page-head"><div><h1>系统与 OIDC 设置</h1><p class="muted">在此直接配置 Authentik / OIDC 单点登录与默认配额，保存后立即热生效，无需重启容器或修改 <code>docker-compose.yml</code>。</p></div></div>
+{}
+<div class="card">
+  <h3>Authentik 回调地址（Redirect URI）</h3>
+  <p class="muted small">在 Authentik 创建 OAuth2/OpenID Provider 时，请将下方回调地址填入 <strong>Redirect URIs / Origins</strong>：</p>
+  <div class="copy-box">
+    <code id="oidc-cb">{}</code>
+    <button type="button" class="btn btn-secondary btn-sm" onclick="copyText('oidc-cb', this)">复制回调地址</button>
+  </div>
+</div>
+
+<form method="post" action="/admin/settings/save" class="card stack">
+  <input type="hidden" name="csrf" value="{}" />
+  <h3>OIDC / Authentik 单点登录</h3>
+  <label class="chk">
+    <input type="checkbox" name="oidc_enabled" value="1"{} />
+    <strong>启用 OIDC / Authentik 单点登录</strong>
+  </label>
+
+  <div class="form-grid">
+    <label class="field">
+      <span>Issuer URL（以 <code>/</code> 结尾或不结尾均可）</span>
+      <input type="text" name="oidc_issuer" value="{}" placeholder="https://auth.example.com/application/o/jotlite/" />
+    </label>
+    <label class="field">
+      <span>对外访问地址（Public Base URL）</span>
+      <input type="text" name="oidc_public_base_url" value="{}" placeholder="{}" />
+    </label>
+    <label class="field">
+      <span>Client ID</span>
+      <input type="text" name="oidc_client_id" value="{}" placeholder="your-authentik-client-id" />
+    </label>
+    <label class="field">
+      <span>Client Secret</span>
+      <input type="password" name="oidc_client_secret" value="" autocomplete="new-password" placeholder="{secret_placeholder}" />
+      {clear_secret_html}
+    </label>
+    <label class="field">
+      <span>登录按钮名称</span>
+      <input type="text" name="oidc_display_name" value="{}" placeholder="Authentik SSO" />
+    </label>
+    <label class="field">
+      <span>Scopes</span>
+      <input type="text" name="oidc_scopes" value="{}" placeholder="openid email profile" />
+    </label>
+  </div>
+
+  <label class="chk">
+    <input type="checkbox" name="oidc_auto_provision" value="1"{} />
+    首次 OIDC 登录自动创建用户账号（推荐开启）
+  </label>
+
+  <hr class="sep" />
+  <h3>新用户默认存储配额</h3>
+  <label class="field max-w-sm">
+    <span>新自动创建用户的默认存储配额（MB，填 <code>0</code> 表示不限制）</span>
+    <input type="number" name="default_quota_mb" min="0" value="{}" />
+  </label>
+
+  <div class="actions">
+    <button type="submit" class="btn btn-primary">保存设置（立即生效）</button>
+    <button type="submit" formaction="/admin/settings/test-oidc" class="btn btn-secondary">测试 OIDC 连通性</button>
+  </div>
+</form>"#,
+        admin_tabs("settings"),
+        esc(&callback_uri),
+        esc(&sess.csrf),
+        if s.oidc_enabled { " checked" } else { "" },
+        esc(&s.oidc_issuer),
+        esc(&s.oidc_public_base_url),
+        esc(&detected_base),
+        esc(&s.oidc_client_id),
+        esc(&s.oidc_display_name),
+        esc(&s.oidc_scopes),
+        if s.oidc_auto_provision {
+            " checked"
+        } else {
+            ""
+        },
+        s.default_quota_mb,
+    );
+
+    html_response(
+        StatusCode::OK,
+        render_layout(
+            "系统与 OIDC 设置",
+            Some(&sess),
+            "admin",
+            &content,
+            flash.ok.as_deref(),
+            flash.err.as_deref(),
+        ),
+    )
+}
+
+#[derive(Deserialize)]
+struct AdminSettingsForm {
+    csrf: String,
+    #[serde(default)]
+    oidc_enabled: Option<String>,
+    #[serde(default)]
+    oidc_issuer: String,
+    #[serde(default)]
+    oidc_client_id: String,
+    #[serde(default)]
+    oidc_client_secret: String,
+    #[serde(default)]
+    clear_client_secret: Option<String>,
+    #[serde(default)]
+    oidc_public_base_url: String,
+    #[serde(default)]
+    oidc_display_name: String,
+    #[serde(default)]
+    oidc_scopes: String,
+    #[serde(default)]
+    oidc_auto_provision: Option<String>,
+    #[serde(default)]
+    default_quota_mb: u64,
+}
+
+async fn admin_settings_save_submit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<AdminSettingsForm>,
+) -> Response {
+    let sess = match require_admin(&state, &headers) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if !verify_csrf(&sess, &form.csrf) {
+        return csrf_failed_response();
+    }
+
+    let current = state.runtime_snapshot().settings;
+    let oidc_enabled = form.oidc_enabled.as_deref() == Some("1");
+    let issuer = form.oidc_issuer.trim().to_string();
+    let client_id = form.oidc_client_id.trim().to_string();
+    let public_base_url = form
+        .oidc_public_base_url
+        .trim()
+        .trim_end_matches('/')
+        .to_string();
+
+    if oidc_enabled && (issuer.is_empty() || client_id.is_empty() || public_base_url.is_empty()) {
+        return redirect_with_flash(
+            "/admin/settings",
+            None,
+            Some("启用 OIDC 时，Issuer URL、Client ID 和对外访问地址（Public Base URL）均为必填项"),
+        );
+    }
+
+    let client_secret = if form.clear_client_secret.as_deref() == Some("1") {
+        None
+    } else if !form.oidc_client_secret.trim().is_empty() {
+        Some(form.oidc_client_secret.trim().to_string())
+    } else {
+        current.oidc_client_secret.clone()
+    };
+
+    let next = RuntimeServerSettings {
+        oidc_enabled,
+        oidc_issuer: issuer,
+        oidc_client_id: client_id,
+        oidc_client_secret: client_secret,
+        oidc_public_base_url: public_base_url,
+        oidc_display_name: if form.oidc_display_name.trim().is_empty() {
+            "Authentik SSO".to_string()
+        } else {
+            form.oidc_display_name.trim().to_string()
+        },
+        oidc_scopes: if form.oidc_scopes.trim().is_empty() {
+            "openid email profile".to_string()
+        } else {
+            form.oidc_scopes.trim().to_string()
+        },
+        oidc_auto_provision: form.oidc_auto_provision.as_deref() == Some("1"),
+        default_quota_mb: form.default_quota_mb,
+    };
+
+    if let Err(e) = state.store.save_runtime_settings(&next) {
+        return redirect_with_flash("/admin/settings", None, Some(&e.to_string()));
+    }
+    state.reload_runtime_settings(next);
+    tracing::info!(
+        oidc_enabled,
+        "admin updated runtime settings (hot-reloaded)"
+    );
+    redirect_with_flash("/admin/settings", Some("设置已保存并立即生效"), None)
+}
+
+async fn admin_settings_test_oidc_submit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<AdminSettingsForm>,
+) -> Response {
+    let sess = match require_admin(&state, &headers) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if !verify_csrf(&sess, &form.csrf) {
+        return csrf_failed_response();
+    }
+    let issuer = form.oidc_issuer.trim().to_string();
+    if issuer.is_empty() {
+        return redirect_with_flash(
+            "/admin/settings",
+            None,
+            Some("请先填写 Issuer URL 再测试连通性"),
+        );
+    }
+    let probe = OidcManager::new(OidcConfig {
+        issuer,
+        client_id: form.oidc_client_id.trim().to_string(),
+        client_secret: None,
+        public_base_url: form.oidc_public_base_url.trim().to_string(),
+        display_name: form.oidc_display_name.trim().to_string(),
+        scopes: form.oidc_scopes.trim().to_string(),
+        auto_provision: true,
+    });
+    match probe.test_discovery().await {
+        Ok((auth_ep, token_ep)) => redirect_with_flash(
+            "/admin/settings",
+            Some(&format!(
+                "OIDC 连通性正常！已发现授权端点 {auth_ep} 与令牌端点 {token_ep}"
+            )),
+            None,
+        ),
+        Err(e) => redirect_with_flash(
+            "/admin/settings",
+            None,
+            Some(&format!("OIDC 连通性测试失败：{e}")),
+        ),
+    }
+}
+
 async fn admin_tasks_page(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -1617,63 +1934,123 @@ async fn admin_tasks_page(
         Err(r) => return r,
     };
 
-    let tasks = [
+    let task_meta = [
         (
             "prune_sessions",
             "清理过期会话",
-            "删除已超过有效期的客户端和浏览器登录会话记录。",
+            "删除已超过有效期的客户端与浏览器登录会话记录（极轻量 SQL 索引删除，推荐每 1 天运行）。",
             "立即清理",
         ),
         (
             "prune_shares",
             "清理过期公开分享",
-            "移除已过期的公开分享页面记录及其附带静态资源副本。",
+            "移除已过期的公开分享页面记录及其附带静态资源副本（极轻量，推荐每 1 天运行）。",
             "立即清理",
         ),
         (
             "gc_orphans",
             "回收孤立附件与条目文件",
-            "扫描磁盘 blobs 目录中不再被数据库引用的残留文件并释放磁盘空间。",
+            "扫描磁盘 blobs 目录中不再被数据库引用的残留文件并释放空间（涉及磁盘遍历，推荐每 7 天运行）。",
             "扫描并回收",
         ),
         (
             "vacuum_db",
             "压缩 SQLite 数据库（WAL Checkpoint + VACUUM）",
-            "合并 WAL 日志并整理数据库碎片，缩小 jot-server.db 体积。",
+            "合并 WAL 日志并整理数据库碎片、缩小 jot-server.db 体积（会短暂写锁数据库，推荐每 30 天运行）。",
             "执行压缩",
         ),
     ];
 
+    let rows = state.store.list_tasks().unwrap_or_default();
+    let interval_choices = [
+        (24i64, "每 1 天 (24h)"),
+        (72, "每 3 天 (72h)"),
+        (168, "每 7 天 (168h)"),
+        (336, "每 14 天 (336h)"),
+        (720, "每 30 天 (720h)"),
+    ];
+
     let mut cards = String::new();
-    for (key, title, desc, btn) in tasks {
+    for (key, title, desc, btn) in task_meta {
+        let sched = rows.iter().find(|r| r.task_key == key);
+        let enabled = sched.map(|s| s.enabled).unwrap_or(true);
+        let interval_hours = sched.map(|s| s.interval_hours).unwrap_or(24);
+        let last_run_str = sched
+            .and_then(|s| s.last_run_at)
+            .map(|ms| fmt_ts(ms, state.timezone))
+            .unwrap_or_else(|| "尚未运行".to_string());
+        let status_badge = match sched.map(|s| s.last_status.as_str()).unwrap_or("") {
+            "ok" => r#"<span class="badge badge-green">上次成功</span>"#,
+            "err" => r#"<span class="badge badge-red">上次失败</span>"#,
+            _ => r#"<span class="badge badge-gray">待首次运行</span>"#,
+        };
+        let last_summary = sched
+            .map(|s| s.last_summary.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| format!(" · {}", esc(s)))
+            .unwrap_or_default();
+
+        let mut opts = String::new();
+        let mut matched = false;
+        for (h, label) in interval_choices {
+            let sel = if interval_hours == h {
+                matched = true;
+                " selected"
+            } else {
+                ""
+            };
+            let _ = write!(opts, r#"<option value="{h}"{sel}>{label}</option>"#);
+        }
+        if !matched {
+            let _ = write!(
+                opts,
+                r#"<option value="{interval_hours}" selected>自定义 ({interval_hours}h)</option>"#
+            );
+        }
+
         let _ = write!(
             cards,
-            r#"<div class="card task-card">
-  <div>
-    <h3>{title}</h3>
+            r#"<div class="card task-card-v2">
+  <div class="task-info">
+    <div class="task-head">
+      <h3>{title}</h3>
+      {status_badge}
+    </div>
     <p class="muted">{desc}</p>
+    <div class="small muted task-meta">上次运行：<strong>{last_run_str}</strong>{last_summary}</div>
   </div>
-  <form method="post" action="/admin/tasks/run">
-    <input type="hidden" name="csrf" value="{}" />
-    <input type="hidden" name="task" value="{key}" />
-    <button type="submit" class="btn btn-primary">{btn}</button>
-  </form>
+  <div class="task-controls">
+    <form method="post" action="/admin/tasks/schedule" class="user-edit-form">
+      <input type="hidden" name="csrf" value="{csrf}" />
+      <input type="hidden" name="task" value="{key}" />
+      <label class="chk"><input type="checkbox" name="enabled" value="1"{checked} /> 自动定时</label>
+      <select name="interval_hours" aria-label="运行周期">{opts}</select>
+      <button type="submit" class="btn btn-secondary btn-sm">保存计划</button>
+    </form>
+    <form method="post" action="/admin/tasks/run">
+      <input type="hidden" name="csrf" value="{csrf}" />
+      <input type="hidden" name="task" value="{key}" />
+      <button type="submit" class="btn btn-primary btn-sm">{btn}</button>
+    </form>
+  </div>
 </div>"#,
-            esc(&sess.csrf)
+            csrf = esc(&sess.csrf),
+            checked = if enabled { " checked" } else { "" },
         );
     }
 
     let content = format!(
-        r#"<div class="page-head"><div><h1>维护工具</h1><p class="muted">按需执行数据库和磁盘清理任务，安全不影响有效同步数据。</p></div></div>
+        r#"<div class="page-head"><div><h1>定时维护与清理</h1><p class="muted">后台调度器每 10 分钟检查一次到期任务（当前时区：<code>{}</code>）；你也可以随时调整频率、开关自动运行或手动立即执行。</p></div></div>
 {}
 <div class="stack">{cards}</div>"#,
+        esc(&state.timezone_label),
         admin_tabs("tasks")
     );
 
     html_response(
         StatusCode::OK,
         render_layout(
-            "维护工具",
+            "定时维护",
             Some(&sess),
             "admin",
             &content,
@@ -1681,6 +2058,37 @@ async fn admin_tasks_page(
             flash.err.as_deref(),
         ),
     )
+}
+
+#[derive(Deserialize)]
+struct ScheduleTaskForm {
+    csrf: String,
+    task: String,
+    #[serde(default)]
+    enabled: Option<String>,
+    interval_hours: i64,
+}
+
+async fn admin_task_schedule_submit(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Form(form): Form<ScheduleTaskForm>,
+) -> Response {
+    let sess = match require_admin(&state, &headers) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    if !verify_csrf(&sess, &form.csrf) {
+        return csrf_failed_response();
+    }
+    let enabled = form.enabled.as_deref() == Some("1");
+    match state
+        .store
+        .update_task_schedule(&form.task, enabled, form.interval_hours)
+    {
+        Ok(()) => redirect_with_flash("/admin/tasks", Some("定时任务计划已更新"), None),
+        Err(e) => redirect_with_flash("/admin/tasks", None, Some(&e.to_string())),
+    }
 }
 
 #[derive(Deserialize)]
@@ -1701,43 +2109,9 @@ async fn admin_run_task_submit(
     if !verify_csrf(&sess, &form.csrf) {
         return csrf_failed_response();
     }
-    match form.task.as_str() {
-        "prune_sessions" => match state.store.prune_expired_sessions() {
-            Ok(n) => redirect_with_flash(
-                "/admin/tasks",
-                Some(&format!("已清理 {n} 条过期会话")),
-                None,
-            ),
-            Err(e) => redirect_with_flash("/admin/tasks", None, Some(&e.to_string())),
-        },
-        "prune_shares" => match state.store.prune_expired_shares() {
-            Ok(n) => redirect_with_flash(
-                "/admin/tasks",
-                Some(&format!("已清理 {n} 个过期分享")),
-                None,
-            ),
-            Err(e) => redirect_with_flash("/admin/tasks", None, Some(&e.to_string())),
-        },
-        "gc_orphans" => match state.store.gc_orphan_files() {
-            Ok((files, bytes)) => redirect_with_flash(
-                "/admin/tasks",
-                Some(&format!(
-                    "已回收 {files} 个孤立文件，释放 {}",
-                    fmt_bytes(bytes)
-                )),
-                None,
-            ),
-            Err(e) => redirect_with_flash("/admin/tasks", None, Some(&e.to_string())),
-        },
-        "vacuum_db" => match state.store.vacuum_database() {
-            Ok(()) => redirect_with_flash(
-                "/admin/tasks",
-                Some("SQLite WAL 合并与 VACUUM 压缩完成"),
-                None,
-            ),
-            Err(e) => redirect_with_flash("/admin/tasks", None, Some(&e.to_string())),
-        },
-        _ => redirect_with_flash("/admin/tasks", None, Some("未知维护任务")),
+    match state.store.run_task_and_record(&form.task) {
+        Ok(summary) => redirect_with_flash("/admin/tasks", Some(&summary), None),
+        Err(e) => redirect_with_flash("/admin/tasks", None, Some(&e.to_string())),
     }
 }
 
@@ -1852,8 +2226,9 @@ function copyText(id, btn) {{
 }
 
 fn infer_server_url(state: &AppState, headers: &HeaderMap) -> String {
-    if !state.public_base_url.is_empty() {
-        return state.public_base_url.clone();
+    let rt = state.runtime_snapshot();
+    if !rt.public_base_url.is_empty() {
+        return rt.public_base_url;
     }
     let proto = headers
         .get("x-forwarded-proto")
@@ -1896,10 +2271,10 @@ fn fmt_bytes(bytes: u64) -> String {
     }
 }
 
-fn fmt_ts(ms: i64) -> String {
+fn fmt_ts(ms: i64, tz: Tz) -> String {
     Utc.timestamp_millis_opt(ms)
         .single()
-        .map(|dt| dt.format("%Y-%m-%d %H:%M UTC").to_string())
+        .map(|dt| dt.with_timezone(&tz).format("%Y-%m-%d %H:%M").to_string())
         .unwrap_or_else(|| "-".to_string())
 }
 
@@ -2044,6 +2419,15 @@ th { font-size: 12.5px; color: var(--muted); font-weight: 600; }
 .mini-form input { width: 125px; padding: 4px 6px; font-size: 12px; }
 .task-card { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 0; }
 .task-card p { margin: 4px 0 0; }
+.task-card-v2 { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 0; }
+.task-info { flex: 1; min-width: 260px; }
+.task-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.task-head h3 { margin: 0; }
+.task-info p { margin: 5px 0 0; }
+.task-meta { margin-top: 6px; }
+.task-controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+.sep { border: 0; border-top: 1px solid var(--border); margin: 4px 0; }
 .pager { display: flex; align-items: center; justify-content: space-between; margin-top: 12px; }
 .login-wrap { max-width: 410px; margin: 7vh auto 0; }
 .login-card { padding: 26px 26px; }
