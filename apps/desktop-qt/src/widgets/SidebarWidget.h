@@ -40,22 +40,14 @@ signals:
     void openSettingsRequested();
 
 private:
+    void rebuildNavTree();
     void refreshIcons();
-    void updateActiveStyles();
+    void updateActiveSelection();
     void onTreeItemClicked(QTreeWidgetItem *item, int column);
     void onTreeContextMenu(const QPoint &pos);
 
     ThemePalette m_palette;
-
-    QPushButton *m_allBtn = nullptr;
-    QPushButton *m_todosBtn = nullptr;
-    QPushButton *m_notebooksHeaderBtn = nullptr;
-    QPushButton *m_addNbBtn = nullptr;
-    QTreeWidget *m_folderTree = nullptr;
-    QPushButton *m_tagsHeaderBtn = nullptr;
-    QTreeWidget *m_tagTree = nullptr;
-    QPushButton *m_conflictsBtn = nullptr;
-    QPushButton *m_trashBtn = nullptr;
+    QTreeWidget *m_navTree = nullptr;
 
     QLabel *m_syncStatusLabel = nullptr;
     QLabel *m_syncDetailsLabel = nullptr;
@@ -63,7 +55,13 @@ private:
     QPushButton *m_settingsBtn = nullptr;
 
     SidebarFilter m_active;
+    QJsonArray m_folders;
+    QJsonArray m_tags;
+    int m_allCount = 0;
+    int m_todoCount = 0;
+    int m_conflictCount = 0;
+    int m_trashCount = 0;
     bool m_notebooksExpanded = true;
     bool m_tagsExpanded = true;
-    bool m_detailsExpanded = false;
+    QSet<QString> m_collapsedFolders;
 };

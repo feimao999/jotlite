@@ -451,14 +451,74 @@ QPlainTextEdit, QTextEdit, QTextBrowser {
     selection-background-color: %7;
     selection-color: %8;
 }
-/* Dialog inputs & controls */
+/* Dialog inputs & controls + Joplin ConfigScreen styling */
+#SettingsSidebar {
+    background-color: %15;
+    border-right: 1px solid %5;
+}
+#SettingsSidebar QListWidget {
+    background: transparent;
+    border: none;
+    outline: none;
+    padding: 4px 8px;
+}
+#SettingsSidebar QListWidget::item {
+    padding: 7px 10px;
+    margin: 1px 0px;
+    border-radius: 5px;
+    color: %3;
+    font-size: 12.5px;
+}
+#SettingsSidebar QListWidget::item:hover {
+    background-color: %6;
+}
+#SettingsSidebar QListWidget::item:selected {
+    background-color: %18;
+    color: %7;
+    font-weight: 600;
+}
+#SettingsContentArea {
+    background-color: %2;
+}
+#SettingsCard {
+    background-color: %2;
+    border: 1px solid %5;
+    border-radius: 6px;
+}
+#SettingsFooter {
+    background-color: %15;
+    border-top: 1px solid %5;
+}
+#SettingsPageTitle {
+    font-size: 18px;
+    font-weight: 700;
+    color: %3;
+}
+#SettingsPageDesc {
+    font-size: 12px;
+    color: %20;
+}
+#SettingsCardTitle {
+    font-size: 13px;
+    font-weight: 600;
+    color: %3;
+}
+#SettingsFieldLabel {
+    font-size: 12px;
+    font-weight: 600;
+    color: %3;
+}
+#SettingsFieldHint {
+    font-size: 11.5px;
+    color: %20;
+}
 QLineEdit, QComboBox, QSpinBox {
     background-color: %19;
     color: %3;
     border: 1px solid %5;
-    border-radius: 3px;
-    padding: 4px 7px;
-    min-height: 20px;
+    border-radius: 4px;
+    padding: 5px 8px;
+    min-height: 22px;
 }
 QLineEdit:focus, QComboBox:focus, QSpinBox:focus {
     border-color: %7;
@@ -467,8 +527,8 @@ QPushButton {
     background-color: %2;
     color: %3;
     border: 1px solid %17;
-    border-radius: 3px;
-    padding: 5px 12px;
+    border-radius: 4px;
+    padding: 6px 14px;
     font-size: 12px;
 }
 QPushButton:hover {

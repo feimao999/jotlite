@@ -232,6 +232,32 @@ const char *svgBodyFor(const QString &name) {
         return R"(<circle cx="12" cy="12" r="9"/><line x1="3" y1="12" x2="21" y2="12"/>)"
                R"(<path d="M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18z"/>)";
     }
+    if (name == "palette") {
+        return R"(<circle cx="12" cy="12" r="9"/>)"
+               R"(<circle cx="9" cy="10" r="1.2" fill="currentColor" stroke="none"/>)"
+               R"(<circle cx="14" cy="9" r="1.2" fill="currentColor" stroke="none"/>)"
+               R"(<circle cx="15.5" cy="13.5" r="1.2" fill="currentColor" stroke="none"/>)"
+               R"(<circle cx="10" cy="15" r="1.2" fill="currentColor" stroke="none"/>)";
+    }
+    if (name == "lock") {
+        return R"(<rect x="3" y="11" width="18" height="11" rx="2"/>)"
+               R"(<path d="M7 11V7a5 5 0 0 1 10 0v4"/>)";
+    }
+    if (name == "clipper") {
+        return R"(<path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>)"
+               R"(<rect x="8" y="2" width="8" height="4" rx="1"/>)";
+    }
+    if (name == "keyboard") {
+        return R"(<rect x="2" y="5" width="20" height="14" rx="2"/>)"
+               R"(<line x1="6" y1="9" x2="6.01" y2="9"/><line x1="10" y1="9" x2="10.01" y2="9"/>)"
+               R"(<line x1="14" y1="9" x2="14.01" y2="9"/><line x1="18" y1="9" x2="18.01" y2="9"/>)"
+               R"(<line x1="7" y1="15" x2="17" y2="15"/>)";
+    }
+    if (name == "database") {
+        return R"(<ellipse cx="12" cy="5" rx="9" ry="3"/>)"
+               R"(<path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/>)"
+               R"(<path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>)";
+    }
     return R"(<circle cx="12" cy="12" r="6"/>)";
 }
 
