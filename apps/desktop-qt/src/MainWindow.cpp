@@ -85,7 +85,7 @@ MainWindow::MainWindow(JotClient *client, QWidget *parent)
     m_previewTimer = new QTimer(this);
     m_previewTimer->setSingleShot(true);
     m_previewTimer->setInterval(120);
-    connect(m_previewTimer, &QTimer::timeout, this, &MainWindow::updatePreviewNow);
+    connect(m_previewTimer, &QTimer::timeout, this, [this]() { updatePreviewNow(false); });
 
     m_searchTimer = new QTimer(this);
     m_searchTimer->setSingleShot(true);
@@ -450,7 +450,7 @@ void MainWindow::buildUi() {
     m_mainSplitter->addWidget(m_sidebar);
     m_mainSplitter->addWidget(m_noteList);
     m_mainSplitter->addWidget(editorPane);
-    m_mainSplitter->setSizes({215, 255, 750});
+    m_mainSplitter->setSizes({210, 230, 840});
 
     // Alt+Left / Alt+Right navigation shortcuts
     auto *scBack = new QShortcut(QKeySequence(Qt::ALT | Qt::Key_Left), this);
@@ -852,7 +852,7 @@ void MainWindow::selectNote(const QString &noteId, bool recordHistory) {
     if (m_layout == LayoutWysiwyg) {
         m_wysiwyg->loadFromMarkdown(m_currentMarkdown);
     } else {
-        updatePreviewNow();
+        updatePreviewNow(true);
     }
 
     m_tagStatusBar->setTextStats(m_currentMarkdown);
@@ -913,7 +913,7 @@ void MainWindow::scheduleSave() {
 void MainWindow::flushPendingSave() {
     m_saveTimer->stop();
     if (!m_dirty || m_activeNoteId.isEmpty()) return;
-    if (m_layout == LayoutWysiwyg) {
+    if (m_layout == LayoutWysiwyg && m_wysiwyg->hasUnsavedEdits()) {
         m_currentMarkdown = m_wysiwyg->exportMarkdown();
     }
     const JotResult r = m_client->call(QStringLiteral("save_note"), {
@@ -931,16 +931,16 @@ void MainWindow::flushPendingSave() {
     }
 }
 
-void MainWindow::updatePreviewNow() {
+void MainWindow::updatePreviewNow(bool resetScroll) {
     if (m_layout == LayoutEditOnly || m_layout == LayoutWysiwyg) return;
     const JotResult r = m_client->call(QStringLiteral("render_markdown_cmd"), {{QStringLiteral("markdown"), m_currentMarkdown}});
     if (r.ok) {
-        m_preview->setRenderedHtml(r.value.toObject().value(QStringLiteral("html")).toString());
+        m_preview->setRenderedHtml(r.value.toObject().value(QStringLiteral("html")).toString(), resetScroll);
     }
 }
 
 void MainWindow::setEditorLayout(EditorLayout layout) {
-    if (m_layout == LayoutWysiwyg && layout != LayoutWysiwyg && !m_activeNoteId.isEmpty()) {
+    if (m_layout == LayoutWysiwyg && layout != LayoutWysiwyg && !m_activeNoteId.isEmpty() && m_wysiwyg->hasUnsavedEdits()) {
         m_currentMarkdown = m_wysiwyg->exportMarkdown();
         m_codeEditor->setMarkdownQuietly(m_currentMarkdown);
     }
@@ -955,7 +955,7 @@ void MainWindow::setEditorLayout(EditorLayout layout) {
         m_codeEditor->setVisible(layout != LayoutPreviewOnly);
         m_preview->setVisible(layout != LayoutEditOnly);
         m_toolbar->setWysiwygMode(false);
-        updatePreviewNow();
+        updatePreviewNow(true);
     }
 
     if (m_layoutSplitAct) m_layoutSplitAct->setChecked(layout == LayoutSplit);

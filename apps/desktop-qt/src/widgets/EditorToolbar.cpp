@@ -25,23 +25,23 @@ QIcon makeColorSwatchIcon(const QColor &color) {
 EditorToolbar::EditorToolbar(QWidget *parent) : QWidget(parent) {
     setObjectName(QStringLiteral("EditorToolbar"));
     setAttribute(Qt::WA_StyledBackground, true);
-    setFixedHeight(32);
+    setFixedHeight(36);
     m_palette = ThemeManager::paletteFor(QStringLiteral("light"));
 
     auto *root = new QHBoxLayout(this);
-    root->setContentsMargins(8, 2, 10, 2);
-    root->setSpacing(4);
+    root->setContentsMargins(10, 4, 12, 4);
+    root->setSpacing(6);
 
     // Left pinned navigation group (shared by Markdown & WYSIWYG — matches Joplin)
     m_leftPinned = new QWidget(this);
     auto *leftLayout = new QHBoxLayout(m_leftPinned);
     leftLayout->setContentsMargins(0, 0, 0, 0);
-    leftLayout->setSpacing(2);
+    leftLayout->setSpacing(3);
 
     auto makeNavBtn = [this](const QString &tip) {
         auto *b = new QToolButton(m_leftPinned);
         b->setToolTip(tip);
-        b->setFixedSize(26, 24);
+        b->setFixedSize(28, 26);
         b->setIconSize(QSize(14, 14));
         b->setCursor(Qt::PointingHandCursor);
         return b;
@@ -63,10 +63,9 @@ EditorToolbar::EditorToolbar(QWidget *parent) : QWidget(parent) {
     root->addWidget(m_leftPinned);
 
     auto makeSep = [](QWidget *p) {
-        auto *sep = new QFrame(p);
-        sep->setFrameShape(QFrame::VLine);
-        sep->setFixedSize(1, 15);
-        sep->setStyleSheet(QStringLiteral("background: rgba(128,136,148,0.28); border: none; margin: 0px 2px;"));
+        // Subtle Joplin group gap (no heavy dark vertical bars)
+        auto *sep = new QWidget(p);
+        sep->setFixedSize(10, 16);
         return sep;
     };
 
@@ -93,7 +92,7 @@ EditorToolbar::EditorToolbar(QWidget *parent) : QWidget(parent) {
         }
         auto *btn = new QToolButton(m_middleContainer);
         btn->setToolTip(tip);
-        btn->setFixedSize(26, 24);
+        btn->setFixedSize(28, 26);
         btn->setIconSize(QSize(14, 14));
         btn->setCursor(Qt::PointingHandCursor);
         connect(btn, &QToolButton::clicked, this, [this, id]() {
@@ -247,7 +246,7 @@ EditorToolbar::EditorToolbar(QWidget *parent) : QWidget(parent) {
     auto *pill = new QWidget(m_rightPinned);
     pill->setObjectName(QStringLiteral("ModeSwitchPill"));
     pill->setAttribute(Qt::WA_StyledBackground, true);
-    pill->setFixedHeight(24);
+    pill->setFixedHeight(26);
     auto *pillLayout = new QHBoxLayout(pill);
     pillLayout->setContentsMargins(2, 2, 2, 2);
     pillLayout->setSpacing(2);
@@ -256,7 +255,7 @@ EditorToolbar::EditorToolbar(QWidget *parent) : QWidget(parent) {
     m_mdModeBtn->setToolTip(L("Markdown 编辑器", "Markdown editor"));
     m_mdModeBtn->setCheckable(true);
     m_mdModeBtn->setChecked(true);
-    m_mdModeBtn->setFixedSize(28, 20);
+    m_mdModeBtn->setFixedSize(28, 22);
     m_mdModeBtn->setIconSize(QSize(15, 15));
     m_mdModeBtn->setCursor(Qt::PointingHandCursor);
     connect(m_mdModeBtn, &QToolButton::clicked, this, [this]() {
@@ -267,7 +266,7 @@ EditorToolbar::EditorToolbar(QWidget *parent) : QWidget(parent) {
     m_rtModeBtn = new QToolButton(pill);
     m_rtModeBtn->setToolTip(L("所见即所得富文本编辑器 (WYSIWYG)", "WYSIWYG Rich Text editor"));
     m_rtModeBtn->setCheckable(true);
-    m_rtModeBtn->setFixedSize(28, 20);
+    m_rtModeBtn->setFixedSize(28, 22);
     m_rtModeBtn->setIconSize(QSize(14, 14));
     m_rtModeBtn->setCursor(Qt::PointingHandCursor);
     connect(m_rtModeBtn, &QToolButton::clicked, this, [this]() {
@@ -300,15 +299,15 @@ void EditorToolbar::setTheme(const ThemePalette &palette) {
 
 void EditorToolbar::refreshIcons() {
     const QColor ic(m_palette.fgIcon);
-    const QColor accent(m_palette.accent);
+    const QColor activePillFg(QStringLiteral("#ffffff"));
 
     m_backBtn->setIcon(IconProvider::icon(QStringLiteral("back"), ic, 14));
     m_fwdBtn->setIcon(IconProvider::icon(QStringLiteral("forward"), ic, 14));
     m_extEditBtn->setIcon(IconProvider::icon(QStringLiteral("external"), ic, 14));
     m_overflowBtn->setIcon(IconProvider::icon(QStringLiteral("more-h"), ic, 14));
 
-    m_mdModeBtn->setIcon(IconProvider::icon(QStringLiteral("markdown"), m_isWysiwyg ? ic : accent, 15));
-    m_rtModeBtn->setIcon(IconProvider::icon(QStringLiteral("wysiwyg"), m_isWysiwyg ? accent : ic, 14));
+    m_mdModeBtn->setIcon(IconProvider::icon(QStringLiteral("markdown"), m_isWysiwyg ? ic : activePillFg, 15));
+    m_rtModeBtn->setIcon(IconProvider::icon(QStringLiteral("wysiwyg"), m_isWysiwyg ? activePillFg : ic, 14));
 
     for (const auto &item : m_mdItems) {
         item.button->setIcon(IconProvider::icon(item.iconName, ic, 14));

@@ -14,11 +14,13 @@ void MarkdownHighlighter::setTheme(const ThemePalette &palette) {
 void MarkdownHighlighter::rebuildRules() {
     m_rules.clear();
 
+    const QColor fg(m_palette.fg);
     const QColor accent(m_palette.accent);
     const QColor muted(m_palette.fgMuted);
     const QColor codeBg(m_palette.bgCode);
     const QColor markBg(m_palette.markBg);
     const QColor markFg(m_palette.markFg);
+    const QColor htmlGreen(m_palette.isDark ? QStringLiteral("#7ec699") : QStringLiteral("#116644"));
 
     // Code block format (multi-line state == 1)
     m_codeBlockFormat = QTextCharFormat();
@@ -28,13 +30,19 @@ void MarkdownHighlighter::rebuildRules() {
     m_fenceFormat = m_codeBlockFormat;
     m_fenceFormat.setForeground(muted);
 
-    // Headings # .. ######
+    // Headings # .. ###### — Joplin CodeMirror charcoal bold (not blue)
     for (int level = 1; level <= 6; ++level) {
         QTextCharFormat fmt;
-        fmt.setFontWeight(QFont::DemiBold);
-        fmt.setForeground(accent);
+        fmt.setFontWeight(QFont::Bold);
+        fmt.setForeground(fg);
         const QString pat = QStringLiteral("^#{") + QString::number(level) + QStringLiteral("}\\s+.*$");
         m_rules.append({QRegularExpression(pat), fmt});
+    }
+    {
+        QTextCharFormat fmt;
+        fmt.setForeground(muted);
+        fmt.setFontWeight(QFont::Normal);
+        m_rules.append({QRegularExpression(QStringLiteral("^#{1,6}\\s+")), fmt});
     }
 
     // Blockquote
@@ -45,18 +53,26 @@ void MarkdownHighlighter::rebuildRules() {
         m_rules.append({QRegularExpression(QStringLiteral("^>.*$")), fmt});
     }
 
-    // Horizontal rule
+    // Horizontal rule (* * * / --- / ___)
     {
         QTextCharFormat fmt;
         fmt.setForeground(muted);
         m_rules.append({QRegularExpression(QStringLiteral("^\\s*([-*_]\\s*){3,}$")), fmt});
     }
 
+    // GFM table pipe separators & header divider row
+    {
+        QTextCharFormat fmt;
+        fmt.setForeground(muted);
+        m_rules.append({QRegularExpression(QStringLiteral("\\|")), fmt});
+        m_rules.append({QRegularExpression(QStringLiteral("^\\s*\\|?\\s*:?-{3,}:?\\s*(\\|\\s*:?-{3,}:?\\s*)+\\|?\\s*$")), fmt});
+    }
+
     // List markers & task checkboxes
     {
         QTextCharFormat fmt;
-        fmt.setForeground(accent);
-        fmt.setFontWeight(QFont::Bold);
+        fmt.setForeground(muted);
+        fmt.setFontWeight(QFont::DemiBold);
         m_rules.append({QRegularExpression(QStringLiteral("^\\s*([-*+]|\\d+\\.)\\s+(\\[[ xX]\\]\\s+)?")), fmt});
     }
 
@@ -95,6 +111,14 @@ void MarkdownHighlighter::rebuildRules() {
         fmt.setBackground(markBg);
         fmt.setForeground(markFg);
         m_rules.append({QRegularExpression(QStringLiteral("==[^=\\n]+==")), fmt});
+    }
+
+    // HTML entities (&nbsp;, &lt;, ...) & inline HTML tags (<br>, <br/>, ...) — Joplin CodeMirror green!
+    {
+        QTextCharFormat fmt;
+        fmt.setForeground(htmlGreen);
+        m_rules.append({QRegularExpression(QStringLiteral("&[a-zA-Z0-9#]{2,12};")), fmt});
+        m_rules.append({QRegularExpression(QStringLiteral("</?[a-zA-Z][a-zA-Z0-9]*(\\s+[^>]*)?/?>")), fmt});
     }
 
     // Links & images [text](url) / ![alt](url)

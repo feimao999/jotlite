@@ -22,6 +22,7 @@ public:
     );
     void loadFromMarkdown(const QString &markdown);
     QString exportMarkdown() const;
+    bool hasUnsavedEdits() const { return m_dirtySinceLoad; }
 
     void applyAction(const QString &action, const QString &dateTimeText = QString());
     void insertAttachment(const QString &filename, const QString &resourceId, bool isImage);
@@ -54,4 +55,5 @@ private:
     QString m_documentCss;
     QTimer *m_syncTimer = nullptr;
     bool m_loading = false;
+    bool m_dirtySinceLoad = false;
 };

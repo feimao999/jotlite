@@ -101,7 +101,9 @@ pub fn render_markdown_with_options(
     options.extension.math_code = opts.katex;
     options.parse.smart = opts.typographer;
     options.render.hardbreaks = opts.softbreaks;
-    options.render.unsafe_ = false;
+    // Allow safe inline HTML tags (`<br>`, `<u>`, `<sub>`, `<sup>`, `<mark>`, etc.) inside
+    // Markdown and GFM tables (matching Joplin), then sanitize strictly with `ammonia` below.
+    options.render.unsafe_ = true;
 
     // Rewrite Joplin-style internal links `:/<32-hex>` to `jot://<32-hex>` prior to HTML parsing
     // and optionally protect single-tilde subscripts `~sub~` from GFM's 1-tilde strikethrough rule.
@@ -789,6 +791,32 @@ mod tests {
         assert!(rendered.html.contains("class=\"table-of-contents\""));
         assert!(rendered.html.contains("href=\"#heading-概览\""));
         assert!(rendered.html.contains("href=\"#heading-子章节\""));
+    }
+
+    #[test]
+    fn preserves_br_nbsp_and_hr_in_markdown_and_tables() {
+        let md = "**audit**\n\n&nbsp;\n\n* * *\n\n| 汉字 | 说明 |\n| --- | --- |\n| 出会い | ～**に**会う<br><br>～**と**会う　有预谋 |\n";
+        let rendered = render_markdown(md);
+        assert!(
+            rendered.html.contains("<hr>"),
+            "hr missing: {}",
+            rendered.html
+        );
+        assert!(
+            rendered.html.contains("<br><br>") || rendered.html.contains("<br /><br />"),
+            "<br><br> inside table should be preserved: {}",
+            rendered.html
+        );
+        assert!(
+            rendered.html.contains('\u{00a0}') || rendered.html.contains("&nbsp;"),
+            "nbsp should be preserved: {}",
+            rendered.html
+        );
+        assert!(
+            rendered.html.contains('\u{3000}'),
+            "full-width space should be preserved: {}",
+            rendered.html
+        );
     }
 
     #[test]

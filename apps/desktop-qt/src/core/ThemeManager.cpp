@@ -181,18 +181,19 @@ QMainWindow, QDialog {
     background-color: %2;
     color: %3;
 }
-/* Compact native-proportioned Joplin MenuBar */
+/* Authentic native-proportioned Joplin Windows MenuBar (ratio ~0.90 vs titlebar) */
 QMenuBar {
     background-color: %4;
     color: %3;
     border-bottom: 1px solid %9;
-    padding: 0px 2px;
-    font-size: 11px;
+    padding: 1px 4px;
+    font-family: "Segoe UI", "Microsoft YaHei UI", "Roboto", sans-serif;
+    font-size: 12px;
 }
 QMenuBar::item {
-    padding: 2px 7px;
+    padding: 5px 10px;
     background: transparent;
-    border-radius: 2px;
+    border-radius: 3px;
 }
 QMenuBar::item:selected {
     background-color: %6;
@@ -296,24 +297,24 @@ QSplitter::handle:hover {
 }
 #SidebarWidget QPushButton#SidebarSyncBtn {
     background-color: transparent;
-    border: 1px solid rgba(255, 255, 255, 0.22);
+    border: 1px solid rgba(255, 255, 255, 0.36);
     color: %11;
     border-radius: 3px;
-    height: 28px;
+    height: 31px;
     padding: 0px 10px;
     text-align: center;
-    font-size: 12px;
+    font-size: 13px;
 }
 #SidebarWidget QPushButton#SidebarSyncBtn:hover {
     background-color: %13;
-    border-color: rgba(255, 255, 255, 0.35);
+    border-color: rgba(255, 255, 255, 0.55);
 }
 #SidebarWidget QPushButton#SidebarSettingsBtn {
     background-color: transparent;
-    border: 1px solid rgba(255, 255, 255, 0.22);
+    border: 1px solid rgba(255, 255, 255, 0.36);
     border-radius: 3px;
-    height: 28px;
-    width: 28px;
+    height: 31px;
+    width: 31px;
     padding: 0px;
     text-align: center;
 }
@@ -335,8 +336,8 @@ QSplitter::handle:hover {
     color: %8;
     border: none;
     border-radius: 3px;
-    min-height: 26px;
-    max-height: 26px;
+    min-height: 28px;
+    max-height: 28px;
     padding: 0px 6px;
     font-size: 13px;
     font-weight: 500;
@@ -349,8 +350,8 @@ QSplitter::handle:hover {
     color: %7;
     border: 1px solid %17;
     border-radius: 3px;
-    min-height: 26px;
-    max-height: 26px;
+    min-height: 28px;
+    max-height: 28px;
     padding: 0px 6px;
     font-size: 13px;
     font-weight: 500;
@@ -363,10 +364,10 @@ QSplitter::handle:hover {
     color: %3;
     border: 1px solid %17;
     border-radius: 3px;
-    min-height: 24px;
-    max-height: 24px;
+    min-height: 26px;
+    max-height: 26px;
     padding: 0px 6px 0px 8px;
-    font-size: 12px;
+    font-size: 12.5px;
 }
 #SearchInput:focus {
     border-color: %7;
@@ -422,8 +423,8 @@ QSplitter::handle:hover {
 }
 #EditorToolbar {
     background-color: %15;
-    border-top: 1px solid %9;
-    border-bottom: 1px solid %5;
+    border-top: none;
+    border-bottom: 1px solid %9;
 }
 #EditorHeaderBar QToolButton, #EditorToolbar QToolButton {
     background: transparent;
@@ -444,9 +445,10 @@ QSplitter::handle:hover {
     subcontrol-position: right center;
     subcontrol-origin: padding;
 }
+/* Authentic Joplin slate-filled MD / RichText mode toggle pill */
 #ModeSwitchPill {
-    background-color: %15;
-    border: 1px solid %5;
+    background-color: %2;
+    border: 1px solid %17;
     border-radius: 4px;
 }
 #ModeSwitchPill QToolButton {
@@ -456,8 +458,8 @@ QSplitter::handle:hover {
     padding: 0px;
 }
 #ModeSwitchPill QToolButton:checked {
-    background-color: %2;
-    border: 1px solid %5;
+    background-color: #656d78;
+    border: none;
 }
 #TagStatusBar {
     background-color: %2;
@@ -705,21 +707,22 @@ QString ThemeManager::buildDocumentCss(
         famCss = QStringLiteral("\"%1\", ").arg(customFamily.trimmed()) + famCss;
     }
     const int px = qBound(10, editorFontPx, 28);
+    const QString tableBg = p.isDark ? QStringLiteral("#262a31") : QStringLiteral("#f7f7f7");
     QString css = QStringLiteral(R"(
 body, p, li, div, td, th, blockquote {
     font-family: %11;
     font-size: %1px;
-    line-height: 1.55;
+    line-height: 1.6;
     color: %2;
 }
 body {
     background-color: %3;
 }
-h1 { font-size: 1.65em; font-weight: 700; margin: 14px 0 8px 0; border-bottom: 1px solid %4; padding-bottom: 4px; }
-h2 { font-size: 1.35em; font-weight: 700; margin: 12px 0 6px 0; }
-h3 { font-size: 1.15em; font-weight: 700; margin: 10px 0 5px 0; }
-h4, h5, h6 { font-size: 1.02em; font-weight: 700; margin: 8px 0 4px 0; }
-p { margin: 0 0 10px 0; }
+h1 { font-size: 1.55em; font-weight: 700; margin: 18px 0 10px 0; border-bottom: 1px solid %4; padding-bottom: 5px; }
+h2 { font-size: 1.32em; font-weight: 700; margin: 16px 0 8px 0; border-bottom: 1px solid %4; padding-bottom: 4px; }
+h3 { font-size: 1.15em; font-weight: 700; margin: 14px 0 6px 0; }
+h4, h5, h6 { font-size: 1.02em; font-weight: 700; margin: 10px 0 5px 0; }
+p { margin: 0 0 14px 0; }
 a { color: %5; text-decoration: none; }
 code {
     font-family: "Cascadia Mono", "Consolas", "JetBrains Mono", "Courier New", monospace;
@@ -731,28 +734,30 @@ pre {
     font-family: "Cascadia Mono", "Consolas", "JetBrains Mono", "Courier New", monospace;
     background-color: %6;
     padding: 10px 12px;
-    margin: 8px 0;
+    margin: 10px 0;
     border: 1px solid %7;
     white-space: pre-wrap;
 }
 blockquote {
-    margin: 8px 0;
+    margin: 10px 0;
     padding: 4px 12px;
     border-left: 3px solid %4;
     color: %8;
 }
 table {
     border-collapse: collapse;
-    margin: 10px 0;
-    width: 100%;
+    margin: 12px 0;
 }
 th, td {
     border: 1px solid %4;
-    padding: 6px 10px;
+    padding: 7px 11px;
+    vertical-align: middle;
+    white-space: pre-wrap;
 }
 th {
-    background-color: %6;
+    background-color: %12;
     font-weight: 600;
+    text-align: left;
 }
 mark {
     background-color: %9;
@@ -761,16 +766,18 @@ mark {
 }
 hr {
     border: none;
-    border-top: 1px solid %4;
-    margin: 12px 0;
+    background-color: %4;
+    color: %4;
+    height: 1px;
+    margin: 18px 0;
 }
 ul, ol {
-    margin: 4px 0 10px 0;
+    margin: 4px 0 12px 0;
 }
 )")
         .arg(px)
         .arg(p.fg, p.bg, p.border, p.accent, p.bgCode, p.borderCode, p.fgMuted, p.markBg, p.markFg)
-        .arg(famCss);
+        .arg(famCss, tableBg);
 
     if (!customStyleCss.trimmed().isEmpty()) {
         css += QStringLiteral("\n") + customStyleCss;

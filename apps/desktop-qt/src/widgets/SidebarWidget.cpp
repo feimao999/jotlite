@@ -367,11 +367,10 @@ void SidebarWidget::rebuildNavTree() {
     };
 
     // Exact Joplin Desktop order:
-    // 1. Notebooks header ([collapse-all] [+]) → All Notes → To-dos → nested folder tree
+    // 1. Notebooks header ([collapse-all] [+]) → All Notes → nested folder tree → Trash → Tags
     addRow("header_notebooks", {}, L("笔记本", "Notebooks"), "book", 0, false, 0,
            false, m_notebooksExpanded, true, true);
-    addRow("all", {}, L("全部笔记", "All notes"), "all-notes", 0, true, m_allCount);
-    addRow("todos", {}, L("待办事项", "To-dos"), "todo", 0, true, m_todoCount);
+    addRow("all", {}, L("全部笔记", "All notes"), "all-notes", 0, false, m_allCount);
 
     if (m_notebooksExpanded) {
         struct FolderInfo {
@@ -419,7 +418,13 @@ void SidebarWidget::rebuildNavTree() {
         }
     }
 
-    // 3. Tags collapsible section (flows naturally right below Notebooks — ZERO jumping!)
+    // 2. Trash right below notebooks (exact Joplin Desktop order)
+    if (m_conflictCount > 0 || m_active.kind == SidebarFilter::Conflicts) {
+        addRow("conflicts", {}, L("冲突", "Conflicts"), "conflict", 0, true, m_conflictCount);
+    }
+    addRow("trash", {}, L("回收站", "Trash"), "trash", 0, m_trashCount > 0, m_trashCount);
+
+    // 3. Tags collapsible section right below Trash
     addRow("spacer", {}, {}, {}, 0, false, 0);
     addRow("header_tags", {}, L("标签", "Tags"), "tag", 0, false, 0, true, m_tagsExpanded, false);
     if (m_tagsExpanded) {
@@ -432,13 +437,6 @@ void SidebarWidget::rebuildNavTree() {
                    t.value(QStringLiteral("note_count")).toInt());
         }
     }
-
-    // 4. Conflicts (when present) & Trash (exact Joplin order right below Tags)
-    addRow("spacer", {}, {}, {}, 0, false, 0);
-    if (m_conflictCount > 0 || m_active.kind == SidebarFilter::Conflicts) {
-        addRow("conflicts", {}, L("冲突", "Conflicts"), "conflict", 0, true, m_conflictCount);
-    }
-    addRow("trash", {}, L("回收站", "Trash"), "trash", 0, true, m_trashCount);
 
     updateActiveSelection();
     m_navTree->verticalScrollBar()->setValue(scrollVal);

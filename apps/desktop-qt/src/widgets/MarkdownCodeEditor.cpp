@@ -14,7 +14,7 @@ MarkdownCodeEditor::MarkdownCodeEditor(QWidget *parent) : QPlainTextEdit(parent)
     setAcceptDrops(true);
     setTabStopDistance(28.0);
     setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-    document()->setDocumentMargin(20);
+    document()->setDocumentMargin(22);
     m_highlighter = new MarkdownHighlighter(document());
     setEditorFont(QString(), 14);
 }
@@ -35,6 +35,22 @@ void MarkdownCodeEditor::setMarkdownQuietly(const QString &markdown) {
     }
     const QSignalBlocker blocker(this);
     setPlainText(markdown);
+    applyLineSpacing();
+    QTextCursor top(document());
+    top.movePosition(QTextCursor::Start);
+    setTextCursor(top);
+    document()->setModified(false);
+}
+
+void MarkdownCodeEditor::applyLineSpacing() {
+    const QSignalBlocker blocker(this);
+    const bool wasMod = document()->isModified();
+    QTextCursor c(document());
+    c.select(QTextCursor::Document);
+    QTextBlockFormat bf;
+    bf.setLineHeight(155.0, QTextBlockFormat::ProportionalHeight);
+    c.mergeBlockFormat(bf);
+    document()->setModified(wasMod);
 }
 
 void MarkdownCodeEditor::wrapSelection(const QString &prefix, const QString &suffix, const QString &placeholder) {

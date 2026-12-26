@@ -29,7 +29,7 @@ TagStatusBar::TagStatusBar(QWidget *parent) : QWidget(parent) {
     root->addWidget(m_pillsContainer);
 
     m_tagInput = new QLineEdit(this);
-    m_tagInput->setPlaceholderText(L("点击添加标签…", "Click to add tags…"));
+    m_tagInput->setPlaceholderText(L("单击以添加标签……", "Click to add tags…"));
     m_tagInput->setMaximumWidth(170);
     m_tagInput->setFrame(false);
     m_tagInput->setStyleSheet(QStringLiteral("background: transparent; border: none; font-size: 12px; padding: 1px 4px; min-height: 0px;"));

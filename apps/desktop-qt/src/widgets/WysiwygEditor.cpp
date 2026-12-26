@@ -8,6 +8,7 @@
 #include <QMimeData>
 #include <QRegularExpression>
 #include <QResizeEvent>
+#include <QScrollBar>
 #include <QTextBlock>
 #include <QTextList>
 #include <QTextTable>
@@ -20,7 +21,7 @@
 WysiwygEditor::WysiwygEditor(JotClient *client, QWidget *parent)
     : QTextEdit(parent), m_client(client) {
     m_doc = new JotTextDocument(client, this);
-    m_doc->setDocumentMargin(18);
+    m_doc->setDocumentMargin(22);
     setDocument(m_doc);
     setAcceptRichText(true);
     setAcceptDrops(true);
@@ -37,6 +38,7 @@ WysiwygEditor::WysiwygEditor(JotClient *client, QWidget *parent)
     });
     connect(this, &QTextEdit::textChanged, this, [this]() {
         if (!m_loading) {
+            m_dirtySinceLoad = true;
             m_syncTimer->start();
         }
     });
@@ -58,6 +60,7 @@ void WysiwygEditor::setThemeAndStyle(
 
 void WysiwygEditor::loadFromMarkdown(const QString &markdown) {
     m_loading = true;
+    m_dirtySinceLoad = false;
     m_syncTimer->stop();
     m_doc->setMaxImageWidth(qMax(240, viewport()->width() - 48));
     m_doc->setDefaultStyleSheet(m_documentCss);
@@ -77,6 +80,8 @@ void WysiwygEditor::loadFromMarkdown(const QString &markdown) {
     } else {
         m_doc->setHtml(QStringLiteral("<html><body>") + prepareHtmlForWysiwyg(html) + QStringLiteral("</body></html>"));
     }
+    moveCursor(QTextCursor::Start);
+    verticalScrollBar()->setValue(0);
     m_loading = false;
 }
 
@@ -117,6 +122,47 @@ QString WysiwygEditor::prepareHtmlForWysiwyg(const QString &renderedHtml) const 
     out.replace(uncheckedRe, QStringLiteral("☐ "));
     out.replace(QStringLiteral("<li>☑ "), QStringLiteral("<li style=\"list-style-type:none;\">☑ "));
     out.replace(QStringLiteral("<li>☐ "), QStringLiteral("<li style=\"list-style-type:none;\">☐ "));
+
+    // Apply Joplin alternating zebra row background inside <tbody> (neutral gray is safely
+    // ignored by html_to_markdown so round-tripping never turns row shading into ==highlight==).
+    const QString zebraBg = m_palette.isDark ? QStringLiteral("#262a31") : QStringLiteral("#f7f7f7");
+    static const QRegularExpression tbodyRe(
+        QStringLiteral("<tbody\\b[^>]*>([\\s\\S]*?)</tbody>"),
+        QRegularExpression::CaseInsensitiveOption
+    );
+    static const QRegularExpression trRe(
+        QStringLiteral("<tr(\\s[^>]*)?>"),
+        QRegularExpression::CaseInsensitiveOption
+    );
+    QString zebraOut;
+    int pos = 0;
+    auto tbIt = tbodyRe.globalMatch(out);
+    while (tbIt.hasNext()) {
+        const auto m = tbIt.next();
+        zebraOut += out.mid(pos, m.capturedStart() - pos);
+        const QString inner = m.captured(1);
+        QString styledInner;
+        int rPos = 0;
+        int rowIdx = 0;
+        auto rIt = trRe.globalMatch(inner);
+        while (rIt.hasNext()) {
+            const auto rm = rIt.next();
+            styledInner += inner.mid(rPos, rm.capturedStart() - rPos);
+            ++rowIdx;
+            if (rowIdx % 2 == 0) {
+                styledInner += QStringLiteral("<tr style=\"background-color:%1;\">").arg(zebraBg);
+            } else {
+                styledInner += rm.captured(0);
+            }
+            rPos = static_cast<int>(rm.capturedEnd());
+        }
+        styledInner += inner.mid(rPos);
+        zebraOut += QStringLiteral("<tbody>") + styledInner + QStringLiteral("</tbody>");
+        pos = static_cast<int>(m.capturedEnd());
+    }
+    zebraOut += out.mid(pos);
+    out = zebraOut;
+
     return out;
 }
 

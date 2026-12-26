@@ -126,7 +126,7 @@ public:
         }
 
         QFont titleFont = opt.font;
-        titleFont.setPixelSize(12);
+        titleFont.setPixelSize(13);
         titleFont.setWeight(QFont::Normal);
         titleFont.setStrikeOut(isTodo && completed);
         p->setFont(titleFont);
@@ -253,8 +253,8 @@ NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
 
     m_sortFieldBtn = new QToolButton(this);
     m_sortFieldBtn->setObjectName(QStringLiteral("SortFieldBtn"));
-    m_sortFieldBtn->setFixedSize(26, 26);
-    m_sortFieldBtn->setIconSize(QSize(13, 13));
+    m_sortFieldBtn->setFixedSize(28, 28);
+    m_sortFieldBtn->setIconSize(QSize(14, 14));
     m_sortFieldBtn->setCursor(Qt::PointingHandCursor);
     connect(m_sortFieldBtn, &QToolButton::clicked, this, [this]() {
         if (m_sortField == QStringLiteral("updated_at")) {
@@ -270,7 +270,7 @@ NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
 
     m_sortOrderBtn = new QToolButton(this);
     m_sortOrderBtn->setObjectName(QStringLiteral("SortOrderBtn"));
-    m_sortOrderBtn->setFixedSize(22, 26);
+    m_sortOrderBtn->setFixedSize(22, 28);
     m_sortOrderBtn->setIconSize(QSize(12, 12));
     m_sortOrderBtn->setCursor(Qt::PointingHandCursor);
     connect(m_sortOrderBtn, &QToolButton::clicked, this, [this]() {
@@ -351,7 +351,7 @@ void NoteListWidget::setPaletteColors(const ThemePalette &p) {
 void NoteListWidget::refreshIcons() {
     m_newNoteBtn->setIcon(IconProvider::icon(QStringLiteral("plus-bold"), m_palette.accentFg, 11));
     m_newTodoBtn->setIcon(IconProvider::icon(QStringLiteral("plus-bold"), m_palette.accent, 11));
-    m_searchIconAct->setIcon(IconProvider::icon(QStringLiteral("search"), m_palette.fgMuted, 13));
+    m_searchIconAct->setIcon(IconProvider::icon(QStringLiteral("search"), m_palette.accent, 14));
 }
 
 void NoteListWidget::setDateFormat(const QString &dateFmt, const QString &timeFmt) {

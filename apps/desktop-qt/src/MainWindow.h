@@ -58,7 +58,7 @@ private:
     // Editing & saving
     void scheduleSave();
     void flushPendingSave();
-    void updatePreviewNow();
+    void updatePreviewNow(bool resetScroll = false);
     void setEditorLayout(EditorLayout layout);
     void cycleEditorLayout();
     void toggleWysiwyg(bool enable);

@@ -36,8 +36,22 @@ pub fn html_to_markdown(html: &str) -> String {
     let mut table_row_cells: Vec<String> = Vec::new();
     let mut table_header_emitted = false;
     let mut in_table_cell = false;
+    let mut in_table_header = false;
+    let mut cell_p_count: usize = 0;
     let mut current_cell = String::new();
     let mut blockquote_depth: usize = 0;
+    let mut p_content_start: Option<usize> = None;
+
+    // Track active inline formatting depths across both semantic tags (`strong`, `mark`, ...)
+    // and Qt `<span style="...">` wrappers so markers NEVER double-emit (`****`, `====`).
+    let mut fmt_state = ActiveInlineFormats::default();
+    let mut tag_emitted_bold: Vec<bool> = Vec::new();
+    let mut tag_emitted_italic: Vec<bool> = Vec::new();
+    let mut tag_emitted_strike: Vec<bool> = Vec::new();
+    let mut tag_emitted_underline: Vec<bool> = Vec::new();
+    let mut tag_emitted_highlight: Vec<bool> = Vec::new();
+    let mut tag_emitted_sub: Vec<bool> = Vec::new();
+    let mut tag_emitted_sup: Vec<bool> = Vec::new();
 
     let bytes = slice.as_bytes();
     let mut i = 0;
@@ -131,6 +145,21 @@ pub fn html_to_markdown(html: &str) -> String {
                                     s.to_ascii_lowercase().contains("-qt-paragraph-type:empty")
                                 })
                                 .unwrap_or(false);
+                            if in_table_cell {
+                                if is_qt_empty {
+                                    in_qt_empty_p = true;
+                                    if cell_p_count > 0 {
+                                        dst.push_str("<br>");
+                                    }
+                                    cell_p_count += 1;
+                                    continue;
+                                }
+                                if cell_p_count > 0 && !dst.ends_with("<br>") {
+                                    dst.push_str("<br>");
+                                }
+                                cell_p_count += 1;
+                                continue;
+                            }
                             if is_qt_empty {
                                 in_qt_empty_p = true;
                                 if !dst.is_empty() && !dst.ends_with("\n\n") {
@@ -144,7 +173,6 @@ pub fn html_to_markdown(html: &str) -> String {
                             }
                             if tag_name == "p"
                                 && list_stack.is_empty()
-                                && !in_table_cell
                                 && !dst.is_empty()
                                 && !dst.ends_with("\n\n")
                             {
@@ -153,10 +181,30 @@ pub fn html_to_markdown(html: &str) -> String {
                             if blockquote_depth > 0 && dst.ends_with('\n') {
                                 push_blockquote_prefix(dst, blockquote_depth);
                             }
+                            if tag_name == "p" && list_stack.is_empty() && blockquote_depth == 0 {
+                                p_content_start = Some(dst.len());
+                            }
                         } else {
                             if in_qt_empty_p {
                                 in_qt_empty_p = false;
                                 continue;
+                            }
+                            if in_table_cell {
+                                continue;
+                            }
+                            if tag_name == "p" {
+                                if let Some(start) = p_content_start.take() {
+                                    if start <= dst.len() {
+                                        let para = &dst[start..];
+                                        if !para.is_empty()
+                                            && para.chars().any(|c| c == '\u{00a0}')
+                                            && para.chars().all(|c| c == '\u{00a0}' || c == ' ')
+                                        {
+                                            dst.truncate(start);
+                                            dst.push_str("&nbsp;");
+                                        }
+                                    }
+                                }
                             }
                             if !dst.ends_with('\n') {
                                 dst.push('\n');
@@ -168,7 +216,7 @@ pub fn html_to_markdown(html: &str) -> String {
                             continue;
                         }
                         if in_table_cell {
-                            dst.push(' ');
+                            dst.push_str("<br>");
                         } else if in_pre {
                             dst.push('\n');
                         } else {
@@ -182,24 +230,128 @@ pub fn html_to_markdown(html: &str) -> String {
                         ensure_blank_line(dst);
                         dst.push_str("---\n\n");
                     }
-                    "strong" | "b" => dst.push_str("**"),
-                    "em" | "i" => dst.push('*'),
-                    "del" | "s" | "strike" => dst.push_str("~~"),
-                    "u" | "ins" => dst.push_str("++"),
-                    "mark" => dst.push_str("=="),
-                    "sub" => dst.push('~'),
-                    "sup" => dst.push('^'),
+                    "strong" | "b" => {
+                        if !is_closing {
+                            let emit = fmt_state.bold == 0 && !in_heading && !in_table_header;
+                            if emit {
+                                dst.push_str("**");
+                            }
+                            fmt_state.bold += 1;
+                            tag_emitted_bold.push(emit);
+                        } else {
+                            fmt_state.bold = fmt_state.bold.saturating_sub(1);
+                            if tag_emitted_bold.pop().unwrap_or(false) {
+                                dst.push_str("**");
+                            }
+                        }
+                    }
+                    "em" | "i" => {
+                        if !is_closing {
+                            let emit = fmt_state.italic == 0;
+                            if emit {
+                                dst.push('*');
+                            }
+                            fmt_state.italic += 1;
+                            tag_emitted_italic.push(emit);
+                        } else {
+                            fmt_state.italic = fmt_state.italic.saturating_sub(1);
+                            if tag_emitted_italic.pop().unwrap_or(false) {
+                                dst.push('*');
+                            }
+                        }
+                    }
+                    "del" | "s" | "strike" => {
+                        if !is_closing {
+                            let emit = fmt_state.strike == 0;
+                            if emit {
+                                dst.push_str("~~");
+                            }
+                            fmt_state.strike += 1;
+                            tag_emitted_strike.push(emit);
+                        } else {
+                            fmt_state.strike = fmt_state.strike.saturating_sub(1);
+                            if tag_emitted_strike.pop().unwrap_or(false) {
+                                dst.push_str("~~");
+                            }
+                        }
+                    }
+                    "u" | "ins" => {
+                        if !is_closing {
+                            let emit = fmt_state.underline == 0;
+                            if emit {
+                                dst.push_str("++");
+                            }
+                            fmt_state.underline += 1;
+                            tag_emitted_underline.push(emit);
+                        } else {
+                            fmt_state.underline = fmt_state.underline.saturating_sub(1);
+                            if tag_emitted_underline.pop().unwrap_or(false) {
+                                dst.push_str("++");
+                            }
+                        }
+                    }
+                    "mark" => {
+                        if !is_closing {
+                            let emit = fmt_state.highlight == 0;
+                            if emit {
+                                dst.push_str("==");
+                            }
+                            fmt_state.highlight += 1;
+                            tag_emitted_highlight.push(emit);
+                        } else {
+                            fmt_state.highlight = fmt_state.highlight.saturating_sub(1);
+                            if tag_emitted_highlight.pop().unwrap_or(false) {
+                                dst.push_str("==");
+                            }
+                        }
+                    }
+                    "sub" => {
+                        if !is_closing {
+                            let emit = fmt_state.sub == 0;
+                            if emit {
+                                dst.push('~');
+                            }
+                            fmt_state.sub += 1;
+                            tag_emitted_sub.push(emit);
+                        } else {
+                            fmt_state.sub = fmt_state.sub.saturating_sub(1);
+                            if tag_emitted_sub.pop().unwrap_or(false) {
+                                dst.push('~');
+                            }
+                        }
+                    }
+                    "sup" => {
+                        if !is_closing {
+                            let emit = fmt_state.sup == 0;
+                            if emit {
+                                dst.push('^');
+                            }
+                            fmt_state.sup += 1;
+                            tag_emitted_sup.push(emit);
+                        } else {
+                            fmt_state.sup = fmt_state.sup.saturating_sub(1);
+                            if tag_emitted_sup.pop().unwrap_or(false) {
+                                dst.push('^');
+                            }
+                        }
+                    }
                     "span" => {
                         if !is_closing && !is_self_closing {
                             let markers = if in_pre {
                                 Vec::new()
                             } else {
-                                parse_span_style_markers(body_tag, in_code, in_heading)
+                                parse_span_style_markers(
+                                    body_tag,
+                                    in_code,
+                                    in_heading || in_table_header,
+                                    &fmt_state,
+                                )
                             };
                             let entered_code = markers.contains(&"`");
                             let prefix_len = dst.len();
                             for m in &markers {
                                 dst.push_str(m);
+                                fmt_state.bump(m, 1);
                             }
                             let content_start = dst.len();
                             if entered_code {
@@ -215,6 +367,9 @@ pub fn html_to_markdown(html: &str) -> String {
                             if let Some(frame) = span_stack.pop() {
                                 if frame.entered_code {
                                     in_code = false;
+                                }
+                                for m in &frame.markers {
+                                    fmt_state.bump(m, -1);
                                 }
                                 if !frame.markers.is_empty() {
                                     if dst.len() == frame.content_start
@@ -416,13 +571,20 @@ pub fn html_to_markdown(html: &str) -> String {
                     "th" | "td" => {
                         if !is_closing {
                             in_table_cell = true;
+                            // Qt QTextDocument::toHtml() serializes header row 0 as `<td>` with
+                            // `font-weight:600/700`, so treat both `<th>` and row 0 (`!table_header_emitted`)
+                            // as table header cells where default header bold is suppressed.
+                            in_table_header = tag_name == "th" || !table_header_emitted;
+                            cell_p_count = 0;
                             current_cell.clear();
                         } else if in_table_cell {
                             in_table_cell = false;
+                            in_table_header = false;
+                            cell_p_count = 0;
                             let cleaned = current_cell
-                                .replace('\n', " ")
+                                .replace('\n', "<br>")
                                 .replace('|', "\\|")
-                                .trim()
+                                .trim_matches(|c| matches!(c, ' ' | '\t' | '\r' | '\n'))
                                 .to_string();
                             table_row_cells.push(cleaned);
                             current_cell.clear();
@@ -482,6 +644,37 @@ pub fn html_to_markdown(html: &str) -> String {
 enum ListKind {
     Unordered,
     Ordered(usize),
+}
+
+#[derive(Default)]
+struct ActiveInlineFormats {
+    bold: usize,
+    italic: usize,
+    strike: usize,
+    underline: usize,
+    highlight: usize,
+    sub: usize,
+    sup: usize,
+}
+
+impl ActiveInlineFormats {
+    fn bump(&mut self, marker: &str, delta: isize) {
+        let slot = match marker {
+            "**" => &mut self.bold,
+            "*" => &mut self.italic,
+            "~~" => &mut self.strike,
+            "++" => &mut self.underline,
+            "==" => &mut self.highlight,
+            "~" => &mut self.sub,
+            "^" => &mut self.sup,
+            _ => return,
+        };
+        if delta > 0 {
+            *slot += delta as usize;
+        } else {
+            *slot = slot.saturating_sub((-delta) as usize);
+        }
+    }
 }
 
 struct SpanFrame {
@@ -553,7 +746,8 @@ fn parse_li_checked(tag_body: &str) -> Option<bool> {
 fn parse_span_style_markers(
     tag_body: &str,
     already_in_code: bool,
-    in_heading: bool,
+    suppress_bold: bool,
+    active: &ActiveInlineFormats,
 ) -> Vec<&'static str> {
     let Some(style) = parse_attr(tag_body, "style") else {
         return Vec::new();
@@ -598,18 +792,7 @@ fn parse_span_style_markers(
                 }
             }
             "background-color" => {
-                if !matches!(
-                    val.as_str(),
-                    "" | "transparent"
-                        | "none"
-                        | "inherit"
-                        | "initial"
-                        | "white"
-                        | "#fff"
-                        | "#ffffff"
-                        | "rgb(255, 255, 255)"
-                        | "rgba(0, 0, 0, 0)"
-                ) {
+                if is_highlight_background_color(&val) {
                     is_highlight = true;
                 }
             }
@@ -641,28 +824,103 @@ fn parse_span_style_markers(
         markers.push("`");
         return markers;
     }
-    if is_highlight {
+    if is_highlight && active.highlight == 0 {
         markers.push("==");
     }
-    if is_bold && !in_heading {
+    if is_bold && !suppress_bold && active.bold == 0 {
         markers.push("**");
     }
-    if is_italic {
+    if is_italic && active.italic == 0 {
         markers.push("*");
     }
-    if is_underline {
+    if is_underline && active.underline == 0 {
         markers.push("++");
     }
-    if is_strike {
+    if is_strike && active.strike == 0 {
         markers.push("~~");
     }
-    if is_sup {
+    if is_sup && active.sup == 0 {
         markers.push("^");
     }
-    if is_sub {
+    if is_sub && active.sub == 0 {
         markers.push("~");
     }
     markers
+}
+
+/// Returns `true` ONLY for saturated highlight colors (e.g. `#f7d26e`, `#fff3a3`, `#5c4d1a`, `yellow`).
+/// Neutral gray / white / dark-slate shading from table headers (`<th>`), zebra rows, or code blocks
+/// has low chroma (`max - min < 24`) and must NEVER be converted into `==highlight==`.
+fn is_highlight_background_color(val: &str) -> bool {
+    let v = val.trim();
+    if matches!(
+        v,
+        "" | "transparent" | "none" | "inherit" | "initial" | "white" | "black" | "gray" | "grey"
+    ) {
+        return false;
+    }
+    if matches!(
+        v,
+        "yellow"
+            | "gold"
+            | "khaki"
+            | "lightyellow"
+            | "lemonchiffon"
+            | "orange"
+            | "pink"
+            | "lime"
+            | "aqua"
+            | "cyan"
+    ) {
+        return true;
+    }
+    let rgb: Option<(u8, u8, u8)> = if let Some(hex) = v.strip_prefix('#') {
+        if hex.len() == 6 {
+            let r = u8::from_str_radix(&hex[0..2], 16).ok();
+            let g = u8::from_str_radix(&hex[2..4], 16).ok();
+            let b = u8::from_str_radix(&hex[4..6], 16).ok();
+            r.zip(g).zip(b).map(|((r, g), b)| (r, g, b))
+        } else if hex.len() == 3 {
+            let r = u8::from_str_radix(&hex[0..1], 16).ok().map(|n| n * 17);
+            let g = u8::from_str_radix(&hex[1..2], 16).ok().map(|n| n * 17);
+            let b = u8::from_str_radix(&hex[2..3], 16).ok().map(|n| n * 17);
+            r.zip(g).zip(b).map(|((r, g), b)| (r, g, b))
+        } else {
+            None
+        }
+    } else if let Some(inner) = v
+        .strip_prefix("rgb(")
+        .or_else(|| v.strip_prefix("rgba("))
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+        if parts.len() == 4 {
+            if let Ok(a) = parts[3].parse::<f32>() {
+                if a <= 0.05 {
+                    return false;
+                }
+            }
+        }
+        if parts.len() >= 3 {
+            let r = parts[0].parse::<u8>().ok();
+            let g = parts[1].parse::<u8>().ok();
+            let b = parts[2].parse::<u8>().ok();
+            r.zip(g).zip(b).map(|((r, g), b)| (r, g, b))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    match rgb {
+        Some((r, g, b)) => {
+            let max_c = r.max(g).max(b);
+            let min_c = r.min(g).min(b);
+            max_c.saturating_sub(min_c) >= 24
+        }
+        None => false,
+    }
 }
 
 fn extract_body_slice(html: &str) -> Option<&str> {
@@ -746,7 +1004,9 @@ fn collapse_html_whitespace(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut prev_ws = false;
     for ch in text.chars() {
-        if ch.is_whitespace() {
+        // Collapse ONLY ASCII whitespace so intentional CJK full-width spaces (`\u{3000}`)
+        // and non-breaking spaces (`\u{00A0}`) are preserved verbatim like Joplin.
+        if matches!(ch, ' ' | '\t' | '\r' | '\n') {
             if !prev_ws {
                 out.push(' ');
                 prev_ws = true;
@@ -828,7 +1088,7 @@ fn decode_entity(entity: &str) -> Option<String> {
         "gt" => Some(">".to_string()),
         "quot" => Some("\"".to_string()),
         "apos" | "#39" => Some("'".to_string()),
-        "nbsp" => Some(" ".to_string()),
+        "nbsp" => Some("\u{00a0}".to_string()),
         "mdash" => Some("—".to_string()),
         "ndash" => Some("–".to_string()),
         "hellip" => Some("…".to_string()),
@@ -905,5 +1165,82 @@ mod tests {
         assert!(!md.contains("侧边广告"), "aside should be stripped: {md}");
         assert!(!md.contains("Copyright"), "footer should be stripped: {md}");
         assert!(!md.contains("分享"), "button should be stripped: {md}");
+    }
+
+    #[test]
+    fn table_header_and_zebra_shading_never_corrupt_into_highlight_or_bold_on_repeated_roundtrips()
+    {
+        // Simulate Qt QTextDocument::toHtml() exporting a GFM table with shaded <th>,
+        // zebra-striped <tr>, inline bold inside <td>, <br><br> line breaks, &nbsp;, and full-width spaces.
+        let qt_table_html = r#"<!DOCTYPE HTML><html><body>
+<p>第一课</p>
+<table>
+  <tr>
+    <th style="background-color:#f7f7f7;"><p><span style=" font-weight:600; background-color:#f7f7f7;">汉字</span></p></th>
+    <th style="background-color:#f7f7f7;"><p><span style=" font-weight:700; background-color:#f4f5f6;">假名</span></p></th>
+    <th style="background-color:#f7f7f7;"><p><span style=" font-weight:600; background-color:rgb(247, 247, 247);">词性</span></p></th>
+    <th style="background-color:#f7f7f7;"><p><span style=" font-weight:600; background-color:#f7f7f7;">意思</span></p></th>
+    <th style="background-color:#f7f7f7;"><p></p></th>
+  </tr>
+  <tr>
+    <td><p>出会い</p></td>
+    <td><p>で<span style=" font-weight:700;">あい</span></p></td>
+    <td><p>名</p></td>
+    <td><p>相遇</p></td>
+    <td><p>～<span style=" font-weight:700;">に</span>会う&nbsp; 偶然遇见<br /><br />～<span style=" font-weight:700;">と</span>会う　有预谋见面</p></td>
+  </tr>
+  <tr style="background-color:#f7f7f7;">
+    <td style="background-color:#f7f7f7;"><p><span style="background-color:#f7f7f7;">助かる</span></p></td>
+    <td style="background-color:#f7f7f7;"><p>た<span style=" font-weight:700;">すか</span>る</p></td>
+    <td style="background-color:#f7f7f7;"><p>动1</p></td>
+    <td style="background-color:#f7f7f7;"><p>获得帮助；得救</p></td>
+    <td style="background-color:#f7f7f7;"><p>自动词　<span style=" font-weight:700;">が</span>助かる</p><p style="-qt-paragraph-type:empty;"><br /></p><p>他动词　<span style=" font-weight:700;">を</span>助ける</p></td>
+  </tr>
+</table>
+<p>&nbsp;</p>
+<hr />
+<p><span style=" font-weight:700;">audit</span></p>
+</body></html>"#;
+
+        let md1 = html_to_markdown(qt_table_html);
+        assert!(
+            md1.contains("| 汉字 | 假名 | 词性 | 意思 |  |"),
+            "header corrupted: {md1}"
+        );
+        assert!(
+            !md1.contains("=="),
+            "neutral table shading must NOT become ==highlight==: {md1}"
+        );
+        assert!(
+            !md1.contains("****"),
+            "bold markers must NOT multiply: {md1}"
+        );
+        assert!(md1.contains("で**あい**"), "inline bold in td lost: {md1}");
+        assert!(md1.contains("<br><br>"), "<br><br> in td lost: {md1}");
+        assert!(md1.contains('\u{3000}'), "full-width space lost: {md1}");
+        assert!(
+            md1.contains("&nbsp;"),
+            "standalone &nbsp; paragraph lost: {md1}"
+        );
+        assert!(md1.contains("---"), "hr lost: {md1}");
+
+        // Repeat render -> html_to_markdown 5 times to guarantee fixed-point idempotency
+        let mut cur = md1;
+        for step in 0..5 {
+            let rendered = crate::render::render_markdown(&cur);
+            let next = html_to_markdown(&rendered.html);
+            assert!(
+                !next.contains("=="),
+                "round-trip {step} introduced highlight corruption: {next}"
+            );
+            assert!(
+                !next.contains("****"),
+                "round-trip {step} multiplied bold markers: {next}"
+            );
+            if step >= 1 {
+                assert_eq!(cur, next, "round-trip {step} drifted!");
+            }
+            cur = next;
+        }
     }
 }

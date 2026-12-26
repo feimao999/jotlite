@@ -18,7 +18,7 @@ public:
         const QString &customStyleCss = QString(),
         const QString &customFamily = QString()
     );
-    void setRenderedHtml(const QString &sanitizedHtml);
+    void setRenderedHtml(const QString &sanitizedHtml, bool resetScroll = false);
     void clearCache();
 
 signals:
@@ -34,6 +34,7 @@ private:
 
     JotClient *m_client = nullptr;
     JotTextDocument *m_doc = nullptr;
+    ThemePalette m_palette;
     QString m_documentCss;
     QString m_lastRawHtml;
 };

@@ -36,6 +36,7 @@ protected:
     void dropEvent(QDropEvent *event) override;
 
 private:
+    void applyLineSpacing();
     void wrapSelection(const QString &prefix, const QString &suffix, const QString &placeholder = QString());
     void prefixSelectedLines(const QString &prefix, bool toggle = true);
     void setHeadingLevel(int level);

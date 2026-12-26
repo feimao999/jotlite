@@ -9,8 +9,9 @@
 
 MarkdownPreview::MarkdownPreview(JotClient *client, QWidget *parent)
     : QTextBrowser(parent), m_client(client) {
+    m_palette = ThemeManager::paletteFor(QStringLiteral("light"));
     m_doc = new JotTextDocument(client, this);
-    m_doc->setDocumentMargin(20);
+    m_doc->setDocumentMargin(18);
     setDocument(m_doc);
     setOpenLinks(false);
     setOpenExternalLinks(false);
@@ -52,23 +53,25 @@ void MarkdownPreview::setThemeAndStyle(
     const QString &customStyleCss,
     const QString &customFamily
 ) {
+    m_palette = palette;
     const QFont f = ThemeManager::editorFont(customFamily, fontSizePx);
     setFont(f);
     m_doc->setDefaultFont(f);
     m_documentCss = ThemeManager::buildDocumentCss(palette, fontSizePx, customStyleCss, customFamily);
     m_doc->setDefaultStyleSheet(m_documentCss);
     if (!m_lastRawHtml.isEmpty()) {
-        setRenderedHtml(m_lastRawHtml);
+        setRenderedHtml(m_lastRawHtml, false);
     }
 }
 
-void MarkdownPreview::setRenderedHtml(const QString &sanitizedHtml) {
+void MarkdownPreview::setRenderedHtml(const QString &sanitizedHtml, bool resetScroll) {
     m_lastRawHtml = sanitizedHtml;
-    const int scrollVal = verticalScrollBar()->value();
+    const int scrollVal = resetScroll ? 0 : verticalScrollBar()->value();
     m_doc->setMaxImageWidth(qMax(240, viewport()->width() - 48));
     m_doc->setDefaultStyleSheet(m_documentCss);
     const QString adapted = adaptHtmlForQtDocument(sanitizedHtml);
     m_doc->setHtml(QStringLiteral("<html><body>") + adapted + QStringLiteral("</body></html>"));
+    moveCursor(QTextCursor::Start);
     verticalScrollBar()->setValue(scrollVal);
 }
 
@@ -113,6 +116,55 @@ QString MarkdownPreview::adaptHtmlForQtDocument(const QString &html) const {
         QStringLiteral("<a\\s+href=\"jot://([0-9a-fA-F-]{16,})\">([^<]*)</a>")
     );
     out.replace(jotLinkRe, QStringLiteral("<a href=\"jot://\\1\">📎 \\2</a>"));
+
+    // 3. Render <hr> as a crisp Joplin-style 1px light divider (Qt ignores CSS border-top on <hr>
+    //    and draws a thick black bar by default).
+    const QString hrHtml = QStringLiteral(
+        "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"border:none; margin-top:16px; margin-bottom:16px;\">"
+        "<tr><td style=\"border:none; border-top:1px solid %1; padding:0px; font-size:1px; line-height:1px;\">&nbsp;</td></tr>"
+        "</table>"
+    ).arg(m_palette.border);
+    static const QRegularExpression hrRe(QStringLiteral("<hr\\s*/?>"), QRegularExpression::CaseInsensitiveOption);
+    out.replace(hrRe, hrHtml);
+
+    // 4. Apply Joplin alternating zebra row background inside <tbody> (Qt QTextDocument does not support :nth-child(even))
+    const QString zebraBg = m_palette.isDark ? QStringLiteral("#262a31") : QStringLiteral("#f7f7f7");
+    static const QRegularExpression tbodyRe(
+        QStringLiteral("<tbody\\b[^>]*>([\\s\\S]*?)</tbody>"),
+        QRegularExpression::CaseInsensitiveOption
+    );
+    static const QRegularExpression trRe(
+        QStringLiteral("<tr(\\s[^>]*)?>"),
+        QRegularExpression::CaseInsensitiveOption
+    );
+    QString zebraOut;
+    int pos = 0;
+    auto tbIt = tbodyRe.globalMatch(out);
+    while (tbIt.hasNext()) {
+        const auto m = tbIt.next();
+        zebraOut += out.mid(pos, m.capturedStart() - pos);
+        const QString inner = m.captured(1);
+        QString styledInner;
+        int rPos = 0;
+        int rowIdx = 0;
+        auto rIt = trRe.globalMatch(inner);
+        while (rIt.hasNext()) {
+            const auto rm = rIt.next();
+            styledInner += inner.mid(rPos, rm.capturedStart() - rPos);
+            ++rowIdx;
+            if (rowIdx % 2 == 0) {
+                styledInner += QStringLiteral("<tr style=\"background-color:%1;\">").arg(zebraBg);
+            } else {
+                styledInner += rm.captured(0);
+            }
+            rPos = static_cast<int>(rm.capturedEnd());
+        }
+        styledInner += inner.mid(rPos);
+        zebraOut += QStringLiteral("<tbody>") + styledInner + QStringLiteral("</tbody>");
+        pos = static_cast<int>(m.capturedEnd());
+    }
+    zebraOut += out.mid(pos);
+    out = zebraOut;
 
     return out;
 }

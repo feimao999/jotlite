@@ -106,6 +106,64 @@ private slots:
         QVERIFY2(exported.contains(QStringLiteral("- [x] 已完成任务")), qPrintable(exported));
         QVERIFY2(exported.contains(QStringLiteral("- [ ] 待办任务")), qPrintable(exported));
 
+        // 2b. Real Qt 6 WysiwygEditor 5x round-trip stress test on Japanese table (<br><br>, <th>, zebra rows)
+        //     and Audit note (&nbsp;, * * *, ###) — guarantees ZERO `==**汉字****==` growth!
+        const QString lesson1Md = QStringLiteral(
+            "第一课\n\n"
+            "| 汉字 | 假名 | 词性 | 意思 |  |\n"
+            "| --- | --- | --- | --- | --- |\n"
+            "| 出会い | で**あい** | 名 | 相遇 | ～**に**会う\u00a0 偶然遇见<br><br>～**と**会う\u3000有预谋见面 |\n"
+            "| 助かる | た**すか**る | 动1 | 获得帮助；得救 | 自动词\u3000**が**助かる<br><br>他动词\u3000**を**助ける |\n"
+            "|  | す**っか**り | 副 | 完全，彻底 | すっかり忘れた |"
+        );
+        QString curTable = lesson1Md;
+        for (int round = 0; round < 5; ++round) {
+            wysiwyg.loadFromMarkdown(curTable);
+            QVERIFY(!wysiwyg.hasUnsavedEdits());
+            const QString next = wysiwyg.exportMarkdown();
+            QVERIFY2(!next.contains(QStringLiteral("==")),
+                     qPrintable(QStringLiteral("Round %1 corrupted table with ==:\n%2").arg(round).arg(next)));
+            QVERIFY2(!next.contains(QStringLiteral("****")),
+                     qPrintable(QStringLiteral("Round %1 multiplied bold ****:\n%2").arg(round).arg(next)));
+            QVERIFY2(next.contains(QStringLiteral("| 汉字 | 假名 | 词性 | 意思 |")),
+                     qPrintable(QStringLiteral("Round %1 corrupted header:\n%2").arg(round).arg(next)));
+            QVERIFY2(next.contains(QStringLiteral("で**あい**")),
+                     qPrintable(QStringLiteral("Round %1 lost inline bold:\n%2").arg(round).arg(next)));
+            QVERIFY2(next.contains(QStringLiteral("<br><br>")),
+                     qPrintable(QStringLiteral("Round %1 lost <br><br>:\n%2").arg(round).arg(next)));
+            QVERIFY2(next.contains(QChar(0x3000)),
+                     qPrintable(QStringLiteral("Round %1 lost full-width space:\n%2").arg(round).arg(next)));
+            if (round >= 1) {
+                QCOMPARE(next, curTable);
+            }
+            curTable = next;
+        }
+
+        const QString auditMd = QStringLiteral(
+            "**audit work paper**\n\n"
+            "execution record做了什么\n\n"
+            "basis audit opinion\u00a0意见\n\n"
+            "&nbsp;\n\n"
+            "* * *\n\n"
+            "### software asset management\n\n"
+            "software license certificate"
+        );
+        QString curAudit = auditMd;
+        for (int round = 0; round < 5; ++round) {
+            wysiwyg.loadFromMarkdown(curAudit);
+            const QString next = wysiwyg.exportMarkdown();
+            QVERIFY2(!next.contains(QStringLiteral("==")), qPrintable(next));
+            QVERIFY2(!next.contains(QStringLiteral("****")), qPrintable(next));
+            QVERIFY2(next.contains(QStringLiteral("**audit work paper**")), qPrintable(next));
+            QVERIFY2(next.contains(QStringLiteral("&nbsp;")), qPrintable(next));
+            QVERIFY2(next.contains(QStringLiteral("---")), qPrintable(next));
+            QVERIFY2(next.contains(QStringLiteral("### software asset management")), qPrintable(next));
+            if (round >= 1) {
+                QCOMPARE(next, curAudit);
+            }
+            curAudit = next;
+        }
+
         // 3. Seed realistic Joplin-like folders, todos, notes, tags & render screenshots
         const JotResult foldersRes = client.call(QStringLiteral("list_folders"));
         const QString folderId = foldersRes.value.toArray().first().toObject().value(QStringLiteral("id")).toString();
