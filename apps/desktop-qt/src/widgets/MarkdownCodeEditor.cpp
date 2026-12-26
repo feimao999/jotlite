@@ -14,9 +14,9 @@ MarkdownCodeEditor::MarkdownCodeEditor(QWidget *parent) : QPlainTextEdit(parent)
     setAcceptDrops(true);
     setTabStopDistance(28.0);
     setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-    document()->setDocumentMargin(22);
+    document()->setDocumentMargin(16);
     m_highlighter = new MarkdownHighlighter(document());
-    setEditorFont(QString(), 14);
+    setEditorFont(QString(), 15);
 }
 
 void MarkdownCodeEditor::setTheme(const ThemePalette &palette) {
@@ -24,7 +24,7 @@ void MarkdownCodeEditor::setTheme(const ThemePalette &palette) {
 }
 
 void MarkdownCodeEditor::setEditorFont(const QString &fontFamily, int fontSizePx) {
-    const QFont f = ThemeManager::editorFont(fontFamily, fontSizePx);
+    const QFont f = ThemeManager::markdownCodeFont(fontFamily, fontSizePx);
     setFont(f);
     document()->setDefaultFont(f);
 }
@@ -48,7 +48,7 @@ void MarkdownCodeEditor::applyLineSpacing() {
     QTextCursor c(document());
     c.select(QTextCursor::Document);
     QTextBlockFormat bf;
-    bf.setLineHeight(155.0, QTextBlockFormat::ProportionalHeight);
+    bf.setLineHeight(165.0, QTextBlockFormat::ProportionalHeight);
     c.mergeBlockFormat(bf);
     document()->setModified(wasMod);
 }

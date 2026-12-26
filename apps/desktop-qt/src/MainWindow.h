@@ -124,12 +124,9 @@ private:
     QCheckBox *m_headerTodoCheck = nullptr;
     QLineEdit *m_titleEdit = nullptr;
     QLabel *m_updatedLabel = nullptr;
-    QToolButton *m_hdrSidebarBtn = nullptr;
-    QToolButton *m_hdrListBtn = nullptr;
     QToolButton *m_hdrLayoutBtn = nullptr;
     QToolButton *m_hdrHistoryBtn = nullptr;
     QToolButton *m_hdrShareBtn = nullptr;
-    QToolButton *m_hdrExportBtn = nullptr;
     QToolButton *m_hdrInfoBtn = nullptr;
     QToolButton *m_hdrDeleteBtn = nullptr;
     EditorToolbar *m_toolbar = nullptr;
@@ -149,11 +146,20 @@ private:
     QAction *m_layoutWysiwygAct = nullptr;
     QAction *m_densityCompactAct = nullptr;
     QAction *m_densityDetailedAct = nullptr;
+    QAction *m_noteSortUpdatedAct = nullptr;
+    QAction *m_noteSortCreatedAct = nullptr;
+    QAction *m_noteSortTitleAct = nullptr;
+    QAction *m_noteSortReverseAct = nullptr;
+    QAction *m_folderSortTitleAct = nullptr;
+    QAction *m_folderSortModAct = nullptr;
+    QAction *m_folderSortReverseAct = nullptr;
 
     // Active state
     SidebarFilter m_filter{SidebarFilter::All, {}, {}};
     QString m_sortField = QStringLiteral("updated_at");
     bool m_sortAsc = false;
+    QString m_folderSortField = QStringLiteral("title");
+    bool m_folderSortReverse = false;
     QString m_searchQuery;
 
     QJsonObject m_activeNote;

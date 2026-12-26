@@ -67,6 +67,7 @@ public:
     void setCompactDensity(bool compact);
     void setTrashMode(bool isTrash);
     void setNotes(const QJsonArray &notes, bool isTrash = false, bool isSearch = false);
+    QString firstNoteId() const { return m_model->entries().isEmpty() ? QString() : m_model->entries().first().id; }
     void setSelectedNoteId(const QString &noteId);
     void setSortState(const QString &field, bool ascending);
     void focusSearch();

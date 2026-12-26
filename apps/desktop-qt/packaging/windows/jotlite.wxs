@@ -1,0 +1,63 @@
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="JotLite"
+      Manufacturer="JotLite"
+      Version="$(var.AppVersion)"
+      UpgradeCode="7E9C4B12-5D3A-4E8F-9A11-6C2B8D4F301E"
+      Scope="perMachine"
+      InstallerVersion="500">
+
+    <SummaryInformation Description="JotLite Native Desktop Notes" Manufacturer="JotLite" />
+
+    <MajorUpgrade
+        DowngradeErrorMessage="A newer version of [ProductName] is already installed."
+        AllowSameVersionUpgrades="yes" />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Icon Id="JotLiteIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="JotLiteIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/feimao999/jotlite" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/feimao999/jotlite/issues" />
+
+    <StandardDirectory Id="ProgramFiles6432Folder">
+      <Directory Id="INSTALLFOLDER" Name="JotLite" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="ApplicationProgramsFolder" Name="JotLite" />
+    </StandardDirectory>
+
+    <StandardDirectory Id="DesktopFolder" />
+
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="B8C4F210-3E5A-4F6B-91D2-5A7E8C9B0F12">
+        <File Id="JotLiteExe" Source="!(bindpath.StageDir)\jotlite.exe" KeyPath="yes" />
+        <Shortcut
+            Id="StartMenuShortcut"
+            Directory="ApplicationProgramsFolder"
+            Name="JotLite"
+            Description="JotLite Notes"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="JotLiteIcon.ico"
+            Advertise="yes" />
+        <Shortcut
+            Id="DesktopShortcut"
+            Directory="DesktopFolder"
+            Name="JotLite"
+            Description="JotLite Notes"
+            WorkingDirectory="INSTALLFOLDER"
+            Icon="JotLiteIcon.ico"
+            Advertise="yes" />
+      </Component>
+
+      <Files Include="!(bindpath.StageDir)\**">
+        <Exclude Files="!(bindpath.StageDir)\jotlite.exe" />
+      </Files>
+    </ComponentGroup>
+
+    <Feature Id="MainFeature" Title="JotLite" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+    </Feature>
+  </Package>
+</Wix>

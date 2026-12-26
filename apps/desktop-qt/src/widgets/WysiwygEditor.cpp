@@ -123,15 +123,42 @@ QString WysiwygEditor::prepareHtmlForWysiwyg(const QString &renderedHtml) const 
     out.replace(QStringLiteral("<li>☑ "), QStringLiteral("<li style=\"list-style-type:none;\">☑ "));
     out.replace(QStringLiteral("<li>☐ "), QStringLiteral("<li style=\"list-style-type:none;\">☐ "));
 
-    // Apply Joplin alternating zebra row background inside <tbody> (neutral gray is safely
-    // ignored by html_to_markdown so round-tripping never turns row shading into ==highlight==).
+    // Stretch GFM tables to full width and apply Joplin alternating zebra row background onto <td> cells
+    // (neutral gray is safely ignored by html_to_markdown so round-tripping never turns row shading into ==highlight==).
+    static const QRegularExpression tableOpenRe(
+        QStringLiteral("<table(\\s[^>]*)?>"),
+        QRegularExpression::CaseInsensitiveOption
+    );
+    {
+        QString tblOut;
+        int tPos = 0;
+        auto tIt = tableOpenRe.globalMatch(out);
+        while (tIt.hasNext()) {
+            const auto tm = tIt.next();
+            tblOut += out.mid(tPos, tm.capturedStart() - tPos);
+            const QString tag = tm.captured(0);
+            if (tag.contains(QStringLiteral("width="), Qt::CaseInsensitive)) {
+                tblOut += tag;
+            } else {
+                tblOut += QStringLiteral("<table width=\"100%\"") + tm.captured(1) + QStringLiteral(">");
+            }
+            tPos = static_cast<int>(tm.capturedEnd());
+        }
+        tblOut += out.mid(tPos);
+        out = tblOut;
+    }
+
     const QString zebraBg = m_palette.isDark ? QStringLiteral("#262a31") : QStringLiteral("#f7f7f7");
     static const QRegularExpression tbodyRe(
         QStringLiteral("<tbody\\b[^>]*>([\\s\\S]*?)</tbody>"),
         QRegularExpression::CaseInsensitiveOption
     );
-    static const QRegularExpression trRe(
-        QStringLiteral("<tr(\\s[^>]*)?>"),
+    static const QRegularExpression trBlockRe(
+        QStringLiteral("<tr(\\s[^>]*)?>([\\s\\S]*?)</tr>"),
+        QRegularExpression::CaseInsensitiveOption
+    );
+    static const QRegularExpression tdOpenRe(
+        QStringLiteral("<td(\\s[^>]*)?>"),
         QRegularExpression::CaseInsensitiveOption
     );
     QString zebraOut;
@@ -144,13 +171,15 @@ QString WysiwygEditor::prepareHtmlForWysiwyg(const QString &renderedHtml) const 
         QString styledInner;
         int rPos = 0;
         int rowIdx = 0;
-        auto rIt = trRe.globalMatch(inner);
+        auto rIt = trBlockRe.globalMatch(inner);
         while (rIt.hasNext()) {
             const auto rm = rIt.next();
             styledInner += inner.mid(rPos, rm.capturedStart() - rPos);
             ++rowIdx;
             if (rowIdx % 2 == 0) {
-                styledInner += QStringLiteral("<tr style=\"background-color:%1;\">").arg(zebraBg);
+                QString rowCells = rm.captured(2);
+                rowCells.replace(tdOpenRe, QStringLiteral("<td bgcolor=\"%1\"\\1>").arg(zebraBg));
+                styledInner += QStringLiteral("<tr>") + rowCells + QStringLiteral("</tr>");
             } else {
                 styledInner += rm.captured(0);
             }

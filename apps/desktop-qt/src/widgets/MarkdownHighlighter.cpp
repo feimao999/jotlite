@@ -60,10 +60,10 @@ void MarkdownHighlighter::rebuildRules() {
         m_rules.append({QRegularExpression(QStringLiteral("^\\s*([-*_]\\s*){3,}$")), fmt});
     }
 
-    // GFM table pipe separators & header divider row
+    // GFM table pipe separators & header divider row — ultra-light gray matching Joplin CodeMirror
     {
         QTextCharFormat fmt;
-        fmt.setForeground(muted);
+        fmt.setForeground(QColor(m_palette.isDark ? QStringLiteral("#4e545e") : QStringLiteral("#c6cbd2")));
         m_rules.append({QRegularExpression(QStringLiteral("\\|")), fmt});
         m_rules.append({QRegularExpression(QStringLiteral("^\\s*\\|?\\s*:?-{3,}:?\\s*(\\|\\s*:?-{3,}:?\\s*)+\\|?\\s*$")), fmt});
     }

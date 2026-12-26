@@ -397,6 +397,8 @@ pub struct FolderSummary {
     pub title: String,
     pub note_count: usize,
     pub updated_time: i64,
+    #[serde(default)]
+    pub last_note_updated_time: i64,
 }
 
 /// Lightweight tag summary with attached note count.
@@ -457,6 +459,7 @@ pub enum NoteSort {
     UpdatedDesc,
     UpdatedAsc,
     CreatedDesc,
+    CreatedAsc,
     TitleAsc,
     TitleDesc,
 }

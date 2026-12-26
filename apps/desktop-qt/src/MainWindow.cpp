@@ -202,6 +202,14 @@ void MainWindow::buildUi() {
     connect(m_sidebar, &SidebarWidget::deleteTagRequested, this, &MainWindow::handleDeleteTag);
     connect(m_sidebar, &SidebarWidget::syncNowRequested, this, &MainWindow::handleSyncNow);
     connect(m_sidebar, &SidebarWidget::openSettingsRequested, this, &MainWindow::handleOpenSettings);
+    connect(m_sidebar, &SidebarWidget::folderSortChanged, this, [this](const QString &field, bool reverse) {
+        m_folderSortField = field;
+        m_folderSortReverse = reverse;
+        if (m_folderSortTitleAct) m_folderSortTitleAct->setChecked(field == QStringLiteral("title"));
+        if (m_folderSortModAct) m_folderSortModAct->setChecked(field == QStringLiteral("last_note_updated_time"));
+        if (m_folderSortReverseAct) m_folderSortReverseAct->setChecked(reverse);
+        saveWindowLayout();
+    });
 
     // 2. Note List
     m_noteList = new NoteListWidget(m_mainSplitter);
@@ -218,6 +226,11 @@ void MainWindow::buildUi() {
     connect(m_noteList, &NoteListWidget::sortChanged, this, [this](const QString &field, bool asc) {
         m_sortField = field;
         m_sortAsc = asc;
+        if (m_noteSortUpdatedAct) m_noteSortUpdatedAct->setChecked(field == QStringLiteral("updated_at"));
+        if (m_noteSortCreatedAct) m_noteSortCreatedAct->setChecked(field == QStringLiteral("created_at"));
+        if (m_noteSortTitleAct) m_noteSortTitleAct->setChecked(field == QStringLiteral("title"));
+        if (m_noteSortReverseAct) m_noteSortReverseAct->setChecked(!asc);
+        saveWindowLayout();
         loadCurrentNoteList();
     });
     connect(m_noteList, &NoteListWidget::emptyTrashRequested, this, &MainWindow::handleEmptyTrash);
@@ -271,14 +284,14 @@ void MainWindow::buildUi() {
     confLayout->addStretch();
     edLayout->addWidget(m_conflictBanner);
 
-    // Note title header bar (exact Joplin height=40, 18px bold title, crisp SVG icons)
+    // Note title header bar (compact Joplin height=34, 15px bold title, clean 5-icon group)
     auto *headerBar = new QWidget(editorPane);
     headerBar->setObjectName(QStringLiteral("EditorHeaderBar"));
     headerBar->setAttribute(Qt::WA_StyledBackground, true);
-    headerBar->setFixedHeight(42);
+    headerBar->setFixedHeight(34);
     auto *hdrLayout = new QHBoxLayout(headerBar);
-    hdrLayout->setContentsMargins(10, 4, 10, 2);
-    hdrLayout->setSpacing(4);
+    hdrLayout->setContentsMargins(10, 2, 10, 2);
+    hdrLayout->setSpacing(3);
 
     m_headerTodoCheck = new CrispTodoCheckBox(headerBar);
     m_headerTodoCheck->setVisible(false);
@@ -296,13 +309,13 @@ void MainWindow::buildUi() {
     });
 
     m_updatedLabel = new QLabel(headerBar);
-    m_updatedLabel->setStyleSheet(QStringLiteral("font-size: 11.5px; padding: 0px 6px;"));
+    m_updatedLabel->setStyleSheet(QStringLiteral("font-size: 11px; padding: 0px 6px;"));
 
     auto addHdrBtn = [headerBar, hdrLayout](const QString &tip, std::function<void()> cb) -> QToolButton * {
         auto *b = new QToolButton(headerBar);
         b->setToolTip(tip);
-        b->setFixedSize(26, 26);
-        b->setIconSize(QSize(15, 15));
+        b->setFixedSize(24, 24);
+        b->setIconSize(QSize(14, 14));
         b->setCursor(Qt::PointingHandCursor);
         QObject::connect(b, &QToolButton::clicked, b, std::move(cb));
         hdrLayout->addWidget(b);
@@ -312,16 +325,9 @@ void MainWindow::buildUi() {
     hdrLayout->addWidget(m_headerTodoCheck);
     hdrLayout->addWidget(m_titleEdit, 1);
     hdrLayout->addWidget(m_updatedLabel);
-    m_hdrSidebarBtn = addHdrBtn(L("切换侧边栏 (F10)", "Toggle sidebar (F10)"), [this]() {
-        m_sidebar->setVisible(!m_sidebar->isVisible());
-    });
-    m_hdrListBtn = addHdrBtn(L("切换笔记列表 (F11)", "Toggle note list (F11)"), [this]() {
-        m_noteList->setVisible(!m_noteList->isVisible());
-    });
     m_hdrLayoutBtn = addHdrBtn(L("切换编辑器布局 (Ctrl+L)", "Cycle layout (Ctrl+L)"), [this]() { cycleEditorLayout(); });
     m_hdrHistoryBtn = addHdrBtn(L("笔记历史版本", "Note history"), [this]() { handleOpenHistory(); });
     m_hdrShareBtn = addHdrBtn(L("公开分享", "Share note"), [this]() { handleOpenShare(); });
-    m_hdrExportBtn = addHdrBtn(L("导出当前笔记 (Markdown)", "Export note"), [this]() { handleExportNote(QStringLiteral("md")); });
     m_hdrInfoBtn = addHdrBtn(L("笔记属性", "Note properties"), [this]() { handleOpenProperties(); });
     m_hdrDeleteBtn = addHdrBtn(L("移至回收站", "Move to trash"), [this]() {
         if (!m_activeNoteId.isEmpty()) handleTrashNote(m_activeNoteId);
@@ -576,6 +582,63 @@ void MainWindow::buildMenus() {
     connect(m_densityCompactAct, &QAction::triggered, this, [this]() { m_noteList->setCompactDensity(true); });
     connect(m_densityDetailedAct, &QAction::triggered, this, [this]() { m_noteList->setCompactDensity(false); });
 
+    // Authentic Joplin View -> Sort notes by & Sort notebooks by submenus (MenuBar.tsx:773-779)
+    viewMenu->addSeparator();
+    QMenu *sortNotesMenu = viewMenu->addMenu(L("排序笔记方式", "Sort notes by"));
+    auto *noteSortGroup = new QActionGroup(this);
+    m_noteSortUpdatedAct = sortNotesMenu->addAction(L("更新时间", "Updated date"));
+    m_noteSortCreatedAct = sortNotesMenu->addAction(L("创建时间", "Created date"));
+    m_noteSortTitleAct = sortNotesMenu->addAction(L("标题", "Title"));
+    for (QAction *a : {m_noteSortUpdatedAct, m_noteSortCreatedAct, m_noteSortTitleAct}) {
+        a->setCheckable(true);
+        noteSortGroup->addAction(a);
+    }
+    sortNotesMenu->addSeparator();
+    m_noteSortReverseAct = sortNotesMenu->addAction(L("反向排序", "Reverse sort order"));
+    m_noteSortReverseAct->setCheckable(true);
+
+    auto applyNoteSort = [this](const QString &field, bool asc) {
+        m_sortField = field;
+        m_sortAsc = asc;
+        m_noteList->setSortState(m_sortField, m_sortAsc);
+        if (m_noteSortUpdatedAct) m_noteSortUpdatedAct->setChecked(m_sortField == QStringLiteral("updated_at"));
+        if (m_noteSortCreatedAct) m_noteSortCreatedAct->setChecked(m_sortField == QStringLiteral("created_at"));
+        if (m_noteSortTitleAct) m_noteSortTitleAct->setChecked(m_sortField == QStringLiteral("title"));
+        if (m_noteSortReverseAct) m_noteSortReverseAct->setChecked(!m_sortAsc);
+        saveWindowLayout();
+        loadCurrentNoteList();
+    };
+    connect(m_noteSortUpdatedAct, &QAction::triggered, this, [applyNoteSort, this]() { applyNoteSort(QStringLiteral("updated_at"), m_sortAsc); });
+    connect(m_noteSortCreatedAct, &QAction::triggered, this, [applyNoteSort, this]() { applyNoteSort(QStringLiteral("created_at"), m_sortAsc); });
+    connect(m_noteSortTitleAct, &QAction::triggered, this, [applyNoteSort, this]() { applyNoteSort(QStringLiteral("title"), m_sortAsc); });
+    connect(m_noteSortReverseAct, &QAction::triggered, this, [applyNoteSort, this]() { applyNoteSort(m_sortField, !m_sortAsc); });
+
+    QMenu *sortFoldersMenu = viewMenu->addMenu(L("排序笔记本方式", "Sort notebooks by"));
+    auto *folderSortGroup = new QActionGroup(this);
+    m_folderSortTitleAct = sortFoldersMenu->addAction(L("标题", "Title"));
+    m_folderSortModAct = sortFoldersMenu->addAction(L("最后修改时间", "Last modified"));
+    for (QAction *a : {m_folderSortTitleAct, m_folderSortModAct}) {
+        a->setCheckable(true);
+        folderSortGroup->addAction(a);
+    }
+    sortFoldersMenu->addSeparator();
+    m_folderSortReverseAct = sortFoldersMenu->addAction(L("反向排序", "Reverse sort order"));
+    m_folderSortReverseAct->setCheckable(true);
+
+    auto applyFolderSort = [this](const QString &field, bool reverse) {
+        m_folderSortField = field;
+        m_folderSortReverse = reverse;
+        m_sidebar->setFolderSort(m_folderSortField, m_folderSortReverse);
+        if (m_folderSortTitleAct) m_folderSortTitleAct->setChecked(m_folderSortField == QStringLiteral("title"));
+        if (m_folderSortModAct) m_folderSortModAct->setChecked(m_folderSortField == QStringLiteral("last_note_updated_time"));
+        if (m_folderSortReverseAct) m_folderSortReverseAct->setChecked(m_folderSortReverse);
+        saveWindowLayout();
+    };
+    connect(m_folderSortTitleAct, &QAction::triggered, this, [applyFolderSort, this]() { applyFolderSort(QStringLiteral("title"), m_folderSortReverse); });
+    connect(m_folderSortModAct, &QAction::triggered, this, [applyFolderSort, this]() { applyFolderSort(QStringLiteral("last_note_updated_time"), m_folderSortReverse); });
+    connect(m_folderSortReverseAct, &QAction::triggered, this, [applyFolderSort, this]() { applyFolderSort(m_folderSortField, !m_folderSortReverse); });
+
+    viewMenu->addSeparator();
     QMenu *themeMenu = viewMenu->addMenu(L("主题", "Theme"));
     for (const QString &tid : ThemeManager::allThemeIds()) {
         themeMenu->addAction(ThemeManager::displayName(tid), [this, tid]() {
@@ -646,7 +709,7 @@ void MainWindow::applySettings(const QJsonObject &settings) {
     const QString userChrome = cssRes.ok ? cssRes.value.toObject().value(QStringLiteral("userchrome")).toString() : QString();
     const QString userStyle = cssRes.ok ? cssRes.value.toObject().value(QStringLiteral("userstyle")).toString() : QString();
 
-    const int editorFontPx = settings.value(QStringLiteral("editor_font_size")).toInt(14);
+    const int editorFontPx = settings.value(QStringLiteral("editor_font_size")).toInt(15);
     const QString customFont = settings.value(QStringLiteral("editor_monospace_font")).toString();
 
     qApp->setStyleSheet(ThemeManager::buildAppStyleSheet(m_palette, 12, userChrome, editorFontPx));
@@ -677,6 +740,10 @@ void MainWindow::applySettings(const QJsonObject &settings) {
     m_sortField = settings.value(QStringLiteral("default_sort_field")).toString(QStringLiteral("updated_at"));
     m_sortAsc = settings.value(QStringLiteral("default_sort_order")).toString(QStringLiteral("desc")) == QStringLiteral("asc");
     m_noteList->setSortState(m_sortField, m_sortAsc);
+    if (m_noteSortUpdatedAct) m_noteSortUpdatedAct->setChecked(m_sortField == QStringLiteral("updated_at"));
+    if (m_noteSortCreatedAct) m_noteSortCreatedAct->setChecked(m_sortField == QStringLiteral("created_at"));
+    if (m_noteSortTitleAct) m_noteSortTitleAct->setChecked(m_sortField == QStringLiteral("title"));
+    if (m_noteSortReverseAct) m_noteSortReverseAct->setChecked(!m_sortAsc);
 
     const QString defMode = settings.value(QStringLiteral("default_editor_mode")).toString(QStringLiteral("split"));
     if (m_activeNoteId.isEmpty()) {
@@ -697,19 +764,16 @@ void MainWindow::applySettings(const QJsonObject &settings) {
 
 void MainWindow::refreshHeaderIcons() {
     const QColor ic(m_palette.fgIcon);
-    if (m_hdrSidebarBtn) m_hdrSidebarBtn->setIcon(IconProvider::icon(QStringLiteral("sidebar"), ic, 15));
-    if (m_hdrListBtn) m_hdrListBtn->setIcon(IconProvider::icon(QStringLiteral("list"), ic, 15));
     if (m_hdrLayoutBtn) {
         const QString iconName = (m_layout == LayoutEditOnly) ? QStringLiteral("layout-edit")
                                : (m_layout == LayoutPreviewOnly) ? QStringLiteral("layout-preview")
                                                                  : QStringLiteral("layout-split");
-        m_hdrLayoutBtn->setIcon(IconProvider::icon(iconName, ic, 15));
+        m_hdrLayoutBtn->setIcon(IconProvider::icon(iconName, ic, 14));
     }
-    if (m_hdrHistoryBtn) m_hdrHistoryBtn->setIcon(IconProvider::icon(QStringLiteral("history"), ic, 15));
-    if (m_hdrShareBtn) m_hdrShareBtn->setIcon(IconProvider::icon(QStringLiteral("share"), ic, 15));
-    if (m_hdrExportBtn) m_hdrExportBtn->setIcon(IconProvider::icon(QStringLiteral("export"), ic, 15));
-    if (m_hdrInfoBtn) m_hdrInfoBtn->setIcon(IconProvider::icon(QStringLiteral("info"), ic, 15));
-    if (m_hdrDeleteBtn) m_hdrDeleteBtn->setIcon(IconProvider::icon(QStringLiteral("trash"), ic, 15));
+    if (m_hdrHistoryBtn) m_hdrHistoryBtn->setIcon(IconProvider::icon(QStringLiteral("history"), ic, 14));
+    if (m_hdrShareBtn) m_hdrShareBtn->setIcon(IconProvider::icon(QStringLiteral("share"), ic, 14));
+    if (m_hdrInfoBtn) m_hdrInfoBtn->setIcon(IconProvider::icon(QStringLiteral("info"), ic, 14));
+    if (m_hdrDeleteBtn) m_hdrDeleteBtn->setIcon(IconProvider::icon(QStringLiteral("trash"), ic, 14));
 }
 
 void MainWindow::applyShortcuts() {
@@ -726,12 +790,31 @@ void MainWindow::restoreWindowLayout() {
     if (qs.contains(QStringLiteral("mainSplitter"))) {
         m_mainSplitter->restoreState(qs.value(QStringLiteral("mainSplitter")).toByteArray());
     }
+    if (qs.contains(QStringLiteral("noteSortField"))) {
+        m_sortField = qs.value(QStringLiteral("noteSortField"), m_sortField).toString();
+        m_sortAsc = qs.value(QStringLiteral("noteSortAsc"), m_sortAsc).toBool();
+        m_noteList->setSortState(m_sortField, m_sortAsc);
+        if (m_noteSortUpdatedAct) m_noteSortUpdatedAct->setChecked(m_sortField == QStringLiteral("updated_at"));
+        if (m_noteSortCreatedAct) m_noteSortCreatedAct->setChecked(m_sortField == QStringLiteral("created_at"));
+        if (m_noteSortTitleAct) m_noteSortTitleAct->setChecked(m_sortField == QStringLiteral("title"));
+        if (m_noteSortReverseAct) m_noteSortReverseAct->setChecked(!m_sortAsc);
+    }
+    m_folderSortField = qs.value(QStringLiteral("folderSortField"), QStringLiteral("title")).toString();
+    m_folderSortReverse = qs.value(QStringLiteral("folderSortReverse"), false).toBool();
+    m_sidebar->setFolderSort(m_folderSortField, m_folderSortReverse);
+    if (m_folderSortTitleAct) m_folderSortTitleAct->setChecked(m_folderSortField == QStringLiteral("title"));
+    if (m_folderSortModAct) m_folderSortModAct->setChecked(m_folderSortField == QStringLiteral("last_note_updated_time"));
+    if (m_folderSortReverseAct) m_folderSortReverseAct->setChecked(m_folderSortReverse);
 }
 
 void MainWindow::saveWindowLayout() {
     QSettings qs(QStringLiteral("JotLite"), QStringLiteral("JotLiteNative"));
     qs.setValue(QStringLiteral("geometry"), saveGeometry());
     qs.setValue(QStringLiteral("mainSplitter"), m_mainSplitter->saveState());
+    qs.setValue(QStringLiteral("noteSortField"), m_sortField);
+    qs.setValue(QStringLiteral("noteSortAsc"), m_sortAsc);
+    qs.setValue(QStringLiteral("folderSortField"), m_folderSortField);
+    qs.setValue(QStringLiteral("folderSortReverse"), m_folderSortReverse);
 }
 
 void MainWindow::refreshAll(bool keepSelection) {
@@ -778,7 +861,7 @@ void MainWindow::loadCurrentNoteList() {
     if (m_sortField == QStringLiteral("updated_at")) {
         sortKey = m_sortAsc ? QStringLiteral("updated_asc") : QStringLiteral("updated_desc");
     } else if (m_sortField == QStringLiteral("created_at")) {
-        sortKey = QStringLiteral("created_desc");
+        sortKey = m_sortAsc ? QStringLiteral("created_asc") : QStringLiteral("created_desc");
     } else if (m_sortField == QStringLiteral("title")) {
         sortKey = m_sortAsc ? QStringLiteral("title_asc") : QStringLiteral("title_desc");
     }
@@ -811,7 +894,8 @@ void MainWindow::loadCurrentNoteList() {
         const QJsonArray arr = r.value.toArray();
         m_noteList->setNotes(arr, isTrash, false);
         if (m_activeNoteId.isEmpty() && !arr.isEmpty() && !isTrash) {
-            selectNote(arr.first().toObject().value(QStringLiteral("id")).toString(), false);
+            const QString firstId = m_noteList->firstNoteId();
+            if (!firstId.isEmpty()) selectNote(firstId, false);
         } else if (!m_activeNoteId.isEmpty()) {
             m_noteList->setSelectedNoteId(m_activeNoteId);
         }

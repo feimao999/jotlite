@@ -75,6 +75,12 @@ const char *svgBodyFor(const QString &name) {
     if (name == "chevron-right") {
         return R"(<polyline points="9 6 15 12 9 18"/>)";
     }
+    if (name == "triangle-down") {
+        return R"(<polygon points="6,8 18,8 12,16" fill="currentColor" stroke="none"/>)";
+    }
+    if (name == "triangle-right") {
+        return R"(<polygon points="8,6 16,12 8,18" fill="currentColor" stroke="none"/>)";
+    }
     if (name == "sort-updated" || name == "calendar") {
         return R"(<rect x="3" y="4" width="18" height="17" rx="2"/>)"
                R"(<line x1="16" y1="2" x2="16" y2="6"/>)"
@@ -90,13 +96,13 @@ const char *svgBodyFor(const QString &name) {
                R"(<line x1="9.5" y1="15.5" x2="14.5" y2="15.5"/>)";
     }
     if (name == "sort-title") {
-        return R"(<path d="M5 19L11.5 5h1L19 19"/><line x1="7.5" y1="14" x2="16.5" y2="14"/>)";
+        return R"(<path d="M5 19L11.5 5h1L19 19" stroke-width="2.6"/><line x1="7.5" y1="14" x2="16.5" y2="14" stroke-width="2.5"/>)";
     }
     if (name == "arrow-up") {
-        return R"(<line x1="12" y1="19" x2="12" y2="5"/><polyline points="6 11 12 5 18 11"/>)";
+        return R"(<line x1="12" y1="19" x2="12" y2="5" stroke-width="2.5"/><polyline points="6.5 10.5 12 5 17.5 10.5" stroke-width="2.5"/>)";
     }
     if (name == "arrow-down") {
-        return R"(<line x1="12" y1="5" x2="12" y2="19"/><polyline points="18 13 12 19 6 13"/>)";
+        return R"(<line x1="12" y1="5" x2="12" y2="19" stroke-width="2.5"/><polyline points="17.5 13.5 12 19 6.5 13.5" stroke-width="2.5"/>)";
     }
     if (name == "sidebar") {
         return R"(<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/>)";
@@ -120,10 +126,10 @@ const char *svgBodyFor(const QString &name) {
         return R"(<path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/>)";
     }
     if (name == "bold") {
-        return R"(<path d="M6 4h8a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z"/><path d="M6 12h9a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z"/>)";
+        return R"(<path d="M6 4h8a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z" stroke-width="2.7"/><path d="M6 12h9a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z" stroke-width="2.7"/>)";
     }
     if (name == "italic") {
-        return R"(<line x1="19" y1="4" x2="10" y2="4"/><line x1="14" y1="20" x2="5" y2="20"/><line x1="15" y1="4" x2="9" y2="20"/>)";
+        return R"(<line x1="19" y1="4" x2="10" y2="4" stroke-width="2.4"/><line x1="14" y1="20" x2="5" y2="20" stroke-width="2.4"/><line x1="15" y1="4" x2="9" y2="20" stroke-width="2.4"/>)";
     }
     if (name == "underline") {
         return R"(<path d="M6 4v6a6 6 0 0 0 12 0V4"/><line x1="4" y1="20" x2="20" y2="20"/>)";
@@ -295,7 +301,7 @@ QPixmap renderSvgPixmap(const QString &name, const QColor &color, int sizePx, qr
 
     const QString svg = QStringLiteral(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"%1\" height=\"%1\" viewBox=\"0 0 24 24\" "
-        "fill=\"none\" stroke=\"%2\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\">"
+        "fill=\"none\" stroke=\"%2\" stroke-width=\"2.15\" stroke-linecap=\"round\" stroke-linejoin=\"round\">"
         "%3</svg>"
     ).arg(px).arg(colHex, body);
 

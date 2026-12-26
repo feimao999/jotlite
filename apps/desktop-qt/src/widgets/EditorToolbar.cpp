@@ -25,23 +25,23 @@ QIcon makeColorSwatchIcon(const QColor &color) {
 EditorToolbar::EditorToolbar(QWidget *parent) : QWidget(parent) {
     setObjectName(QStringLiteral("EditorToolbar"));
     setAttribute(Qt::WA_StyledBackground, true);
-    setFixedHeight(36);
+    setFixedHeight(32);
     m_palette = ThemeManager::paletteFor(QStringLiteral("light"));
 
     auto *root = new QHBoxLayout(this);
-    root->setContentsMargins(10, 4, 12, 4);
+    root->setContentsMargins(8, 2, 10, 2);
     root->setSpacing(6);
 
     // Left pinned navigation group (shared by Markdown & WYSIWYG — matches Joplin)
     m_leftPinned = new QWidget(this);
     auto *leftLayout = new QHBoxLayout(m_leftPinned);
     leftLayout->setContentsMargins(0, 0, 0, 0);
-    leftLayout->setSpacing(3);
+    leftLayout->setSpacing(2);
 
     auto makeNavBtn = [this](const QString &tip) {
         auto *b = new QToolButton(m_leftPinned);
         b->setToolTip(tip);
-        b->setFixedSize(28, 26);
+        b->setFixedSize(26, 24);
         b->setIconSize(QSize(14, 14));
         b->setCursor(Qt::PointingHandCursor);
         return b;
@@ -92,7 +92,7 @@ EditorToolbar::EditorToolbar(QWidget *parent) : QWidget(parent) {
         }
         auto *btn = new QToolButton(m_middleContainer);
         btn->setToolTip(tip);
-        btn->setFixedSize(28, 26);
+        btn->setFixedSize(26, 24);
         btn->setIconSize(QSize(14, 14));
         btn->setCursor(Qt::PointingHandCursor);
         connect(btn, &QToolButton::clicked, this, [this, id]() {

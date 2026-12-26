@@ -124,7 +124,7 @@ ThemePalette ThemeManager::paletteFor(const QString &themeId) {
         QStringLiteral("light"), false,
         "#ffffff", "#f4f5f6", "#ffffff", "#313640", "#272b33", "#131313",
         "#ffffff", "#e9eef6", "#e5e5e5", "#f3f3f3", "#dcdcdc",
-        "#32373f", "#627184", "#555c66", "#ffffff", "#9aa1ad",
+        "#32373f", "#627184", "#3c4149", "#ffffff", "#9aa1ad",
         "#dddddd", "#e6e7ea", "#c5c9d0", "#2d5be5", "#224bc6", "#e3eaff", "#ffffff",
         "#d00707", "#ffd08d", "#1b7f37", "#f7d26e", "#000000"
     };
@@ -153,7 +153,7 @@ QFont ThemeManager::editorFont(const QString &customFamily, int fontSizePx) {
     if (!customFamily.trimmed().isEmpty()) {
         families << customFamily.trimmed();
     }
-    // Exact Joplin Desktop font stack: bundled Roboto + Microsoft YaHei (full CJK strokes)
+    // Exact Joplin Desktop viewer/WYSIWYG font stack: bundled Roboto + Microsoft YaHei
     families << QStringLiteral("Roboto")
              << QStringLiteral("Microsoft YaHei")
              << QStringLiteral("PingFang SC")
@@ -162,7 +162,27 @@ QFont ThemeManager::editorFont(const QString &customFamily, int fontSizePx) {
     f.setFamilies(families);
     f.setPixelSize(qBound(10, fontSizePx, 28));
     f.setWeight(QFont::Normal);
-    f.setHintingPreference(QFont::PreferNoHinting);
+    f.setHintingPreference(QFont::PreferDefaultHinting);
+    return f;
+}
+
+QFont ThemeManager::markdownCodeFont(const QString &customFamily, int fontSizePx) {
+    QFont f;
+    QStringList families;
+    if (!customFamily.trimmed().isEmpty()) {
+        families << customFamily.trimmed();
+    }
+    // Exact Joplin Windows CodeMirror `font-family: monospace`: Consolas for Latin + NSimSun/SimSun for crisp thin CJK
+    families << QStringLiteral("Consolas")
+             << QStringLiteral("NSimSun")
+             << QStringLiteral("SimSun")
+             << QStringLiteral("Noto Sans Mono CJK SC")
+             << QStringLiteral("Courier New")
+             << QStringLiteral("monospace");
+    f.setFamilies(families);
+    f.setPixelSize(qBound(10, fontSizePx, 28));
+    f.setWeight(QFont::Normal);
+    f.setHintingPreference(QFont::PreferDefaultHinting);
     return f;
 }
 
@@ -181,19 +201,19 @@ QMainWindow, QDialog {
     background-color: %2;
     color: %3;
 }
-/* Authentic native-proportioned Joplin Windows MenuBar (ratio ~0.90 vs titlebar) */
+/* Authentic compact Joplin Windows MenuBar */
 QMenuBar {
     background-color: %4;
     color: %3;
     border-bottom: 1px solid %9;
-    padding: 1px 4px;
+    padding: 0px 2px;
     font-family: "Segoe UI", "Microsoft YaHei UI", "Roboto", sans-serif;
     font-size: 12px;
 }
 QMenuBar::item {
-    padding: 5px 10px;
+    padding: 3px 7px;
     background: transparent;
-    border-radius: 3px;
+    border-radius: 2px;
 }
 QMenuBar::item:selected {
     background-color: %6;
@@ -336,10 +356,10 @@ QSplitter::handle:hover {
     color: %8;
     border: none;
     border-radius: 3px;
-    min-height: 28px;
-    max-height: 28px;
+    min-height: 25px;
+    max-height: 25px;
     padding: 0px 6px;
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 500;
 }
 #NewNoteBtn:hover {
@@ -350,10 +370,10 @@ QSplitter::handle:hover {
     color: %7;
     border: 1px solid %17;
     border-radius: 3px;
-    min-height: 28px;
-    max-height: 28px;
+    min-height: 25px;
+    max-height: 25px;
     padding: 0px 6px;
-    font-size: 13px;
+    font-size: 12px;
     font-weight: 500;
 }
 #NewTodoBtn:hover {
@@ -364,10 +384,10 @@ QSplitter::handle:hover {
     color: %3;
     border: 1px solid %17;
     border-radius: 3px;
-    min-height: 26px;
-    max-height: 26px;
+    min-height: 24px;
+    max-height: 24px;
     padding: 0px 6px 0px 8px;
-    font-size: 12.5px;
+    font-size: 12px;
 }
 #SearchInput:focus {
     border-color: %7;
@@ -406,9 +426,9 @@ QSplitter::handle:hover {
     background: transparent;
     color: %3;
     border: none;
-    font-size: 18px;
+    font-size: 15px;
     font-weight: 700;
-    padding: 2px 4px;
+    padding: 1px 4px;
 }
 #HeaderTodoCheck::indicator {
     width: 14px;
@@ -422,7 +442,7 @@ QSplitter::handle:hover {
     background-color: %7;
 }
 #EditorToolbar {
-    background-color: %15;
+    background-color: %2;
     border-top: none;
     border-bottom: 1px solid %9;
 }
@@ -708,21 +728,31 @@ QString ThemeManager::buildDocumentCss(
     }
     const int px = qBound(10, editorFontPx, 28);
     const QString tableBg = p.isDark ? QStringLiteral("#262a31") : QStringLiteral("#f7f7f7");
+    const QString tableBorder = p.isDark ? QStringLiteral("#3e434c") : QStringLiteral("#e2e4e8");
     QString css = QStringLiteral(R"(
-body, p, li, div, td, th, blockquote {
+body, p, li, div, blockquote {
     font-family: %11;
     font-size: %1px;
-    line-height: 1.6;
+    line-height: 1.55;
+    color: %2;
+}
+td, th {
+    font-family: %11;
+    font-size: %1px;
+    line-height: 1.35;
     color: %2;
 }
 body {
     background-color: %3;
 }
-h1 { font-size: 1.55em; font-weight: 700; margin: 18px 0 10px 0; border-bottom: 1px solid %4; padding-bottom: 5px; }
-h2 { font-size: 1.32em; font-weight: 700; margin: 16px 0 8px 0; border-bottom: 1px solid %4; padding-bottom: 4px; }
-h3 { font-size: 1.15em; font-weight: 700; margin: 14px 0 6px 0; }
+strong, b {
+    font-weight: 700;
+}
+h1 { font-size: 1.55em; font-weight: 700; margin: 16px 0 10px 0; border-bottom: 1px solid %4; padding-bottom: 5px; }
+h2 { font-size: 1.32em; font-weight: 700; margin: 14px 0 8px 0; border-bottom: 1px solid %4; padding-bottom: 4px; }
+h3 { font-size: 1.15em; font-weight: 700; margin: 12px 0 6px 0; }
 h4, h5, h6 { font-size: 1.02em; font-weight: 700; margin: 10px 0 5px 0; }
-p { margin: 0 0 14px 0; }
+p { margin: 0 0 12px 0; }
 a { color: %5; text-decoration: none; }
 code {
     font-family: "Cascadia Mono", "Consolas", "JetBrains Mono", "Courier New", monospace;
@@ -746,11 +776,11 @@ blockquote {
 }
 table {
     border-collapse: collapse;
-    margin: 12px 0;
+    margin: 10px 0;
 }
 th, td {
-    border: 1px solid %4;
-    padding: 7px 11px;
+    border: 1px solid %13;
+    padding: 5px 9px;
     vertical-align: middle;
     white-space: pre-wrap;
 }
@@ -777,7 +807,7 @@ ul, ol {
 )")
         .arg(px)
         .arg(p.fg, p.bg, p.border, p.accent, p.bgCode, p.borderCode, p.fgMuted, p.markBg, p.markFg)
-        .arg(famCss, tableBg);
+        .arg(famCss, tableBg, tableBorder);
 
     if (!customStyleCss.trimmed().isEmpty()) {
         css += QStringLiteral("\n") + customStyleCss;

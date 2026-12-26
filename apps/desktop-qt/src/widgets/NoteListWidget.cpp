@@ -1,15 +1,31 @@
 #include "NoteListWidget.h"
 
+#include <QCollator>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QLocale>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QStyledItemDelegate>
 #include <QVBoxLayout>
+#include <algorithm>
 
 #include "core/DateFormatter.h"
 #include "core/I18n.h"
 #include "core/IconProvider.h"
+
+namespace {
+QCollator makeNoteCollator() {
+    const QString loc = I18n::instance().locale();
+    const QLocale qLoc = loc.startsWith(QStringLiteral("zh"), Qt::CaseInsensitive)
+        ? QLocale(QLocale::Chinese, QLocale::China)
+        : QLocale::system();
+    QCollator collator(qLoc);
+    collator.setNumericMode(true);
+    collator.setCaseSensitivity(Qt::CaseInsensitive);
+    return collator;
+}
+} // namespace
 
 // ---------------- NoteListModel ----------------
 
@@ -73,9 +89,9 @@ public:
     QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &index) const override {
         const bool isSearch = index.data(NoteListModel::IsSearchHitRole).toBool();
         if (compact && !isSearch) {
-            return QSize(200, 34);
+            return QSize(200, 30);
         }
-        return QSize(200, 56);
+        return QSize(200, 52);
     }
 
     void paint(QPainter *p, const QStyleOptionViewItem &opt, const QModelIndex &index) const override {
@@ -126,7 +142,7 @@ public:
         }
 
         QFont titleFont = opt.font;
-        titleFont.setPixelSize(13);
+        titleFont.setPixelSize(12);
         titleFont.setWeight(QFont::Normal);
         titleFont.setStrikeOut(isTodo && completed);
         p->setFont(titleFont);
@@ -212,23 +228,23 @@ NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
 
-    // Exact Joplin NoteListControls (padding 8px, gap 6px, 26px controls)
+    // Exact Joplin NoteListControls (padding 10/7px, gap 6px, 25px controls)
     auto *header = new QWidget(this);
     auto *headerLayout = new QVBoxLayout(header);
-    headerLayout->setContentsMargins(8, 8, 8, 6);
+    headerLayout->setContentsMargins(10, 7, 10, 6);
     headerLayout->setSpacing(6);
 
     auto *btnRow = new QHBoxLayout();
     btnRow->setSpacing(8);
     m_newNoteBtn = new QPushButton(L(" 新建笔记", " New note"), this);
     m_newNoteBtn->setObjectName(QStringLiteral("NewNoteBtn"));
-    m_newNoteBtn->setIconSize(QSize(11, 11));
+    m_newNoteBtn->setIconSize(QSize(10, 10));
     m_newNoteBtn->setCursor(Qt::PointingHandCursor);
     connect(m_newNoteBtn, &QPushButton::clicked, this, &NoteListWidget::newNoteRequested);
 
     m_newTodoBtn = new QPushButton(L(" 新建待办", " New to-do"), this);
     m_newTodoBtn->setObjectName(QStringLiteral("NewTodoBtn"));
-    m_newTodoBtn->setIconSize(QSize(11, 11));
+    m_newTodoBtn->setIconSize(QSize(10, 10));
     m_newTodoBtn->setCursor(Qt::PointingHandCursor);
     connect(m_newTodoBtn, &QPushButton::clicked, this, &NoteListWidget::newTodoRequested);
 
@@ -253,7 +269,7 @@ NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
 
     m_sortFieldBtn = new QToolButton(this);
     m_sortFieldBtn->setObjectName(QStringLiteral("SortFieldBtn"));
-    m_sortFieldBtn->setFixedSize(28, 28);
+    m_sortFieldBtn->setFixedSize(25, 25);
     m_sortFieldBtn->setIconSize(QSize(14, 14));
     m_sortFieldBtn->setCursor(Qt::PointingHandCursor);
     connect(m_sortFieldBtn, &QToolButton::clicked, this, [this]() {
@@ -270,8 +286,8 @@ NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
 
     m_sortOrderBtn = new QToolButton(this);
     m_sortOrderBtn->setObjectName(QStringLiteral("SortOrderBtn"));
-    m_sortOrderBtn->setFixedSize(22, 28);
-    m_sortOrderBtn->setIconSize(QSize(12, 12));
+    m_sortOrderBtn->setFixedSize(20, 25);
+    m_sortOrderBtn->setIconSize(QSize(13, 13));
     m_sortOrderBtn->setCursor(Qt::PointingHandCursor);
     connect(m_sortOrderBtn, &QToolButton::clicked, this, [this]() {
         m_sortAsc = !m_sortAsc;
@@ -401,6 +417,21 @@ void NoteListWidget::setNotes(const QJsonArray &notes, bool isTrash, bool isSear
         }
         entries.append(std::move(e));
     }
+    // Exact Joplin natural locale collation for title sorting (packages/lib/models/Note.ts:handleTitleNaturalSorting)
+    if (!isSearch && !isTrash && m_sortField == QStringLiteral("title")) {
+        const QCollator collator = makeNoteCollator();
+        const bool asc = m_sortAsc;
+        std::stable_sort(entries.begin(), entries.end(), [&](const NoteListEntry &a, const NoteListEntry &b) {
+            const int cmp = collator.compare(a.title, b.title);
+            if (cmp != 0) {
+                return asc ? (cmp < 0) : (cmp > 0);
+            }
+            if (a.updatedAt != b.updatedAt) {
+                return a.updatedAt < b.updatedAt;
+            }
+            return a.id < b.id;
+        });
+    }
     m_model->setEntries(std::move(entries));
 }
 
@@ -446,10 +477,11 @@ void NoteListWidget::updateSortButtons() {
         m_sortFieldBtn->setIcon(IconProvider::icon(QStringLiteral("sort-updated"), m_palette.accent, 13));
         m_sortFieldBtn->setToolTip(L("排序：更新时间", "Sort: Updated"));
     }
+    // Match Joplin NoteListControls.tsx:210 — ASC (A->Z / natural top-to-bottom) shows ↓, DESC (reverse) shows ↑
     m_sortOrderBtn->setIcon(IconProvider::icon(
-        m_sortAsc ? QStringLiteral("arrow-up") : QStringLiteral("arrow-down"),
+        m_sortAsc ? QStringLiteral("arrow-down") : QStringLiteral("arrow-up"),
         m_palette.accent,
-        12
+        13
     ));
-    m_sortOrderBtn->setToolTip(m_sortAsc ? L("升序", "Ascending") : L("降序", "Descending"));
+    m_sortOrderBtn->setToolTip(m_sortAsc ? L("升序 (↓)", "Ascending (↓)") : L("降序 (↑)", "Descending (↑)"));
 }

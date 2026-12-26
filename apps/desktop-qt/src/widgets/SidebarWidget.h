@@ -27,9 +27,11 @@ public:
     void setTags(const QJsonArray &tags);
     void setActiveFilter(const SidebarFilter &filter);
     void setSyncStatus(const QString &shortText, const QString &detailsText, bool syncing);
+    void setFolderSort(const QString &field, bool reverse);
 
 signals:
     void filterSelected(const SidebarFilter &filter);
+    void folderSortChanged(const QString &field, bool reverse);
     void createFolderRequested(const QString &parentId);
     void renameFolderRequested(const QString &folderId, const QString &currentTitle);
     void deleteFolderRequested(const QString &folderId, const QString &title);
@@ -63,5 +65,7 @@ private:
     int m_trashCount = 0;
     bool m_notebooksExpanded = true;
     bool m_tagsExpanded = true;
+    QString m_folderSortField = QStringLiteral("title");
+    bool m_folderSortReverse = false;
     QSet<QString> m_collapsedFolders;
 };

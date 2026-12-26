@@ -242,7 +242,7 @@ fn default_scrollbar_size() -> String {
 }
 
 fn default_editor_font_size() -> u16 {
-    14
+    15
 }
 
 fn default_focus_title() -> String {
@@ -547,7 +547,8 @@ impl Store {
     pub fn list_folders(&self) -> CoreResult<Vec<FolderSummary>> {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(
-            "SELECT f.id, f.parent_id, f.title, f.updated_time, COUNT(n.id) AS note_count
+            "SELECT f.id, f.parent_id, f.title, f.updated_time, COUNT(n.id) AS note_count,
+                    COALESCE(MAX(n.user_updated_time), f.updated_time) AS last_note_updated_time
              FROM folders f
              LEFT JOIN notes n ON n.parent_id = f.id AND n.deleted_time IS NULL
              WHERE f.deleted_time IS NULL
@@ -560,18 +561,27 @@ impl Store {
             let title: String = row.get(2)?;
             let updated_time: i64 = row.get(3)?;
             let note_count: i64 = row.get(4)?;
-            Ok((id_str, parent_str, title, updated_time, note_count))
+            let last_note_updated_time: i64 = row.get(5)?;
+            Ok((
+                id_str,
+                parent_str,
+                title,
+                updated_time,
+                note_count,
+                last_note_updated_time,
+            ))
         })?;
 
         let mut out = Vec::new();
         for r in rows {
-            let (id_str, parent_str, title, updated_time, note_count) = r?;
+            let (id_str, parent_str, title, updated_time, note_count, last_note_updated_time) = r?;
             out.push(FolderSummary {
                 id: parse_id(&id_str)?,
                 parent_id: parse_opt_id(parent_str)?,
                 title,
                 note_count: note_count.max(0) as usize,
                 updated_time,
+                last_note_updated_time,
             });
         }
         Ok(out)
@@ -1216,6 +1226,7 @@ pub(super) fn note_sort_clause(sort: NoteSort) -> &'static str {
         NoteSort::UpdatedDesc => "user_updated_time DESC, updated_time DESC",
         NoteSort::UpdatedAsc => "user_updated_time ASC, updated_time ASC",
         NoteSort::CreatedDesc => "user_created_time DESC, created_time DESC",
+        NoteSort::CreatedAsc => "user_created_time ASC, created_time ASC",
         NoteSort::TitleAsc => "title COLLATE NOCASE ASC",
         NoteSort::TitleDesc => "title COLLATE NOCASE DESC",
     }

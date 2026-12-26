@@ -6,6 +6,7 @@
 
 #include "MainWindow.h"
 #include "core/DateFormatter.h"
+#include "core/I18n.h"
 #include "core/JotClient.h"
 #include "core/KeymapManager.h"
 #include "core/ThemeManager.h"
@@ -13,6 +14,8 @@
 #include "platform/SingleInstanceGuard.h"
 #include "widgets/JotTextDocument.h"
 #include "widgets/MarkdownHighlighter.h"
+#include "widgets/NoteListWidget.h"
+#include "widgets/SidebarWidget.h"
 #include "widgets/WysiwygEditor.h"
 
 class NativeCoreTests : public QObject {
@@ -59,6 +62,91 @@ private slots:
         const qint64 ts = 1766541600000LL;
         QVERIFY(!DateFormatter::formatDate(ts, QStringLiteral("YYYY/MM/DD")).isEmpty());
         QVERIFY(!DateFormatter::formatDateTime(ts, QStringLiteral("DD/MM/YYYY"), QStringLiteral("HH:mm")).isEmpty());
+    }
+
+    void testJoplinTitleAndFolderSorting() {
+        I18n::instance().setLocale(QStringLiteral("zh-CN"));
+
+        // 1. Note title sorting: exact Joplin Intl.Collator('zh', { numeric: true }) Pinyin + natural number order
+        NoteListWidget nl;
+        nl.setSortState(QStringLiteral("title"), true);
+        QJsonArray notes;
+        const QStringList rawTitles = {
+            QStringLiteral("高 第七课"),
+            QStringLiteral("高 第二十课"),
+            QStringLiteral("高 第九课"),
+            QStringLiteral("高 第二十二课"),
+            QStringLiteral("高 第八课"),
+            QStringLiteral("高 第六课"),
+            QStringLiteral("高 第二课"),
+            QStringLiteral("高 第二十三课"),
+            QStringLiteral("Lesson 10"),
+            QStringLiteral("Lesson 2"),
+        };
+        int idx = 1;
+        for (const QString &t : rawTitles) {
+            notes.append(QJsonObject{
+                {QStringLiteral("id"), QStringLiteral("n%1").arg(idx++)},
+                {QStringLiteral("title"), t},
+                {QStringLiteral("updated_time"), 1000},
+            });
+        }
+        nl.setNotes(notes, false, false);
+        auto *lv = nl.findChild<QListView *>();
+        QVERIFY(lv != nullptr);
+        QAbstractItemModel *m = lv->model();
+        QCOMPARE(m->rowCount(), rawTitles.size());
+
+        QStringList got;
+        for (int r = 0; r < m->rowCount(); ++r) {
+            got.append(m->index(r, 0).data(Qt::DisplayRole).toString());
+        }
+        // Natural numeric: Lesson 2 before Lesson 10
+        QVERIFY2(got.indexOf(QStringLiteral("Lesson 2")) < got.indexOf(QStringLiteral("Lesson 10")),
+                 qPrintable(got.join(QStringLiteral(", "))));
+        // Chinese Pinyin: 八(b) < 二(e) < 九(j) < 六(l) < 七(q)
+        const int i8 = got.indexOf(QStringLiteral("高 第八课"));
+        const int i2 = got.indexOf(QStringLiteral("高 第二课"));
+        const int i22 = got.indexOf(QStringLiteral("高 第二十二课"));
+        const int i20 = got.indexOf(QStringLiteral("高 第二十课"));
+        const int i23 = got.indexOf(QStringLiteral("高 第二十三课"));
+        const int i9 = got.indexOf(QStringLiteral("高 第九课"));
+        const int i6 = got.indexOf(QStringLiteral("高 第六课"));
+        const int i7 = got.indexOf(QStringLiteral("高 第七课"));
+        QVERIFY2(i8 < i2 && i2 < i22 && i22 < i20 && i20 < i23 && i23 < i9 && i9 < i6 && i6 < i7,
+                 qPrintable(QStringLiteral("Unexpected Pinyin sort order: ") + got.join(QStringLiteral(" | "))));
+
+        // 2. Sidebar notebook sorting: switch between Title ASC, Title DESC, and Last Modified
+        SidebarWidget sb;
+        QJsonArray folders;
+        folders.append(QJsonObject{{QStringLiteral("id"), "f1"}, {QStringLiteral("title"), QStringLiteral("电脑")}, {QStringLiteral("updated_time"), 100}, {QStringLiteral("last_note_updated_time"), 300}, {QStringLiteral("note_count"), 1}});
+        folders.append(QJsonObject{{QStringLiteral("id"), "f2"}, {QStringLiteral("title"), QStringLiteral("手机")}, {QStringLiteral("updated_time"), 100}, {QStringLiteral("last_note_updated_time"), 900}, {QStringLiteral("note_count"), 1}});
+        folders.append(QJsonObject{{QStringLiteral("id"), "f3"}, {QStringLiteral("title"), QStringLiteral("歌词")}, {QStringLiteral("updated_time"), 100}, {QStringLiteral("last_note_updated_time"), 500}, {QStringLiteral("note_count"), 1}});
+        sb.setFolders(folders);
+
+        auto folderOrder = [&sb]() {
+            QStringList out;
+            auto *tree = sb.findChild<QTreeWidget *>();
+            for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+                QTreeWidgetItem *it = tree->topLevelItem(i);
+                if (it->data(0, Qt::UserRole + 1).toString() == QStringLiteral("folder")) {
+                    out.append(it->data(0, Qt::UserRole + 3).toString());
+                }
+            }
+            return out;
+        };
+
+        sb.setFolderSort(QStringLiteral("title"), false);
+        QCOMPARE(folderOrder(), QStringList({QStringLiteral("电脑"), QStringLiteral("歌词"), QStringLiteral("手机")}));
+
+        sb.setFolderSort(QStringLiteral("title"), true);
+        QCOMPARE(folderOrder(), QStringList({QStringLiteral("手机"), QStringLiteral("歌词"), QStringLiteral("电脑")}));
+
+        sb.setFolderSort(QStringLiteral("last_note_updated_time"), false);
+        QCOMPARE(folderOrder(), QStringList({QStringLiteral("手机"), QStringLiteral("歌词"), QStringLiteral("电脑")}));
+
+        sb.setFolderSort(QStringLiteral("last_note_updated_time"), true);
+        QCOMPARE(folderOrder(), QStringList({QStringLiteral("电脑"), QStringLiteral("歌词"), QStringLiteral("手机")}));
     }
 
     void testJotClientWysiwygRoundtripAndOptionalScreenshots() {

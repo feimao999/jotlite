@@ -59,7 +59,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
 
   desktop-qt-windows:
-    name: Build Native Qt 6 Installer & Portable (Windows)
+    name: Build Native Qt 6 Installer (EXE + MSI) & Portable (Windows)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -84,7 +84,7 @@ jobs:
             -DJOT_FFI_LIB_DIR="$PWD/target/release" \
             -DJOTLITE_BUILD_TESTS=OFF
           cmake --build apps/desktop-qt/build
-      - name: Deploy, Package Portable ZIP & Inno Setup Installer
+      - name: Deploy, Package Portable ZIP, EXE & MSI Installers
         shell: pwsh
         run: |
           $qtRoot = if ($env:QT_ROOT_DIR) { $env:QT_ROOT_DIR } else { $env:Qt6_DIR }
@@ -120,12 +120,31 @@ jobs:
             "/DOutputBaseFilename=JotLite-$tag-windows-x64-setup" `
             "apps\desktop-qt\packaging\windows\jotlite.iss"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-Item "JotLite-$tag-windows-x64-*.zip","JotLite-$tag-windows-x64-setup.exe" | Select-Object Name, Length
-      - name: Upload Windows Installer & Portable ZIP to Release
+
+          # 3) Standard Windows MSI Installer (.msi via WiX Toolset v5)
+          dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) {
+            dotnet tool update --global wix --version 5.0.2
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          $env:PATH = "$env:USERPROFILE\.dotnet\tools;$env:PATH"
+          $msiVer = ($appVer -replace '[^0-9.].*$', '')
+          wix build `
+            -arch x64 `
+            -d "AppVersion=$msiVer" `
+            -d "IconPath=$iconPath" `
+            -b "StageDir=$stage" `
+            -o "JotLite-$tag-windows-x64.msi" `
+            "apps\desktop-qt\packaging\windows\jotlite.wxs"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          Get-Item "JotLite-$tag-windows-x64-*.zip","JotLite-$tag-windows-x64-setup.exe","JotLite-$tag-windows-x64.msi" | Select-Object Name, Length
+      - name: Upload Windows Installers (EXE + MSI) & Portable ZIP to Release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             JotLite-${{ github.ref_name }}-windows-x64-setup.exe
+            JotLite-${{ github.ref_name }}-windows-x64.msi
             JotLite-${{ github.ref_name }}-windows-x64-portable.zip
 
   desktop-qt-linux:

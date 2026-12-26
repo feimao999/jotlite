@@ -47,6 +47,7 @@ public:
 
     static void registerBundledFonts();
     static QFont editorFont(const QString &customFamily = QString(), int fontSizePx = 15);
+    static QFont markdownCodeFont(const QString &customFamily = QString(), int fontSizePx = 15);
 
     static QString buildAppStyleSheet(
         const ThemePalette &p,

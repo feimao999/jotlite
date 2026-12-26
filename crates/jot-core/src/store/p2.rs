@@ -396,6 +396,7 @@ impl Store {
             NoteSort::UpdatedDesc => "n.user_updated_time DESC, n.updated_time DESC",
             NoteSort::UpdatedAsc => "n.user_updated_time ASC, n.updated_time ASC",
             NoteSort::CreatedDesc => "n.user_created_time DESC, n.created_time DESC",
+            NoteSort::CreatedAsc => "n.user_created_time ASC, n.created_time ASC",
             NoteSort::TitleAsc => "n.title COLLATE NOCASE ASC",
             NoteSort::TitleDesc => "n.title COLLATE NOCASE DESC",
         };
