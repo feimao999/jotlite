@@ -1,7 +1,6 @@
 #pragma once
 
 #include <QAction>
-#include <QCheckBox>
 #include <QHash>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -121,7 +120,6 @@ private:
     QLineEdit *m_e2eeQuickPass = nullptr;
     QWidget *m_conflictBanner = nullptr;
 
-    QCheckBox *m_headerTodoCheck = nullptr;
     QLineEdit *m_titleEdit = nullptr;
     QLabel *m_updatedLabel = nullptr;
     QToolButton *m_hdrLayoutBtn = nullptr;
@@ -150,6 +148,7 @@ private:
     QAction *m_noteSortCreatedAct = nullptr;
     QAction *m_noteSortTitleAct = nullptr;
     QAction *m_noteSortReverseAct = nullptr;
+    QAction *m_uncompletedTodosOnTopAct = nullptr;
     QAction *m_folderSortTitleAct = nullptr;
     QAction *m_folderSortModAct = nullptr;
     QAction *m_folderSortReverseAct = nullptr;
@@ -158,6 +157,7 @@ private:
     SidebarFilter m_filter{SidebarFilter::All, {}, {}};
     QString m_sortField = QStringLiteral("updated_at");
     bool m_sortAsc = false;
+    bool m_uncompletedTodosOnTop = true;
     QString m_folderSortField = QStringLiteral("title");
     bool m_folderSortReverse = false;
     QString m_searchQuery;

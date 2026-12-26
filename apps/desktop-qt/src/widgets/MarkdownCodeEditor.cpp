@@ -14,7 +14,7 @@ MarkdownCodeEditor::MarkdownCodeEditor(QWidget *parent) : QPlainTextEdit(parent)
     setAcceptDrops(true);
     setTabStopDistance(28.0);
     setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-    document()->setDocumentMargin(16);
+    document()->setDocumentMargin(14);
     m_highlighter = new MarkdownHighlighter(document());
     setEditorFont(QString(), 15);
 }
@@ -24,9 +24,12 @@ void MarkdownCodeEditor::setTheme(const ThemePalette &palette) {
 }
 
 void MarkdownCodeEditor::setEditorFont(const QString &fontFamily, int fontSizePx) {
-    const QFont f = ThemeManager::markdownCodeFont(fontFamily, fontSizePx);
+    // Exact Joplin CodeMirror: prose uses Roboto + Microsoft YaHei sans-serif;
+    // MarkdownHighlighter selectively applies Consolas + NSimSun monospace to tables & code only.
+    const QFont f = ThemeManager::editorFont(QString(), fontSizePx);
     setFont(f);
     document()->setDefaultFont(f);
+    m_highlighter->setMonospaceFont(fontFamily);
 }
 
 void MarkdownCodeEditor::setMarkdownQuietly(const QString &markdown) {
@@ -48,7 +51,7 @@ void MarkdownCodeEditor::applyLineSpacing() {
     QTextCursor c(document());
     c.select(QTextCursor::Document);
     QTextBlockFormat bf;
-    bf.setLineHeight(165.0, QTextBlockFormat::ProportionalHeight);
+    bf.setLineHeight(155.0, QTextBlockFormat::ProportionalHeight);
     c.mergeBlockFormat(bf);
     document()->setModified(wasMod);
 }

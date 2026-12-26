@@ -11,7 +11,7 @@ MarkdownPreview::MarkdownPreview(JotClient *client, QWidget *parent)
     : QTextBrowser(parent), m_client(client) {
     m_palette = ThemeManager::paletteFor(QStringLiteral("light"));
     m_doc = new JotTextDocument(client, this);
-    m_doc->setDocumentMargin(12);
+    m_doc->setDocumentMargin(14);
     setDocument(m_doc);
     setOpenLinks(false);
     setOpenExternalLinks(false);
@@ -117,13 +117,14 @@ QString MarkdownPreview::adaptHtmlForQtDocument(const QString &html) const {
     );
     out.replace(jotLinkRe, QStringLiteral("<a href=\"jot://\\1\">📎 \\2</a>"));
 
-    // 3. Render <hr> as a crisp Joplin-style 1px light divider (Qt ignores CSS border-top on <hr>
-    //    and draws a thick black bar by default).
+    // 3. Render <hr> as an exact Joplin 2px solid divider (`noteStyle.ts: border-bottom: 2px solid dividerColor`).
+    //    Using an empty `<td>` with explicit `height="2"` + `bgcolor` avoids Qt's phantom line-height gap from `&nbsp;`.
+    const QString hrColor = m_palette.border;
     const QString hrHtml = QStringLiteral(
-        "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"border:none; margin-top:16px; margin-bottom:16px;\">"
-        "<tr><td style=\"border:none; border-top:1px solid %1; padding:0px; font-size:1px; line-height:1px;\">&nbsp;</td></tr>"
+        "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"border:none; margin-top:4px; margin-bottom:16px;\">"
+        "<tr><td height=\"2\" bgcolor=\"%1\" style=\"border:none; padding:0px; font-size:1px; line-height:1px;\"></td></tr>"
         "</table>"
-    ).arg(m_palette.border);
+    ).arg(hrColor);
     static const QRegularExpression hrRe(QStringLiteral("<hr\\s*/?>"), QRegularExpression::CaseInsensitiveOption);
     out.replace(hrRe, hrHtml);
 

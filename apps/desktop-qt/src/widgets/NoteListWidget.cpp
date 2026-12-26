@@ -1,9 +1,7 @@
 #include "NoteListWidget.h"
 
-#include <QCollator>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QLocale>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QStyledItemDelegate>
@@ -13,19 +11,7 @@
 #include "core/DateFormatter.h"
 #include "core/I18n.h"
 #include "core/IconProvider.h"
-
-namespace {
-QCollator makeNoteCollator() {
-    const QString loc = I18n::instance().locale();
-    const QLocale qLoc = loc.startsWith(QStringLiteral("zh"), Qt::CaseInsensitive)
-        ? QLocale(QLocale::Chinese, QLocale::China)
-        : QLocale::system();
-    QCollator collator(qLoc);
-    collator.setNumericMode(true);
-    collator.setCaseSensitivity(Qt::CaseInsensitive);
-    return collator;
-}
-} // namespace
+#include "core/JoplinSort.h"
 
 // ---------------- NoteListModel ----------------
 
@@ -82,14 +68,14 @@ public:
     bool compact = true;
 
     static QRect checkboxRectFor(const QRect &itemRect) {
-        const int sz = 13;
-        return QRect(itemRect.left() + 10, itemRect.top() + (itemRect.height() - sz) / 2, sz, sz);
+        const int sz = 12;
+        return QRect(itemRect.left() + 15, itemRect.top() + (itemRect.height() - sz) / 2, sz, sz);
     }
 
     QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &index) const override {
         const bool isSearch = index.data(NoteListModel::IsSearchHitRole).toBool();
         if (compact && !isSearch) {
-            return QSize(200, 30);
+            return QSize(200, 34);
         }
         return QSize(200, 52);
     }
@@ -123,30 +109,38 @@ public:
         const QString excerpt = index.data(NoteListModel::ExcerptRole).toString();
         const qint64 ts = index.data(NoteListModel::UpdatedAtRole).toLongLong();
 
-        int textLeft = r.left() + 12;
+        int textLeft = r.left() + 15;
         if (isTodo) {
             const QRect cb = checkboxRectFor(r);
-            textLeft = cb.right() + 8;
+            textLeft = cb.right() + 10;
 
-            const QColor borderCol = completed ? QColor(palette.accent) : QColor(palette.borderBtn);
-            p->setPen(QPen(borderCol, 1.2));
-            p->setBrush(completed ? QColor(palette.accent) : QColor(palette.bg));
-            p->drawRoundedRect(cb, 2.5, 2.5);
+            const QColor uncheckedBorder = palette.isDark ? QColor(QStringLiteral("#7d8590"))
+                                                          : QColor(QStringLiteral("#8e95a0"));
+            const QColor checkedBlue = palette.isDark ? QColor(palette.accent)
+                                                      : QColor(QStringLiteral("#2b63d9"));
+            p->setPen(QPen(completed ? checkedBlue : uncheckedBorder, 1.1));
+            p->setBrush(completed ? checkedBlue : QColor(palette.bg));
+            p->drawRoundedRect(QRectF(cb).adjusted(0.5, 0.5, -0.5, -0.5), 2.0, 2.0);
 
             if (completed) {
-                QPen tickPen(QColor(palette.accentFg), 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+                QPen tickPen(QColor(palette.accentFg), 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
                 p->setPen(tickPen);
-                p->drawLine(QPointF(cb.left() + 3.0, cb.top() + 6.5), QPointF(cb.left() + 5.5, cb.top() + 9.2));
-                p->drawLine(QPointF(cb.left() + 5.5, cb.top() + 9.2), QPointF(cb.left() + 10.2, cb.top() + 3.6));
+                p->drawLine(QPointF(cb.left() + 2.8, cb.top() + 6.0), QPointF(cb.left() + 5.1, cb.top() + 8.5));
+                p->drawLine(QPointF(cb.left() + 5.1, cb.top() + 8.5), QPointF(cb.left() + 9.4, cb.top() + 3.4));
             }
         }
 
+        // Exact Joplin defaultListRenderer.ts: 13px title, NO strikethrough on completed todos,
+        // completed items use `opacity: 0.5`!
         QFont titleFont = opt.font;
-        titleFont.setPixelSize(12);
+        titleFont.setPixelSize(13);
         titleFont.setWeight(QFont::Normal);
-        titleFont.setStrikeOut(isTodo && completed);
         p->setFont(titleFont);
-        p->setPen(completed ? QColor(palette.fgMuted) : QColor(palette.fg));
+        QColor textCol(palette.fg);
+        if (isTodo && completed) {
+            textCol.setAlphaF(0.5);
+        }
+        p->setPen(textCol);
 
         int rightLimit = r.right() - 10;
         if (isConflict) {
@@ -417,22 +411,37 @@ void NoteListWidget::setNotes(const QJsonArray &notes, bool isTrash, bool isSear
         }
         entries.append(std::move(e));
     }
-    // Exact Joplin natural locale collation for title sorting (packages/lib/models/Note.ts:handleTitleNaturalSorting)
-    if (!isSearch && !isTrash && m_sortField == QStringLiteral("title")) {
-        const QCollator collator = makeNoteCollator();
-        const bool asc = m_sortAsc;
-        std::stable_sort(entries.begin(), entries.end(), [&](const NoteListEntry &a, const NoteListEntry &b) {
-            const int cmp = collator.compare(a.title, b.title);
-            if (cmp != 0) {
-                return asc ? (cmp < 0) : (cmp > 0);
-            }
-            if (a.updatedAt != b.updatedAt) {
-                return a.updatedAt < b.updatedAt;
-            }
-            return a.id < b.id;
-        });
+    // Exact Joplin `Note.sortNotes(notes, orders, uncompletedTodosOnTop)` (packages/lib/models/Note.ts:334)
+    if (!isSearch && !isTrash) {
+        const bool todosTop = m_uncompletedTodosOnTop;
+        auto noteOnTop = [todosTop](const NoteListEntry &e) {
+            return todosTop && e.isTodo && !e.todoCompleted;
+        };
+        if (m_sortField == QStringLiteral("title")) {
+            const QCollator collator = JoplinSort::makeCollator();
+            const bool asc = m_sortAsc;
+            std::stable_sort(entries.begin(), entries.end(), [&](const NoteListEntry &a, const NoteListEntry &b) {
+                const bool aTop = noteOnTop(a);
+                const bool bTop = noteOnTop(b);
+                if (aTop != bTop) return aTop;
+                const int cmp = JoplinSort::compareNatural(a.title, b.title, collator);
+                if (cmp != 0) {
+                    return asc ? (cmp < 0) : (cmp > 0);
+                }
+                if (a.updatedAt != b.updatedAt) {
+                    return a.updatedAt < b.updatedAt;
+                }
+                return a.id < b.id;
+            });
+        } else if (todosTop) {
+            std::stable_partition(entries.begin(), entries.end(), noteOnTop);
+        }
     }
     m_model->setEntries(std::move(entries));
+}
+
+void NoteListWidget::setUncompletedTodosOnTop(bool onTop) {
+    m_uncompletedTodosOnTop = onTop;
 }
 
 void NoteListWidget::setSelectedNoteId(const QString &noteId) {

@@ -43,34 +43,6 @@
 #include "widgets/TagStatusBar.h"
 #include "widgets/WysiwygEditor.h"
 
-namespace {
-class CrispTodoCheckBox : public QCheckBox {
-public:
-    explicit CrispTodoCheckBox(QWidget *parent = nullptr) : QCheckBox(parent) {
-        setFixedSize(18, 18);
-        setCursor(Qt::PointingHandCursor);
-    }
-    ThemePalette palette = ThemeManager::paletteFor(QStringLiteral("light"));
-
-protected:
-    void paintEvent(QPaintEvent *) override {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing, true);
-        const QRect r(2, 2, 14, 14);
-        const bool checked = isChecked();
-        p.setPen(QPen(checked ? QColor(palette.accent) : QColor(palette.borderBtn), 1.3));
-        p.setBrush(checked ? QColor(palette.accent) : QColor(palette.bg));
-        p.drawRoundedRect(r, 2.5, 2.5);
-        if (checked) {
-            QPen tick(QColor(palette.accentFg), 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
-            p.setPen(tick);
-            p.drawLine(QPointF(r.left() + 3.2, r.top() + 7.2), QPointF(r.left() + 6.0, r.top() + 10.0));
-            p.drawLine(QPointF(r.left() + 6.0, r.top() + 10.0), QPointF(r.left() + 11.0, r.top() + 4.0));
-        }
-    }
-};
-} // namespace
-
 MainWindow::MainWindow(JotClient *client, QWidget *parent)
     : QMainWindow(parent), m_client(client) {
     setWindowTitle(QStringLiteral("JotLite"));
@@ -284,20 +256,14 @@ void MainWindow::buildUi() {
     confLayout->addStretch();
     edLayout->addWidget(m_conflictBanner);
 
-    // Note title header bar (compact Joplin height=34, 15px bold title, clean 5-icon group)
+    // Note title header bar (exact Joplin: clean left-aligned title with NO checkbox, height=36)
     auto *headerBar = new QWidget(editorPane);
     headerBar->setObjectName(QStringLiteral("EditorHeaderBar"));
     headerBar->setAttribute(Qt::WA_StyledBackground, true);
-    headerBar->setFixedHeight(34);
+    headerBar->setFixedHeight(36);
     auto *hdrLayout = new QHBoxLayout(headerBar);
-    hdrLayout->setContentsMargins(10, 2, 10, 2);
+    hdrLayout->setContentsMargins(14, 2, 10, 2);
     hdrLayout->setSpacing(3);
-
-    m_headerTodoCheck = new CrispTodoCheckBox(headerBar);
-    m_headerTodoCheck->setVisible(false);
-    connect(m_headerTodoCheck, &QCheckBox::clicked, this, [this]() {
-        if (!m_activeNoteId.isEmpty()) handleToggleTodo(m_activeNoteId);
-    });
 
     m_titleEdit = new QLineEdit(headerBar);
     m_titleEdit->setObjectName(QStringLiteral("NoteTitleEdit"));
@@ -309,7 +275,7 @@ void MainWindow::buildUi() {
     });
 
     m_updatedLabel = new QLabel(headerBar);
-    m_updatedLabel->setStyleSheet(QStringLiteral("font-size: 11px; padding: 0px 6px;"));
+    m_updatedLabel->setStyleSheet(QStringLiteral("font-size: 11.5px; padding: 0px 6px;"));
 
     auto addHdrBtn = [headerBar, hdrLayout](const QString &tip, std::function<void()> cb) -> QToolButton * {
         auto *b = new QToolButton(headerBar);
@@ -322,7 +288,6 @@ void MainWindow::buildUi() {
         return b;
     };
 
-    hdrLayout->addWidget(m_headerTodoCheck);
     hdrLayout->addWidget(m_titleEdit, 1);
     hdrLayout->addWidget(m_updatedLabel);
     m_hdrLayoutBtn = addHdrBtn(L("切换编辑器布局 (Ctrl+L)", "Cycle layout (Ctrl+L)"), [this]() { cycleEditorLayout(); });
@@ -596,6 +561,15 @@ void MainWindow::buildMenus() {
     sortNotesMenu->addSeparator();
     m_noteSortReverseAct = sortNotesMenu->addAction(L("反向排序", "Reverse sort order"));
     m_noteSortReverseAct->setCheckable(true);
+    m_uncompletedTodosOnTopAct = sortNotesMenu->addAction(L("未完成待办置顶", "Show uncompleted to-dos on top"));
+    m_uncompletedTodosOnTopAct->setCheckable(true);
+    m_uncompletedTodosOnTopAct->setChecked(m_uncompletedTodosOnTop);
+    connect(m_uncompletedTodosOnTopAct, &QAction::triggered, this, [this](bool checked) {
+        m_uncompletedTodosOnTop = checked;
+        m_noteList->setUncompletedTodosOnTop(checked);
+        saveWindowLayout();
+        loadCurrentNoteList();
+    });
 
     auto applyNoteSort = [this](const QString &field, bool asc) {
         m_sortField = field;
@@ -659,7 +633,6 @@ void MainWindow::buildMenus() {
         });
         if (r.ok) {
             m_activeNote = r.value.toObject();
-            m_headerTodoCheck->setVisible(nowTodo);
             loadCurrentNoteList();
         }
     });
@@ -717,10 +690,6 @@ void MainWindow::applySettings(const QJsonObject &settings) {
     m_noteList->setPaletteColors(m_palette);
     m_toolbar->setTheme(m_palette);
     m_tagStatusBar->setTheme(m_palette);
-    if (auto *cb = dynamic_cast<CrispTodoCheckBox *>(m_headerTodoCheck)) {
-        cb->palette = m_palette;
-        cb->update();
-    }
     refreshHeaderIcons();
     m_updatedLabel->setStyleSheet(QStringLiteral("font-size: 11.5px; color: %1; padding: 0px 6px;").arg(m_palette.fgMuted));
     m_noteList->setDateFormat(
@@ -799,6 +768,9 @@ void MainWindow::restoreWindowLayout() {
         if (m_noteSortTitleAct) m_noteSortTitleAct->setChecked(m_sortField == QStringLiteral("title"));
         if (m_noteSortReverseAct) m_noteSortReverseAct->setChecked(!m_sortAsc);
     }
+    m_uncompletedTodosOnTop = qs.value(QStringLiteral("uncompletedTodosOnTop"), true).toBool();
+    m_noteList->setUncompletedTodosOnTop(m_uncompletedTodosOnTop);
+    if (m_uncompletedTodosOnTopAct) m_uncompletedTodosOnTopAct->setChecked(m_uncompletedTodosOnTop);
     m_folderSortField = qs.value(QStringLiteral("folderSortField"), QStringLiteral("title")).toString();
     m_folderSortReverse = qs.value(QStringLiteral("folderSortReverse"), false).toBool();
     m_sidebar->setFolderSort(m_folderSortField, m_folderSortReverse);
@@ -813,6 +785,7 @@ void MainWindow::saveWindowLayout() {
     qs.setValue(QStringLiteral("mainSplitter"), m_mainSplitter->saveState());
     qs.setValue(QStringLiteral("noteSortField"), m_sortField);
     qs.setValue(QStringLiteral("noteSortAsc"), m_sortAsc);
+    qs.setValue(QStringLiteral("uncompletedTodosOnTop"), m_uncompletedTodosOnTop);
     qs.setValue(QStringLiteral("folderSortField"), m_folderSortField);
     qs.setValue(QStringLiteral("folderSortReverse"), m_folderSortReverse);
 }
@@ -919,11 +892,6 @@ void MainWindow::selectNote(const QString &noteId, bool recordHistory) {
     m_currentMarkdown = m_activeNote.value(QStringLiteral("body")).toString();
     m_dirty = false;
 
-    const bool isTodo = m_activeNote.value(QStringLiteral("is_todo")).toBool();
-    const bool completed = m_activeNote.value(QStringLiteral("todo_completed")).toInteger() > 0;
-    m_headerTodoCheck->setVisible(isTodo);
-    m_headerTodoCheck->setChecked(completed);
-
     m_titleEdit->setText(m_activeNote.value(QStringLiteral("title")).toString());
     m_updatedLabel->setText(DateFormatter::formatDateTime(
         m_activeNote.value(QStringLiteral("updated_time")).toInteger(),
@@ -976,7 +944,6 @@ void MainWindow::clearEditor() {
     m_activeNoteId.clear();
     m_currentMarkdown.clear();
     m_dirty = false;
-    m_headerTodoCheck->setVisible(false);
     m_conflictBanner->setVisible(false);
     m_titleEdit->clear();
     m_updatedLabel->clear();
@@ -1262,7 +1229,6 @@ void MainWindow::handleToggleTodo(const QString &noteId) {
     if (r.ok) {
         if (noteId == m_activeNoteId) {
             m_activeNote = r.value.toObject();
-            m_headerTodoCheck->setChecked(m_activeNote.value(QStringLiteral("todo_completed")).toInteger() > 0);
         }
         refreshAll(true);
     }
@@ -1597,7 +1563,6 @@ void MainWindow::handleOpenProperties() {
         });
         if (r.ok) {
             m_activeNote = r.value.toObject();
-            m_headerTodoCheck->setVisible(dlg.isTodoChecked());
             refreshAll(true);
         }
     }

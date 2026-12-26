@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(JotLiteNative VERSION 0.3.7 LANGUAGES CXX)
+project(JotLiteNative VERSION 0.3.8 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -51,6 +51,7 @@ set(JOTLITE_CORE_SOURCES
     src/core/JotClient.cpp
     src/core/I18n.h
     src/core/I18n.cpp
+    src/core/JoplinSort.h
     src/core/IconProvider.h
     src/core/IconProvider.cpp
     src/core/ThemeManager.h

@@ -426,9 +426,9 @@ QSplitter::handle:hover {
     background: transparent;
     color: %3;
     border: none;
-    font-size: 15px;
+    font-size: 16px;
     font-weight: 700;
-    padding: 1px 4px;
+    padding: 1px 0px;
 }
 #HeaderTodoCheck::indicator {
     width: 14px;
@@ -733,7 +733,7 @@ QString ThemeManager::buildDocumentCss(
 body, p, li, div, blockquote {
     font-family: %11;
     font-size: %1px;
-    line-height: 1.55;
+    line-height: 1.6;
     color: %2;
 }
 td, th {
@@ -748,11 +748,11 @@ body {
 strong, b {
     font-weight: 700;
 }
-h1 { font-size: 1.55em; font-weight: 700; margin: 16px 0 10px 0; border-bottom: 1px solid %4; padding-bottom: 5px; }
-h2 { font-size: 1.32em; font-weight: 700; margin: 14px 0 8px 0; border-bottom: 1px solid %4; padding-bottom: 4px; }
-h3 { font-size: 1.15em; font-weight: 700; margin: 12px 0 6px 0; }
-h4, h5, h6 { font-size: 1.02em; font-weight: 700; margin: 10px 0 5px 0; }
-p { margin: 0 0 12px 0; }
+h1 { font-size: 1.5em; font-weight: 700; margin: 16px 0 10px 0; border-bottom: 1px solid %4; padding-bottom: 5px; }
+h2 { font-size: 1.3em; font-weight: 700; margin: 14px 0 8px 0; padding-bottom: 3px; }
+h3 { font-size: 1.1em; font-weight: 700; margin: 12px 0 6px 0; }
+h4, h5, h6 { font-size: 1.0em; font-weight: 700; margin: 10px 0 5px 0; }
+p { margin-top: 0px; margin-bottom: 14px; }
 a { color: %5; text-decoration: none; }
 code {
     font-family: "Cascadia Mono", "Consolas", "JetBrains Mono", "Courier New", monospace;
@@ -798,8 +798,8 @@ hr {
     border: none;
     background-color: %4;
     color: %4;
-    height: 1px;
-    margin: 18px 0;
+    height: 2px;
+    margin: 12px 0;
 }
 ul, ol {
     margin: 4px 0 12px 0;

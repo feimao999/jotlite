@@ -126,7 +126,7 @@ const char *svgBodyFor(const QString &name) {
         return R"(<path d="M1 12s4-7 11-7 11 7 11 7-4 7-11 7-11-7-11-7z"/><circle cx="12" cy="12" r="3"/>)";
     }
     if (name == "bold") {
-        return R"(<path d="M6 4h8a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z" stroke-width="2.7"/><path d="M6 12h9a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z" stroke-width="2.7"/>)";
+        return R"(<path d="M6 4h8a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z" stroke-width="3.0"/><path d="M6 12h9a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z" stroke-width="3.0"/>)";
     }
     if (name == "italic") {
         return R"(<line x1="19" y1="4" x2="10" y2="4" stroke-width="2.4"/><line x1="14" y1="20" x2="5" y2="20" stroke-width="2.4"/><line x1="15" y1="4" x2="9" y2="20" stroke-width="2.4"/>)";

@@ -1,0 +1,63 @@
+#pragma once
+
+#include <QCollator>
+#include <QLocale>
+#include <QString>
+
+#include "core/I18n.h"
+
+namespace JoplinSort {
+
+inline bool isChineseLocale() {
+    return I18n::instance().locale().startsWith(QStringLiteral("zh"), Qt::CaseInsensitive);
+}
+
+inline QCollator makeCollator() {
+    const QLocale qLoc = isChineseLocale()
+        ? QLocale(QLocale::Chinese, QLocale::China)
+        : QLocale::system();
+    QCollator collator(qLoc);
+    collator.setNumericMode(true);
+    collator.setCaseSensitivity(Qt::CaseInsensitive);
+    return collator;
+}
+
+inline bool isCjkIdeograph(QChar ch) {
+    const ushort u = ch.unicode();
+    return (u >= 0x4E00 && u <= 0x9FFF) ||
+           (u >= 0x3400 && u <= 0x4DBF) ||
+           (u >= 0xF900 && u <= 0xFAFF);
+}
+
+inline bool isAsciiLatin(QChar ch) {
+    const ushort u = ch.unicode();
+    return (u >= 'A' && u <= 'Z') || (u >= 'a' && u <= 'z');
+}
+
+// Exact Chromium/Electron ICU `Intl.Collator('zh-CN', { numeric: true, sensitivity: 'accent' })`:
+// On Windows, Qt's Win32 QCollator puts Latin before CJK, whereas Electron/ICU zh-CN puts CJK
+// (sorted by Pinyin) BEFORE Latin letters at any first differing non-numeric character
+// (e.g. `电脑 < 我的笔记 < FE`, `算数 < FE 预想2 < FE A`).
+inline int compareNatural(const QString &a, const QString &b, const QCollator &collator, bool cjkBeforeLatin = isChineseLocale()) {
+    if (cjkBeforeLatin) {
+        const qsizetype n = qMin(a.size(), b.size());
+        qsizetype i = 0;
+        while (i < n && a[i].toLower() == b[i].toLower()) {
+            ++i;
+        }
+        if (i < n) {
+            const bool inDigitRun = (i > 0 && a[i - 1].isDigit()) || a[i].isDigit() || b[i].isDigit();
+            if (!inDigitRun) {
+                const bool aCjk = isCjkIdeograph(a[i]);
+                const bool bCjk = isCjkIdeograph(b[i]);
+                const bool aLat = isAsciiLatin(a[i]);
+                const bool bLat = isAsciiLatin(b[i]);
+                if (aCjk && bLat) return -1;
+                if (aLat && bCjk) return 1;
+            }
+        }
+    }
+    return collator.compare(a, b);
+}
+
+} // namespace JoplinSort

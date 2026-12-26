@@ -7,6 +7,7 @@
 #include "MainWindow.h"
 #include "core/DateFormatter.h"
 #include "core/I18n.h"
+#include "core/JoplinSort.h"
 #include "core/JotClient.h"
 #include "core/KeymapManager.h"
 #include "core/ThemeManager.h"
@@ -147,6 +148,60 @@ private slots:
 
         sb.setFolderSort(QStringLiteral("last_note_updated_time"), true);
         QCOMPARE(folderOrder(), QStringList({QStringLiteral("电脑"), QStringLiteral("歌词"), QStringLiteral("手机")}));
+
+        // 3. Exact Joplin ICU zh-CN collation: CJK (Pinyin) before Latin at first diff (e.g. 电脑 < 我的笔记 < FE, 算数 < FE 预想2 < FE A)
+        const QCollator zhCol = JoplinSort::makeCollator();
+        QVERIFY(JoplinSort::compareNatural(QStringLiteral("我的笔记"), QStringLiteral("FE"), zhCol, true) < 0);
+        QVERIFY(JoplinSort::compareNatural(QStringLiteral("算数"), QStringLiteral("FE A"), zhCol, true) < 0);
+        QVERIFY(JoplinSort::compareNatural(QStringLiteral("FE 预想2"), QStringLiteral("FE A"), zhCol, true) < 0);
+        QVERIFY(JoplinSort::compareNatural(QStringLiteral("FE A"), QStringLiteral("FE B"), zhCol, true) < 0);
+
+        // 4. Uncompleted to-dos pinned on top (exact Joplin `uncompletedTodosOnTop` default=true)
+        NoteListWidget todoNl;
+        todoNl.setSortState(QStringLiteral("title"), true);
+        todoNl.setUncompletedTodosOnTop(true);
+        QJsonArray mixed;
+        mixed.append(QJsonObject{{QStringLiteral("id"), "t1"}, {QStringLiteral("title"), QStringLiteral("acceptance test")}, {QStringLiteral("is_todo"), true}, {QStringLiteral("todo_completed"), 1000}, {QStringLiteral("updated_time"), 1000}});
+        mixed.append(QJsonObject{{QStringLiteral("id"), "t2"}, {QStringLiteral("title"), QStringLiteral("Audit")}, {QStringLiteral("is_todo"), true}, {QStringLiteral("todo_completed"), 0}, {QStringLiteral("updated_time"), 1000}});
+        mixed.append(QJsonObject{{QStringLiteral("id"), "t3"}, {QStringLiteral("title"), QStringLiteral("biometric authentication")}, {QStringLiteral("is_todo"), false}, {QStringLiteral("todo_completed"), 0}, {QStringLiteral("updated_time"), 1000}});
+        mixed.append(QJsonObject{{QStringLiteral("id"), "t4"}, {QStringLiteral("title"), QStringLiteral("ROI")}, {QStringLiteral("is_todo"), true}, {QStringLiteral("todo_completed"), 0}, {QStringLiteral("updated_time"), 1000}});
+        todoNl.setNotes(mixed, false, false);
+        auto *tlv = todoNl.findChild<QListView *>();
+        QVERIFY(tlv != nullptr);
+        QStringList todoOrder;
+        for (int r = 0; r < tlv->model()->rowCount(); ++r) {
+            todoOrder.append(tlv->model()->index(r, 0).data(Qt::DisplayRole).toString());
+        }
+        QCOMPARE(todoOrder, QStringList({
+            QStringLiteral("Audit"),
+            QStringLiteral("ROI"),
+            QStringLiteral("acceptance test"),
+            QStringLiteral("biometric authentication"),
+        }));
+
+        // 5. Selective monospace in MarkdownHighlighter: prose stays sans-serif, GFM table rows use Consolas/NSimSun
+        QTextDocument mdDoc;
+        mdDoc.setDefaultFont(ThemeManager::editorFont(QString(), 15));
+        MarkdownHighlighter hl(&mdDoc);
+        hl.setTheme(ThemeManager::paletteFor(QStringLiteral("light")));
+        mdDoc.setPlainText(QStringLiteral("execution record做了什么\n\n| 母の日 | **は**はのひ |"));
+        hl.rehighlight();
+        const QTextBlock proseBlock = mdDoc.findBlockByNumber(0);
+        const QTextBlock tableBlock = mdDoc.findBlockByNumber(2);
+        bool proseHasMono = false;
+        for (const auto &fr : proseBlock.layout()->formats()) {
+            if (fr.format.fontFamilies().toStringList().contains(QStringLiteral("Consolas"))) {
+                proseHasMono = true;
+            }
+        }
+        QVERIFY2(!proseHasMono, "Normal prose must not be forced into monospace!");
+        bool tableHasMono = false;
+        for (const auto &fr : tableBlock.layout()->formats()) {
+            if (fr.format.fontFamilies().toStringList().contains(QStringLiteral("Consolas"))) {
+                tableHasMono = true;
+            }
+        }
+        QVERIFY2(tableHasMono, "GFM table rows must use Consolas/NSimSun monospace like Joplin!");
     }
 
     void testJotClientWysiwygRoundtripAndOptionalScreenshots() {

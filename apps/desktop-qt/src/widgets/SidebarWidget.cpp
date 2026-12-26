@@ -1,11 +1,10 @@
 #include "SidebarWidget.h"
 
-#include <QCollator>
 #include <QHBoxLayout>
-#include <QLocale>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPolygonF>
 #include <QScrollBar>
 #include <QStyledItemDelegate>
 #include <QVBoxLayout>
@@ -13,18 +12,9 @@
 
 #include "core/I18n.h"
 #include "core/IconProvider.h"
+#include "core/JoplinSort.h"
 
 namespace {
-QCollator makeSidebarCollator() {
-    const QString loc = I18n::instance().locale();
-    const QLocale qLoc = loc.startsWith(QStringLiteral("zh"), Qt::CaseInsensitive)
-        ? QLocale(QLocale::Chinese, QLocale::China)
-        : QLocale::system();
-    QCollator collator(qLoc);
-    collator.setNumericMode(true);
-    collator.setCaseSensitivity(Qt::CaseInsensitive);
-    return collator;
-}
 constexpr int RoleKind = Qt::UserRole + 1;
 constexpr int RoleId = Qt::UserRole + 2;
 constexpr int RoleTitle = Qt::UserRole + 3;
@@ -57,7 +47,7 @@ public:
         if (kind == QStringLiteral("spacer")) {
             return QSize(160, 8);
         }
-        return QSize(160, 27);
+        return QSize(160, 29);
     }
 
     void paint(QPainter *p, const QStyleOptionViewItem &opt, const QModelIndex &index) const override {
@@ -94,20 +84,29 @@ public:
         const bool hasPlus = index.data(RoleHasPlusBtn).toBool();
         const bool hasCollapseAll = index.data(RoleHasCollapseBtn).toBool();
 
-        int x = r.left() + 8 + depth * 12;
+        int x = r.left() + 9 + depth * 15;
 
-        // Expand/collapse solid triangle (exact Joplin Desktop style)
+        // Crisp solid white Joplin expand/collapse caret (exact `fas fa-caret-down` / `right`)
         if (expandable) {
-            const QIcon chev = IconProvider::icon(
-                expanded ? QStringLiteral("triangle-down") : QStringLiteral("triangle-right"),
-                QColor(palette.fgSidebar),
-                10
-            );
-            chev.paint(p, QRect(x, r.top() + (r.height() - 10) / 2, 10, 10));
-            x += 14;
+            const qreal cy = r.top() + r.height() * 0.5;
+            const qreal cx = x + 4.5;
+            QPolygonF tri;
+            if (expanded) {
+                tri << QPointF(cx - 3.8, cy - 2.1)
+                    << QPointF(cx + 3.8, cy - 2.1)
+                    << QPointF(cx, cy + 2.7);
+            } else {
+                tri << QPointF(cx - 2.0, cy - 3.8)
+                    << QPointF(cx + 2.8, cy)
+                    << QPointF(cx - 2.0, cy + 3.8);
+            }
+            p->setPen(Qt::NoPen);
+            p->setBrush(QColor(palette.fgSidebar));
+            p->drawPolygon(tri);
+            x += 15;
         } else if (kind == QStringLiteral("folder") || kind == QStringLiteral("tag") ||
                    kind == QStringLiteral("all") || kind == QStringLiteral("todos")) {
-            x += 14;
+            x += 15;
         }
 
         // Leading Joplin monochrome icon
@@ -123,13 +122,13 @@ public:
 
         // Title text
         QFont f = opt.font;
-        f.setPixelSize(12);
+        f.setPixelSize(13);
         f.setWeight(isHeader ? QFont::Bold : QFont::Normal);
         p->setFont(f);
 
         QColor titleCol(palette.fgSidebar);
         if (!selected && !isHeader) {
-            titleCol.setAlphaF(0.88);
+            titleCol.setAlphaF(0.92);
         }
         p->setPen(titleCol);
 
@@ -201,7 +200,7 @@ protected:
                 if (item->data(0, RoleKind).toString() == QStringLiteral("folder") &&
                     item->data(0, RoleExpandable).toBool()) {
                     const int depth = item->data(0, RoleDepth).toInt();
-                    const QRect chevRect(rowRect.left() + 4 + depth * 12, rowRect.top(), 18, rowRect.height());
+                    const QRect chevRect(rowRect.left() + 5 + depth * 15, rowRect.top(), 19, rowRect.height());
                     if (chevRect.contains(event->pos())) {
                         if (onFolderChevronClick) onFolderChevronClick(item->data(0, RoleId).toString());
                         event->accept();
@@ -443,7 +442,7 @@ void SidebarWidget::rebuildNavTree() {
             computeEffectiveTime(rIdx, 0);
         }
 
-        const QCollator collator = makeSidebarCollator();
+        const QCollator collator = JoplinSort::makeCollator();
         const bool byLastModified = (m_folderSortField == QStringLiteral("last_note_updated_time"));
         const bool reverse = m_folderSortReverse;
         auto sortIndices = [&](QList<int> &indices) {
@@ -452,15 +451,11 @@ void SidebarWidget::rebuildNavTree() {
                 const auto &fb = allFolders[b];
                 if (byLastModified) {
                     if (fa.effectiveTime != fb.effectiveTime) {
-                        // Exact Joplin Folder.orderByLastModified: default ASC is oldest->newest, DESC/reverse is newest->oldest;
-                        // wait: in Joplin `folders.sortOrder.reverse=false` => ASC (when field=last_note_user_updated_time, dir=ASC/DESC).
-                        // Making non-reverse show most recently updated first feels natural & matches standard UX,
-                        // while reverse flips it.
                         return reverse ? (fa.effectiveTime < fb.effectiveTime)
                                        : (fa.effectiveTime > fb.effectiveTime);
                     }
                 }
-                const int cmp = collator.compare(fa.title, fb.title);
+                const int cmp = JoplinSort::compareNatural(fa.title, fb.title, collator);
                 if (cmp != 0) {
                     return reverse ? (cmp > 0) : (cmp < 0);
                 }
@@ -476,7 +471,7 @@ void SidebarWidget::rebuildNavTree() {
             const auto &fi = allFolders[idx];
             const bool hasKids = !childrenOf.value(fi.id).isEmpty();
             const bool isExp = !m_collapsedFolders.contains(fi.id);
-            addRow("folder", fi.id, fi.title, {}, depth, true, fi.count, hasKids, isExp, false);
+            addRow("folder", fi.id, fi.title, {}, depth, fi.count > 0, fi.count, hasKids, isExp, false);
             if (hasKids && isExp) {
                 for (int childIdx : childrenOf.value(fi.id)) {
                     emitFolder(childIdx, depth + 1);
@@ -503,10 +498,13 @@ void SidebarWidget::rebuildNavTree() {
         for (const QJsonValue &v : m_tags) {
             sortedTags.append(v.toObject());
         }
-        const QCollator tagCollator = makeSidebarCollator();
+        const QCollator tagCollator = JoplinSort::makeCollator();
         std::stable_sort(sortedTags.begin(), sortedTags.end(), [&](const QJsonObject &a, const QJsonObject &b) {
-            return tagCollator.compare(a.value(QStringLiteral("title")).toString(),
-                                       b.value(QStringLiteral("title")).toString()) < 0;
+            return JoplinSort::compareNatural(
+                a.value(QStringLiteral("title")).toString(),
+                b.value(QStringLiteral("title")).toString(),
+                tagCollator
+            ) < 0;
         });
         for (const QJsonObject &t : sortedTags) {
             addRow("tag",

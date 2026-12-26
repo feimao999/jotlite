@@ -70,6 +70,8 @@ public:
     QString firstNoteId() const { return m_model->entries().isEmpty() ? QString() : m_model->entries().first().id; }
     void setSelectedNoteId(const QString &noteId);
     void setSortState(const QString &field, bool ascending);
+    void setUncompletedTodosOnTop(bool onTop);
+    bool uncompletedTodosOnTop() const { return m_uncompletedTodosOnTop; }
     void focusSearch();
     void clearSearch();
     QString searchText() const;
@@ -104,5 +106,6 @@ private:
 
     QString m_sortField = QStringLiteral("updated_at");
     bool m_sortAsc = false;
+    bool m_uncompletedTodosOnTop = true;
     bool m_isTrash = false;
 };
