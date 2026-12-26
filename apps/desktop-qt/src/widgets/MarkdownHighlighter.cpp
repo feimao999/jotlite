@@ -9,6 +9,11 @@ bool isTableDelimiterLine(const QString &line) {
     );
     return delimRe.match(line).hasMatch();
 }
+
+bool isHrLine(const QString &line) {
+    static const QRegularExpression hrRe(QStringLiteral("^\\s*([-*_]\\s*){3,}$"));
+    return hrRe.match(line).hasMatch();
+}
 } // namespace
 
 MarkdownHighlighter::MarkdownHighlighter(QTextDocument *parent) : QSyntaxHighlighter(parent) {
@@ -30,6 +35,36 @@ void MarkdownHighlighter::setMonospaceFont(const QString &customFamily) {
     rehighlight();
 }
 
+void MarkdownHighlighter::setInlineRendering(bool enabled) {
+    if (m_inlineRendering == enabled) return;
+    m_inlineRendering = enabled;
+    rehighlight();
+}
+
+void MarkdownHighlighter::setActiveBlockRange(int startBlock, int endBlock) {
+    const int oldStart = m_activeStartBlock;
+    const int oldEnd = m_activeEndBlock;
+    if (oldStart == startBlock && oldEnd == endBlock) return;
+    m_activeStartBlock = startBlock;
+    m_activeEndBlock = endBlock;
+
+    QTextDocument *doc = document();
+    if (!doc) return;
+
+    auto rehighlightRange = [this, doc](int from, int to) {
+        if (from < 0 || to < from) return;
+        const int maxB = doc->blockCount() - 1;
+        const int a = qBound(0, from, maxB);
+        const int b = qBound(0, to, maxB);
+        for (int n = a; n <= b; ++n) {
+            const QTextBlock blk = doc->findBlockByNumber(n);
+            if (blk.isValid()) rehighlightBlock(blk);
+        }
+    };
+    rehighlightRange(oldStart, oldEnd);
+    rehighlightRange(startBlock, endBlock);
+}
+
 void MarkdownHighlighter::rebuildRules() {
     m_rules.clear();
 
@@ -45,7 +80,6 @@ void MarkdownHighlighter::rebuildRules() {
                    << QStringLiteral("Courier New")
                    << QStringLiteral("monospace");
 
-    const QColor fg(m_palette.fg);
     const QColor boldFg(m_palette.isDark ? QStringLiteral("#ffffff") : QStringLiteral("#22262c"));
     const QColor accent(m_palette.accent);
     const QColor muted(m_palette.fgMuted);
@@ -55,11 +89,26 @@ void MarkdownHighlighter::rebuildRules() {
     // Exact Joplin CodeMirror leaf-green for `&nbsp;` & inline HTML tags
     const QColor htmlGreen(m_palette.isDark ? QStringLiteral("#7ec699") : QStringLiteral("#3a9158"));
 
+    // Collapsed near-zero-width hidden marker format (keeps QTextDocument plain text 100% lossless
+    // and stays above DirectWrite's minimum outline font threshold to avoid warnings).
+    m_hiddenMarkerFormat = QTextCharFormat();
+    m_hiddenMarkerFormat.setFontPointSize(0.25);
+    m_hiddenMarkerFormat.setFontLetterSpacingType(QFont::AbsoluteSpacing);
+    m_hiddenMarkerFormat.setFontLetterSpacing(-0.2);
+    m_hiddenMarkerFormat.setForeground(Qt::transparent);
+    m_hiddenMarkerFormat.setBackground(Qt::transparent);
+    m_hiddenMarkerFormat.setFontStrikeOut(false);
+    m_hiddenMarkerFormat.setFontUnderline(false);
+
+    // Hidden HR text format (painted as 2px horizontal line in MarkdownCodeEditor::paintEvent)
+    m_hiddenHrFormat = QTextCharFormat();
+    m_hiddenHrFormat.setForeground(Qt::transparent);
+
     // Table row base format (exact Joplin `.cm-tableHeader, .cm-tableRow, .cm-tableDelimiter`)
     m_tableRowFormat = QTextCharFormat();
     m_tableRowFormat.setFontFamilies(m_monoFamilies);
 
-    // Code block format (multi-line state == 1)
+    // Code block format (multi-line state bit 1)
     m_codeBlockFormat = QTextCharFormat();
     m_codeBlockFormat.setFontFamilies(m_monoFamilies);
     m_codeBlockFormat.setBackground(codeBg);
@@ -198,6 +247,11 @@ void MarkdownHighlighter::mergeFormatRange(int start, int count, const QTextChar
     }
 }
 
+void MarkdownHighlighter::hideRange(int start, int count) {
+    if (count <= 0) return;
+    setFormat(start, count, m_hiddenMarkerFormat);
+}
+
 bool MarkdownHighlighter::isTableLine(const QString &text) const {
     const QString trimmed = text.trimmed();
     if (trimmed.isEmpty()) return false;
@@ -208,7 +262,8 @@ bool MarkdownHighlighter::isTableLine(const QString &text) const {
         if (next.isValid() && isTableDelimiterLine(next.text())) {
             return true;
         }
-        if (previousBlockState() == 2) {
+        const int prev = previousBlockState();
+        if (prev > 0 && (prev & StateTableRow)) {
             return true;
         }
     }
@@ -216,23 +271,40 @@ bool MarkdownHighlighter::isTableLine(const QString &text) const {
 }
 
 void MarkdownHighlighter::highlightBlock(const QString &text) {
-    const bool inCodeBlock = (previousBlockState() == 1);
+    const int prevState = previousBlockState();
+    const bool inCodeBlock = (prevState > 0) && (prevState & StateCodeBlock);
     const bool isFence = text.trimmed().startsWith(QStringLiteral("```"));
 
     if (isFence) {
         setFormat(0, static_cast<int>(text.length()), m_fenceFormat);
-        setCurrentBlockState(inCodeBlock ? 0 : 1);
+        setCurrentBlockState(inCodeBlock ? 0 : StateCodeBlock);
         return;
     }
 
     if (inCodeBlock) {
         setFormat(0, static_cast<int>(text.length()), m_codeBlockFormat);
-        setCurrentBlockState(1);
+        setCurrentBlockState(StateCodeBlock);
         return;
     }
 
+    const int blockNum = currentBlock().blockNumber();
+    const bool isActiveLine = (blockNum >= m_activeStartBlock && blockNum <= m_activeEndBlock);
+    const bool hideMarkup = m_inlineRendering && !isActiveLine;
+
     const bool tableRow = isTableLine(text);
-    setCurrentBlockState(tableRow ? 2 : 0);
+
+    // Exact Joplin `replaceDividers.ts`: non-cursor HR lines (`---`, `* * *`, `___`)
+    // render as a crisp 2px divider painted in MarkdownCodeEditor::paintEvent.
+    if (!tableRow && isHrLine(text)) {
+        if (hideMarkup) {
+            setFormat(0, static_cast<int>(text.length()), m_hiddenHrFormat);
+            setCurrentBlockState(StateHiddenHr);
+            return;
+        }
+        setCurrentBlockState(0);
+    } else {
+        setCurrentBlockState(tableRow ? StateTableRow : 0);
+    }
 
     // Apply `.cm-jn-monospace` ONLY to GFM table rows (prose stays clean Roboto + Microsoft YaHei!)
     if (tableRow) {
@@ -244,6 +316,62 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
         while (it.hasNext()) {
             const auto m = it.next();
             mergeFormatRange(static_cast<int>(m.capturedStart()), static_cast<int>(m.capturedLength()), rule.format);
+        }
+    }
+
+    // Exact Joplin `editor.inlineRendering` (`replaceFormatCharacters.ts`):
+    // Visually hide formatting markers on all lines that don't include the cursor!
+    if (hideMarkup) {
+        // Heading markers `^#{1,6}\s+` (when followed by heading text)
+        static const QRegularExpression headMarkRe(QStringLiteral("^(#{1,6}\\s+)\\S"));
+        if (auto hm = headMarkRe.match(text); hm.hasMatch()) {
+            hideRange(static_cast<int>(hm.capturedStart(1)), static_cast<int>(hm.capturedLength(1)));
+        }
+
+        // Blockquote marker `^>\s`
+        static const QRegularExpression quoteMarkRe(QStringLiteral("^(>\\s?)\\S"));
+        if (auto qm = quoteMarkRe.match(text); qm.hasMatch()) {
+            hideRange(static_cast<int>(qm.capturedStart(1)), static_cast<int>(qm.capturedLength(1)));
+        }
+
+        // Paired 2-char markers: **bold**, __bold__, ==highlight==, ~~strike~~, ++underline++
+        static const QRegularExpression pair2Re(
+            QStringLiteral("(\\*\\*|__|==|~~|\\+\\+)([^\\n]+?)\\1")
+        );
+        auto p2 = pair2Re.globalMatch(text);
+        while (p2.hasNext()) {
+            const auto m = p2.next();
+            const int s = static_cast<int>(m.capturedStart());
+            const int e = static_cast<int>(m.capturedEnd());
+            if (e - s > 4) {
+                hideRange(s, 2);
+                hideRange(e - 2, 2);
+            }
+        }
+
+        // Paired 1-char markers: *italic* and `inline code`
+        static const QRegularExpression italicRe(QStringLiteral("(?<!\\*)\\*([^*\\n]+)\\*(?!\\*)"));
+        auto itM = italicRe.globalMatch(text);
+        while (itM.hasNext()) {
+            const auto m = itM.next();
+            const int s = static_cast<int>(m.capturedStart());
+            const int e = static_cast<int>(m.capturedEnd());
+            if (e - s > 2) {
+                hideRange(s, 1);
+                hideRange(e - 1, 1);
+            }
+        }
+
+        static const QRegularExpression codeRe(QStringLiteral("`([^`\\n]+)`"));
+        auto cM = codeRe.globalMatch(text);
+        while (cM.hasNext()) {
+            const auto m = cM.next();
+            const int s = static_cast<int>(m.capturedStart());
+            const int e = static_cast<int>(m.capturedEnd());
+            if (e - s > 2) {
+                hideRange(s, 1);
+                hideRange(e - 1, 1);
+            }
         }
     }
 }

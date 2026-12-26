@@ -16,7 +16,8 @@ struct ThemePalette {
     QString bgSidebarActive;  // Joplin selectedColor2
     QString bgInput;          // Input fill
     QString bgHover;          // Hover surface (Scheme 3 hover dim)
-    QString bgSelected;       // Joplin selectedColor (NoteList active row)
+    QString bgSelected;       // Joplin selectedColor (NoteList active row unfocused)
+    QString bgSelectedFocused;// Joplin backgroundColorHover3 (NoteList active row focused, #cbdaf1 in Light)
     QString bgCode;           // Joplin codeBackgroundColor
     QString borderCode;       // Joplin codeBorderColor
     QString fg;               // Joplin Scheme 1: color

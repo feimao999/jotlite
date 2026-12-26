@@ -130,6 +130,8 @@ pub struct AppSettings {
     pub editor_auto_matching_braces: bool,
     #[serde(default = "default_true")]
     pub editor_highlight_active_line: bool,
+    #[serde(default = "default_true")]
+    pub editor_inline_rendering: bool,
     #[serde(default)]
     pub editor_spellcheck: bool,
     #[serde(default = "default_true")]
@@ -311,6 +313,7 @@ impl Default for AppSettings {
             editor_max_width: 0,
             editor_auto_matching_braces: true,
             editor_highlight_active_line: true,
+            editor_inline_rendering: true,
             editor_spellcheck: false,
             editor_word_wrap: true,
             editor_line_numbers: false,

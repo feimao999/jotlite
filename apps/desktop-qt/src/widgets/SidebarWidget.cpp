@@ -36,10 +36,10 @@ public:
     ThemePalette palette = ThemeManager::paletteFor(QStringLiteral("light"));
 
     static QRect plusButtonRect(const QRect &rowRect) {
-        return QRect(rowRect.right() - 26, rowRect.top() + 2, 22, 22);
+        return QRect(rowRect.right() - 28, rowRect.top() + (rowRect.height() - 24) / 2, 24, 24);
     }
     static QRect collapseAllButtonRect(const QRect &rowRect) {
-        return QRect(rowRect.right() - 50, rowRect.top() + 2, 22, 22);
+        return QRect(rowRect.right() - 54, rowRect.top() + (rowRect.height() - 24) / 2, 24, 24);
     }
 
     QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &index) const override {
@@ -47,7 +47,10 @@ public:
         if (kind == QStringLiteral("spacer")) {
             return QSize(160, 8);
         }
-        return QSize(160, 29);
+        if (kind == QStringLiteral("header_notebooks")) {
+            return QSize(160, 36);
+        }
+        return QSize(160, 30);
     }
 
     void paint(QPainter *p, const QStyleOptionViewItem &opt, const QModelIndex &index) const override {
@@ -115,14 +118,15 @@ public:
                            : (kind == QStringLiteral("conflicts")) ? QColor(palette.warning)
                                                                    : QColor(palette.fgSidebarMuted);
             if (selected) iconCol = QColor(palette.fgSidebar);
-            const QIcon ic = IconProvider::icon(iconName, iconCol, 13);
-            ic.paint(p, QRect(x, r.top() + (r.height() - 13) / 2, 13, 13));
-            x += 20;
+            const int iconSz = (kind == QStringLiteral("header_notebooks")) ? 15 : 13;
+            const QIcon ic = IconProvider::icon(iconName, iconCol, iconSz);
+            ic.paint(p, QRect(x, r.top() + (r.height() - iconSz) / 2, iconSz, iconSz));
+            x += (iconSz + 7);
         }
 
         // Title text
         QFont f = opt.font;
-        f.setPixelSize(13);
+        f.setPixelSize((kind == QStringLiteral("header_notebooks")) ? 14 : 13);
         f.setWeight(isHeader ? QFont::Bold : QFont::Normal);
         p->setFont(f);
 
@@ -158,13 +162,13 @@ public:
         // Right-side Joplin Notebooks actions: [collapse-all] and [+]
         if (hasCollapseAll) {
             const QRect cr = collapseAllButtonRect(r);
-            const QIcon colIc = IconProvider::icon(QStringLiteral("collapse-all"), QColor(palette.fgSidebar), 13);
-            colIc.paint(p, QRect(cr.left() + 4, cr.top() + 4, 13, 13));
+            const QIcon colIc = IconProvider::icon(QStringLiteral("collapse-all"), QColor(palette.fgSidebar), 15);
+            colIc.paint(p, QRect(cr.left() + (cr.width() - 15) / 2, cr.top() + (cr.height() - 15) / 2, 15, 15));
         }
         if (hasPlus) {
             const QRect pr = plusButtonRect(r);
-            const QIcon plusIc = IconProvider::icon(QStringLiteral("plus-bold"), QColor(palette.fgSidebar), 12);
-            plusIc.paint(p, QRect(pr.left() + 5, pr.top() + 5, 12, 12));
+            const QIcon plusIc = IconProvider::icon(QStringLiteral("plus-bold"), QColor(palette.fgSidebar), 14);
+            plusIc.paint(p, QRect(pr.left() + (pr.width() - 14) / 2, pr.top() + (pr.height() - 14) / 2, 14, 14));
         }
 
         p->restore();
@@ -222,7 +226,7 @@ SidebarWidget::SidebarWidget(QWidget *parent) : QWidget(parent) {
     m_palette = ThemeManager::paletteFor(QStringLiteral("light"));
 
     auto *root = new QVBoxLayout(this);
-    root->setContentsMargins(0, 6, 0, 8);
+    root->setContentsMargins(0, 4, 0, 8);
     root->setSpacing(0);
 
     // Single unified scrollable list matching exact Joplin Desktop order

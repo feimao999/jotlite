@@ -1,35 +1,62 @@
 #include "MarkdownCodeEditor.h"
 
+#include <QAbstractTextDocumentLayout>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QKeyEvent>
 #include <QMimeData>
+#include <QPaintEvent>
+#include <QPainter>
 #include <QRegularExpression>
+#include <QScrollBar>
 #include <QTextBlock>
 #include <QUrl>
 
 #include "MarkdownHighlighter.h"
 
-MarkdownCodeEditor::MarkdownCodeEditor(QWidget *parent) : QPlainTextEdit(parent) {
+MarkdownCodeEditor::MarkdownCodeEditor(QWidget *parent) : QTextEdit(parent) {
+    m_palette = ThemeManager::paletteFor(QStringLiteral("light"));
+    setAcceptRichText(false);
     setAcceptDrops(true);
     setTabStopDistance(28.0);
     setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-    document()->setDocumentMargin(14);
+    document()->setDocumentMargin(15);
     m_highlighter = new MarkdownHighlighter(document());
     setEditorFont(QString(), 15);
+
+    connect(this, &QTextEdit::cursorPositionChanged, this, &MarkdownCodeEditor::updateActiveCursorBlocks);
+    connect(this, &QTextEdit::selectionChanged, this, &MarkdownCodeEditor::updateActiveCursorBlocks);
+    connect(document(), &QTextDocument::contentsChanged, this, [this]() {
+        if (!m_applyingFormat) {
+            applyLineSpacing();
+        }
+    });
 }
 
 void MarkdownCodeEditor::setTheme(const ThemePalette &palette) {
+    m_palette = palette;
     m_highlighter->setTheme(palette);
+    viewport()->update();
 }
 
 void MarkdownCodeEditor::setEditorFont(const QString &fontFamily, int fontSizePx) {
+    m_fontSizePx = qBound(10, fontSizePx, 28);
     // Exact Joplin CodeMirror: prose uses Roboto + Microsoft YaHei sans-serif;
     // MarkdownHighlighter selectively applies Consolas + NSimSun monospace to tables & code only.
-    const QFont f = ThemeManager::editorFont(QString(), fontSizePx);
+    const QFont f = ThemeManager::editorFont(QString(), m_fontSizePx);
     setFont(f);
     document()->setDefaultFont(f);
     m_highlighter->setMonospaceFont(fontFamily);
+    applyLineSpacing();
+}
+
+void MarkdownCodeEditor::setInlineRenderingEnabled(bool enabled) {
+    m_highlighter->setInlineRendering(enabled);
+    viewport()->update();
+}
+
+bool MarkdownCodeEditor::isInlineRenderingEnabled() const {
+    return m_highlighter->inlineRendering();
 }
 
 void MarkdownCodeEditor::setMarkdownQuietly(const QString &markdown) {
@@ -37,23 +64,79 @@ void MarkdownCodeEditor::setMarkdownQuietly(const QString &markdown) {
         return;
     }
     const QSignalBlocker blocker(this);
+    m_applyingFormat = true;
     setPlainText(markdown);
+    m_applyingFormat = false;
     applyLineSpacing();
     QTextCursor top(document());
     top.movePosition(QTextCursor::Start);
     setTextCursor(top);
+    m_highlighter->setActiveBlockRange(0, 0);
     document()->setModified(false);
+    viewport()->update();
 }
 
 void MarkdownCodeEditor::applyLineSpacing() {
+    if (m_applyingFormat) return;
+    m_applyingFormat = true;
     const QSignalBlocker blocker(this);
+    const QSignalBlocker docBlocker(document());
     const bool wasMod = document()->isModified();
+
+    // Exact Joplin CodeMirror effective line height (~24.15px at 15px font -> aligns both 第九课 and Audit)
+    const qreal exactLinePx = static_cast<qreal>(m_fontSizePx) * 1.61;
     QTextCursor c(document());
     c.select(QTextCursor::Document);
     QTextBlockFormat bf;
-    bf.setLineHeight(155.0, QTextBlockFormat::ProportionalHeight);
+    bf.setLineHeight(exactLinePx, QTextBlockFormat::FixedHeight);
     c.mergeBlockFormat(bf);
+
     document()->setModified(wasMod);
+    m_applyingFormat = false;
+}
+
+void MarkdownCodeEditor::updateActiveCursorBlocks() {
+    const QTextCursor c = textCursor();
+    const int startB = document()->findBlock(c.selectionStart()).blockNumber();
+    const int endB = document()->findBlock(c.selectionEnd()).blockNumber();
+    m_highlighter->setActiveBlockRange(qMin(startB, endB), qMax(startB, endB));
+    viewport()->update();
+}
+
+void MarkdownCodeEditor::paintEvent(QPaintEvent *event) {
+    QTextEdit::paintEvent(event);
+
+    if (!m_highlighter->inlineRendering()) {
+        return;
+    }
+
+    // Paint exact Joplin CodeMirror 2px horizontal dividers for non-cursor HR lines (`---` / `* * *`)
+    auto *layout = document()->documentLayout();
+    if (!layout) return;
+
+    QPainter p(viewport());
+    const qreal scrollY = verticalScrollBar()->value();
+    const qreal scrollX = horizontalScrollBar()->value();
+    const qreal margin = document()->documentMargin();
+    const qreal leftX = margin - scrollX;
+    const qreal rightX = viewport()->width() - margin;
+    const int vpH = viewport()->height();
+
+    const QColor hrColor(m_palette.border);
+    p.setPen(Qt::NoPen);
+    p.setBrush(hrColor);
+
+    for (QTextBlock blk = document()->begin(); blk.isValid(); blk = blk.next()) {
+        const int st = blk.userState();
+        if (st > 0 && (st & MarkdownHighlighter::StateHiddenHr)) {
+            const QRectF br = layout->blockBoundingRect(blk);
+            const qreal yTop = br.top() - scrollY;
+            if (yTop > vpH) break;
+            if (yTop + br.height() < 0) continue;
+            const qreal lineY = yTop + br.height() * 0.5 - 1.0;
+            p.drawRect(QRectF(leftX, lineY, qMax<qreal>(10.0, rightX - leftX), 2.0));
+        }
+    }
 }
 
 void MarkdownCodeEditor::wrapSelection(const QString &prefix, const QString &suffix, const QString &placeholder) {
@@ -262,7 +345,7 @@ void MarkdownCodeEditor::keyPressEvent(QKeyEvent *event) {
                 c.movePosition(QTextCursor::StartOfBlock, QTextCursor::KeepAnchor);
                 c.removeSelectedText();
             } else {
-                QPlainTextEdit::keyPressEvent(event);
+                QTextEdit::keyPressEvent(event);
                 textCursor().insertText(m.captured(1) + QStringLiteral("[ ] "));
             }
             return;
@@ -273,7 +356,7 @@ void MarkdownCodeEditor::keyPressEvent(QKeyEvent *event) {
                 c.movePosition(QTextCursor::StartOfBlock, QTextCursor::KeepAnchor);
                 c.removeSelectedText();
             } else {
-                QPlainTextEdit::keyPressEvent(event);
+                QTextEdit::keyPressEvent(event);
                 textCursor().insertText(m.captured(1));
             }
             return;
@@ -284,7 +367,7 @@ void MarkdownCodeEditor::keyPressEvent(QKeyEvent *event) {
                 c.movePosition(QTextCursor::StartOfBlock, QTextCursor::KeepAnchor);
                 c.removeSelectedText();
             } else {
-                QPlainTextEdit::keyPressEvent(event);
+                QTextEdit::keyPressEvent(event);
                 const int nextNum = m.captured(2).toInt() + 1;
                 textCursor().insertText(m.captured(1) + QString::number(nextNum) + m.captured(3));
             }
@@ -298,7 +381,7 @@ void MarkdownCodeEditor::keyPressEvent(QKeyEvent *event) {
         return;
     }
 
-    QPlainTextEdit::keyPressEvent(event);
+    QTextEdit::keyPressEvent(event);
 }
 
 void MarkdownCodeEditor::insertFromMimeData(const QMimeData *source) {
@@ -319,7 +402,12 @@ void MarkdownCodeEditor::insertFromMimeData(const QMimeData *source) {
             return;
         }
     }
-    QPlainTextEdit::insertFromMimeData(source);
+    // Always insert plain text (never paste external rich HTML into Markdown source!)
+    if (source && source->hasText()) {
+        textCursor().insertText(source->text());
+        return;
+    }
+    QTextEdit::insertFromMimeData(source);
 }
 
 void MarkdownCodeEditor::dragEnterEvent(QDragEnterEvent *event) {
@@ -327,7 +415,7 @@ void MarkdownCodeEditor::dragEnterEvent(QDragEnterEvent *event) {
         event->acceptProposedAction();
         return;
     }
-    QPlainTextEdit::dragEnterEvent(event);
+    QTextEdit::dragEnterEvent(event);
 }
 
 void MarkdownCodeEditor::dropEvent(QDropEvent *event) {
@@ -342,5 +430,5 @@ void MarkdownCodeEditor::dropEvent(QDropEvent *event) {
             return;
         }
     }
-    QPlainTextEdit::dropEvent(event);
+    QTextEdit::dropEvent(event);
 }

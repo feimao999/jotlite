@@ -25,7 +25,7 @@ QIcon makeColorSwatchIcon(const QColor &color) {
 EditorToolbar::EditorToolbar(QWidget *parent) : QWidget(parent) {
     setObjectName(QStringLiteral("EditorToolbar"));
     setAttribute(Qt::WA_StyledBackground, true);
-    setFixedHeight(32);
+    setFixedHeight(36);
     m_palette = ThemeManager::paletteFor(QStringLiteral("light"));
 
     auto *root = new QHBoxLayout(this);
@@ -160,6 +160,7 @@ EditorToolbar::EditorToolbar(QWidget *parent) : QWidget(parent) {
     addSimpleTo(m_mdItems, "quote", "quote", L("引用", "Blockquote"));
     addSimpleTo(m_mdItems, "table", "table", L("表格", "Table"));
     addSimpleTo(m_mdItems, "dateTime", "calendar", L("插入日期时间", "Insert date & time"));
+    addSimpleTo(m_mdItems, "highlight", "highlight", L("高亮 (==文本==)", "Highlight"));
 
     // =========================================================================
     // Mode 2: Authentic Joplin WYSIWYG Rich Text Toolbar (TinyMCE.tsx)

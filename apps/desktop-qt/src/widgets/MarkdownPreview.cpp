@@ -11,7 +11,7 @@ MarkdownPreview::MarkdownPreview(JotClient *client, QWidget *parent)
     : QTextBrowser(parent), m_client(client) {
     m_palette = ThemeManager::paletteFor(QStringLiteral("light"));
     m_doc = new JotTextDocument(client, this);
-    m_doc->setDocumentMargin(14);
+    m_doc->setDocumentMargin(15);
     setDocument(m_doc);
     setOpenLinks(false);
     setOpenExternalLinks(false);

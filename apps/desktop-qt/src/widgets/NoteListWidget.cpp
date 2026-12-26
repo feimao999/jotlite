@@ -69,7 +69,7 @@ public:
 
     static QRect checkboxRectFor(const QRect &itemRect) {
         const int sz = 12;
-        return QRect(itemRect.left() + 15, itemRect.top() + (itemRect.height() - sz) / 2, sz, sz);
+        return QRect(itemRect.left() + 18, itemRect.top() + (itemRect.height() - sz) / 2, sz, sz);
     }
 
     QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &index) const override {
@@ -89,7 +89,8 @@ public:
         const bool hovered = opt.state & QStyle::State_MouseOver;
 
         if (selected) {
-            p->fillRect(r, QColor(palette.bgSelected));
+            const bool hasFocus = opt.widget && opt.widget->hasFocus() && (opt.state & QStyle::State_Active);
+            p->fillRect(r, QColor(hasFocus ? palette.bgSelectedFocused : palette.bgSelected));
         } else if (hovered) {
             p->fillRect(r, QColor(palette.bgHover));
         } else {
@@ -109,31 +110,31 @@ public:
         const QString excerpt = index.data(NoteListModel::ExcerptRole).toString();
         const qint64 ts = index.data(NoteListModel::UpdatedAtRole).toLongLong();
 
-        int textLeft = r.left() + 15;
+        int textLeft = r.left() + 18;
         if (isTodo) {
             const QRect cb = checkboxRectFor(r);
             textLeft = cb.right() + 10;
 
             const QColor uncheckedBorder = palette.isDark ? QColor(QStringLiteral("#7d8590"))
-                                                          : QColor(QStringLiteral("#8e95a0"));
+                                                          : QColor(QStringLiteral("#767676"));
             const QColor checkedBlue = palette.isDark ? QColor(palette.accent)
-                                                      : QColor(QStringLiteral("#2b63d9"));
+                                                      : QColor(QStringLiteral("#0078d7"));
             p->setPen(QPen(completed ? checkedBlue : uncheckedBorder, 1.1));
             p->setBrush(completed ? checkedBlue : QColor(palette.bg));
             p->drawRoundedRect(QRectF(cb).adjusted(0.5, 0.5, -0.5, -0.5), 2.0, 2.0);
 
             if (completed) {
-                QPen tickPen(QColor(palette.accentFg), 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
+                QPen tickPen(QColor(palette.accentFg), 1.45, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin);
                 p->setPen(tickPen);
                 p->drawLine(QPointF(cb.left() + 2.8, cb.top() + 6.0), QPointF(cb.left() + 5.1, cb.top() + 8.5));
                 p->drawLine(QPointF(cb.left() + 5.1, cb.top() + 8.5), QPointF(cb.left() + 9.4, cb.top() + 3.4));
             }
         }
 
-        // Exact Joplin defaultListRenderer.ts: 13px title, NO strikethrough on completed todos,
-        // completed items use `opacity: 0.5`!
+        // Exact Joplin defaultListRenderer.ts: 12px title, NO strikethrough on completed todos,
+        // completed items use `opacity: 0.5`, and clean right-edge overflow clip (no `...`)!
         QFont titleFont = opt.font;
-        titleFont.setPixelSize(13);
+        titleFont.setPixelSize(12);
         titleFont.setWeight(QFont::Normal);
         p->setFont(titleFont);
         QColor textCol(palette.fg);
@@ -142,7 +143,7 @@ public:
         }
         p->setPen(textCol);
 
-        int rightLimit = r.right() - 10;
+        int rightLimit = r.right() - 4;
         if (isConflict) {
             const QRect badge(rightLimit - 36, r.top() + 8, 36, 17);
             p->setPen(Qt::NoPen);
@@ -159,9 +160,11 @@ public:
         }
 
         if (compact && !isSearch) {
-            const QRect titleRect(textLeft, r.top(), rightLimit - textLeft, r.height());
-            const QString elided = p->fontMetrics().elidedText(title, Qt::ElideRight, titleRect.width());
-            p->drawText(titleRect, Qt::AlignVCenter | Qt::AlignLeft, elided);
+            const QRect titleRect(textLeft, r.top(), qMax(10, rightLimit - textLeft), r.height());
+            p->save();
+            p->setClipRect(titleRect);
+            p->drawText(titleRect, Qt::AlignVCenter | Qt::AlignLeft | Qt::TextSingleLine, title);
+            p->restore();
         } else {
             const QRect titleRect(textLeft, r.top() + 6, rightLimit - textLeft, 18);
             const QString elided = p->fontMetrics().elidedText(title, Qt::ElideRight, titleRect.width());
@@ -222,11 +225,11 @@ NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
     root->setContentsMargins(0, 0, 0, 0);
     root->setSpacing(0);
 
-    // Exact Joplin NoteListControls (padding 10/7px, gap 6px, 25px controls)
+    // Exact Joplin NoteListControls (measured: 11px top / 10px bottom pad, 7px gap, 27px buttons, 26px search)
     auto *header = new QWidget(this);
     auto *headerLayout = new QVBoxLayout(header);
-    headerLayout->setContentsMargins(10, 7, 10, 6);
-    headerLayout->setSpacing(6);
+    headerLayout->setContentsMargins(10, 11, 10, 10);
+    headerLayout->setSpacing(7);
 
     auto *btnRow = new QHBoxLayout();
     btnRow->setSpacing(8);
@@ -263,8 +266,8 @@ NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
 
     m_sortFieldBtn = new QToolButton(this);
     m_sortFieldBtn->setObjectName(QStringLiteral("SortFieldBtn"));
-    m_sortFieldBtn->setFixedSize(25, 25);
-    m_sortFieldBtn->setIconSize(QSize(14, 14));
+    m_sortFieldBtn->setFixedSize(27, 26);
+    m_sortFieldBtn->setIconSize(QSize(15, 15));
     m_sortFieldBtn->setCursor(Qt::PointingHandCursor);
     connect(m_sortFieldBtn, &QToolButton::clicked, this, [this]() {
         if (m_sortField == QStringLiteral("updated_at")) {
@@ -280,8 +283,8 @@ NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
 
     m_sortOrderBtn = new QToolButton(this);
     m_sortOrderBtn->setObjectName(QStringLiteral("SortOrderBtn"));
-    m_sortOrderBtn->setFixedSize(20, 25);
-    m_sortOrderBtn->setIconSize(QSize(13, 13));
+    m_sortOrderBtn->setFixedSize(21, 26);
+    m_sortOrderBtn->setIconSize(QSize(14, 14));
     m_sortOrderBtn->setCursor(Qt::PointingHandCursor);
     connect(m_sortOrderBtn, &QToolButton::clicked, this, [this]() {
         m_sortAsc = !m_sortAsc;
@@ -480,7 +483,7 @@ void NoteListWidget::updateSortButtons() {
         m_sortFieldBtn->setIcon(IconProvider::icon(QStringLiteral("sort-created"), m_palette.accent, 13));
         m_sortFieldBtn->setToolTip(L("排序：创建时间", "Sort: Created"));
     } else if (m_sortField == QStringLiteral("title")) {
-        m_sortFieldBtn->setIcon(IconProvider::icon(QStringLiteral("sort-title"), m_palette.accent, 13));
+        m_sortFieldBtn->setIcon(IconProvider::icon(QStringLiteral("sort-title"), m_palette.accent, 15));
         m_sortFieldBtn->setToolTip(L("排序：标题", "Sort: Title"));
     } else {
         m_sortFieldBtn->setIcon(IconProvider::icon(QStringLiteral("sort-updated"), m_palette.accent, 13));

@@ -14,6 +14,7 @@
 #include "dialogs/SettingsDialog.h"
 #include "platform/SingleInstanceGuard.h"
 #include "widgets/JotTextDocument.h"
+#include "widgets/MarkdownCodeEditor.h"
 #include "widgets/MarkdownHighlighter.h"
 #include "widgets/NoteListWidget.h"
 #include "widgets/SidebarWidget.h"
@@ -29,9 +30,12 @@ private slots:
             QVERIFY(!p.fg.isEmpty());
             const QString qss = ThemeManager::buildAppStyleSheet(p, 13);
             QVERIFY(qss.contains(QStringLiteral("QMainWindow")));
-            const QString docCss = ThemeManager::buildDocumentCss(p, 14);
+            const QString docCss = ThemeManager::buildDocumentCss(p, 15);
             QVERIFY(docCss.contains(QStringLiteral("blockquote")));
+            QVERIFY(docCss.contains(QStringLiteral("line-height: 24px;")));
+            QVERIFY(docCss.contains(QStringLiteral("line-height: 20px;")));
         }
+        QCOMPARE(ThemeManager::paletteFor(QStringLiteral("light")).bgSelectedFocused, QStringLiteral("#cbdaf1"));
     }
 
     void testSingleInstanceGuardBlocksDuplicateAndWakesPrimary() {
@@ -202,6 +206,38 @@ private slots:
             }
         }
         QVERIFY2(tableHasMono, "GFM table rows must use Consolas/NSimSun monospace like Joplin!");
+
+        // 6. Joplin `editor.inlineRendering`: hides ** / == / --- on non-cursor lines, reveals on cursor line,
+        //    and preserves 100% raw Markdown in toPlainText()!
+        MarkdownCodeEditor ed;
+        ed.setEditorFont(QString(), 15);
+        const QString inlineSample = QStringLiteral("**audit work paper**\n\n==basis audit opinion==\n\n---\n\n**system audit team**");
+        ed.setInlineRenderingEnabled(true);
+        ed.setMarkdownQuietly(inlineSample);
+        QCOMPARE(ed.toPlainText(), inlineSample); // 100% lossless raw text!
+        // Cursor is at block 0 (`**audit work paper**`): block 0 must NOT hide `**`, block 2 (`==...==`) MUST hide `==`,
+        // block 4 (`---`) MUST have StateHiddenHr flag, block 6 (`**system audit team**`) MUST hide `**`!
+        const QTextBlock b0 = ed.document()->findBlockByNumber(0);
+        const QTextBlock b2 = ed.document()->findBlockByNumber(2);
+        const QTextBlock b4 = ed.document()->findBlockByNumber(4);
+        const QTextBlock b6 = ed.document()->findBlockByNumber(6);
+        auto hasHiddenFmt = [](const QTextBlock &blk) {
+            for (const auto &fr : blk.layout()->formats()) {
+                if (fr.format.fontPointSize() > 0.0 && fr.format.fontPointSize() < 0.5) return true;
+            }
+            return false;
+        };
+        QVERIFY2(!hasHiddenFmt(b0), "Active cursor line must show raw ** syntax!");
+        QVERIFY2(hasHiddenFmt(b2), "Non-cursor ==highlight== line must hide == markers!");
+        QVERIFY2((b4.userState() & MarkdownHighlighter::StateHiddenHr) != 0, "Non-cursor --- line must render as divider!");
+        QVERIFY2(hasHiddenFmt(b6), "Non-cursor **bold** line must hide ** markers!");
+
+        // Toggle OFF: all hidden markers & HR divider flags disappear immediately
+        ed.setInlineRenderingEnabled(false);
+        QVERIFY(!hasHiddenFmt(b2));
+        QVERIFY((b4.userState() & MarkdownHighlighter::StateHiddenHr) == 0);
+        QVERIFY(!hasHiddenFmt(b6));
+        QCOMPARE(ed.toPlainText(), inlineSample);
     }
 
     void testJotClientWysiwygRoundtripAndOptionalScreenshots() {
@@ -399,6 +435,11 @@ private slots:
             }
             QTest::qWait(120);
             dlg.grab().save(QDir(shotDir).filePath(QStringLiteral("qt_v2_settings_sync.png")));
+            if (auto *list = dlg.findChild<QListWidget *>()) {
+                list->setCurrentRow(5); // Editor tab (verifies Joplin inline rendering switch)
+            }
+            QTest::qWait(120);
+            dlg.grab().save(QDir(shotDir).filePath(QStringLiteral("qt_v2_settings_editor.png")));
             dlg.close();
         }
         win.close();

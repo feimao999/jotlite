@@ -121,6 +121,7 @@ private:
 
     // Editor
     QComboBox *m_defaultModeCombo = nullptr;
+    QCheckBox *m_inlineRenderingCheck = nullptr;
 
     // Encryption
     QLabel *m_e2eeStatusLabel = nullptr;

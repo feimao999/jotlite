@@ -268,7 +268,7 @@ void SettingsDialog::buildPages() {
     addTab("palette", L("外观", "Appearance"), L("切换 8 套 Joplin 官方配色主题、编辑器字号与自定义样式", "Choose from 8 Joplin themes, font sizes, and custom styles"), buildAppearancePage());
     addTab("all-notes", L("笔记", "Note"), L("笔记列表密度、默认排序、图片压缩与回收站保留策略", "Note list density, sorting, image resizing, and trash retention"), buildNotePage());
     addTab("markdown", QStringLiteral("Markdown"), L("按需开启或关闭 14 项 Joplin 兼容 Markdown 渲染扩展", "Toggle 14 Joplin-compatible Markdown rendering extensions"), buildMarkdownPage());
-    addTab("edit", L("编辑器", "Editor"), L("配置默认打开的编辑视图模式", "Configure default editor layout mode"), buildEditorPage());
+    addTab("edit", L("编辑器", "Editor"), L("配置默认编辑布局与 Markdown 编辑器行内渲染行为", "Configure default editor layout and Markdown editor inline rendering"), buildEditorPage());
     addTab("lock", L("加密 (E2EE)", "Encryption"), L("端到端加密（Argon2id + AES-256-GCM）保护你的同步笔记", "End-to-end encryption for synced notes and attachments"), buildEncryptionPage());
     addTab("history", L("笔记历史", "Note History"), L("自动保存历史修订快照，防止误改丢失内容", "Automatic revision snapshots and retention days"), buildHistoryPage());
     addTab("sidebar", L("应用程序", "Application"), L("系统托盘常驻、最小化启动与全局唤出快捷键", "System tray icon, start minimized, and global show/hide hotkey"), buildApplicationPage());
@@ -626,6 +626,20 @@ QWidget *SettingsDialog::buildEditorPage() {
     m_defaultModeCombo->addItem(L("仅预览", "Preview Only"), QStringLiteral("preview"));
     m_defaultModeCombo->addItem(L("所见即所得富文本 (WYSIWYG)", "Rich Text (WYSIWYG)"), QStringLiteral("wysiwyg"));
     addField(c1, L("启动时默认布局", "Default layout"), m_defaultModeCombo);
+
+    QVBoxLayout *c2 = nullptr;
+    root->addWidget(makeCard(L("Markdown 编辑器", "Markdown Editor"), &c2, w));
+
+    m_inlineRenderingCheck = new QCheckBox(L("Markdown 编辑器：在编辑器中渲染标记", "Markdown editor: Render markup in editor"), w);
+    c2->addWidget(m_inlineRenderingCheck);
+    auto *inlineHint = new QLabel(
+        L("在未放置光标的所有行上渲染 Markdown 标记（自动隐藏 **、==、# 等符号并将 --- 显示为水平分割线）；光标移入该行时还原源码。",
+          "Renders markup on all lines that don't include the cursor."),
+        w
+    );
+    inlineHint->setObjectName(QStringLiteral("SettingsFieldHint"));
+    inlineHint->setWordWrap(true);
+    c2->addWidget(inlineHint);
     return w;
 }
 
@@ -935,7 +949,7 @@ void SettingsDialog::loadFromDraft() {
 
     setCombo(m_themeCombo, m_draft.value(QStringLiteral("theme")).toString(QStringLiteral("light")));
     setCombo(m_preferredDarkCombo, m_draft.value(QStringLiteral("preferred_dark_theme")).toString(QStringLiteral("dark")));
-    m_fontSizeSpin->setValue(m_draft.value(QStringLiteral("editor_font_size")).toInt(14));
+    m_fontSizeSpin->setValue(m_draft.value(QStringLiteral("editor_font_size")).toInt(15));
     m_editorFontEdit->setText(m_draft.value(QStringLiteral("editor_monospace_font")).toString());
 
     setCombo(m_densityCombo, m_draft.value(QStringLiteral("note_list_density")).toString(QStringLiteral("compact")));
@@ -951,6 +965,7 @@ void SettingsDialog::loadFromDraft() {
     }
 
     setCombo(m_defaultModeCombo, m_draft.value(QStringLiteral("default_editor_mode")).toString(QStringLiteral("split")));
+    m_inlineRenderingCheck->setChecked(m_draft.value(QStringLiteral("editor_inline_rendering")).toBool(true));
     m_revEnabledCheck->setChecked(m_draft.value(QStringLiteral("revision_enabled")).toBool(true));
     m_revTtlSpin->setValue(m_draft.value(QStringLiteral("revision_ttl_days")).toInt(90));
 
@@ -1013,6 +1028,7 @@ QJsonObject SettingsDialog::collectDraft() const {
     s.insert(QStringLiteral("markdown"), md);
 
     s.insert(QStringLiteral("default_editor_mode"), m_defaultModeCombo->currentData().toString());
+    s.insert(QStringLiteral("editor_inline_rendering"), m_inlineRenderingCheck->isChecked());
     s.insert(QStringLiteral("revision_enabled"), m_revEnabledCheck->isChecked());
     s.insert(QStringLiteral("revision_ttl_days"), m_revTtlSpin->value());
 

@@ -96,13 +96,15 @@ const char *svgBodyFor(const QString &name) {
                R"(<line x1="9.5" y1="15.5" x2="14.5" y2="15.5"/>)";
     }
     if (name == "sort-title") {
-        return R"(<path d="M5 19L11.5 5h1L19 19" stroke-width="2.6"/><line x1="7.5" y1="14" x2="16.5" y2="14" stroke-width="2.5"/>)";
+        // Bold Joplin serif-style 'A' icon
+        return R"(<path d="M12 3.2L5.2 20.2h3.1l1.5-4.0h4.4l1.5 4.0h3.1L12 3.2zm-1.2 10.2L12 9.4l1.2 4.0h-2.4z" fill="currentColor" stroke="none"/>)"
+               R"(<line x1="4.0" y1="20.2" x2="9.4" y2="20.2" stroke-width="2.0"/><line x1="14.6" y1="20.2" x2="20.0" y2="20.2" stroke-width="2.0"/>)";
     }
     if (name == "arrow-up") {
-        return R"(<line x1="12" y1="19" x2="12" y2="5" stroke-width="2.5"/><polyline points="6.5 10.5 12 5 17.5 10.5" stroke-width="2.5"/>)";
+        return R"(<line x1="12" y1="19.5" x2="12" y2="4.5" stroke-width="2.8"/><polyline points="6.5 10.2 12 4.5 17.5 10.2" stroke-width="2.8"/>)";
     }
     if (name == "arrow-down") {
-        return R"(<line x1="12" y1="5" x2="12" y2="19" stroke-width="2.5"/><polyline points="17.5 13.5 12 19 6.5 13.5" stroke-width="2.5"/>)";
+        return R"(<line x1="12" y1="4.5" x2="12" y2="19.5" stroke-width="2.8"/><polyline points="17.5 13.8 12 19.5 6.5 13.8" stroke-width="2.8"/>)";
     }
     if (name == "sidebar") {
         return R"(<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/>)";

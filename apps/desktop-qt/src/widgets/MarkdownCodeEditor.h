@@ -1,19 +1,21 @@
 #pragma once
 
 #include <QImage>
-#include <QPlainTextEdit>
+#include <QTextEdit>
 
 #include "core/ThemeManager.h"
 
 class MarkdownHighlighter;
 
-class MarkdownCodeEditor : public QPlainTextEdit {
+class MarkdownCodeEditor : public QTextEdit {
     Q_OBJECT
 public:
     explicit MarkdownCodeEditor(QWidget *parent = nullptr);
 
     void setTheme(const ThemePalette &palette);
     void setEditorFont(const QString &fontFamily, int fontSizePx);
+    void setInlineRenderingEnabled(bool enabled);
+    bool isInlineRenderingEnabled() const;
     void setMarkdownQuietly(const QString &markdown);
 
     // Formatting actions matching Joplin toolbar
@@ -30,6 +32,7 @@ signals:
     void filesDropped(const QStringList &paths);
 
 protected:
+    void paintEvent(QPaintEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void insertFromMimeData(const QMimeData *source) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
@@ -37,9 +40,13 @@ protected:
 
 private:
     void applyLineSpacing();
+    void updateActiveCursorBlocks();
     void wrapSelection(const QString &prefix, const QString &suffix, const QString &placeholder = QString());
     void prefixSelectedLines(const QString &prefix, bool toggle = true);
     void setHeadingLevel(int level);
 
+    ThemePalette m_palette;
+    int m_fontSizePx = 15;
+    bool m_applyingFormat = false;
     MarkdownHighlighter *m_highlighter = nullptr;
 };

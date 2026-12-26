@@ -256,13 +256,13 @@ void MainWindow::buildUi() {
     confLayout->addStretch();
     edLayout->addWidget(m_conflictBanner);
 
-    // Note title header bar (exact Joplin: clean left-aligned title with NO checkbox, height=36)
+    // Note title header bar (exact Joplin: clean left-aligned title with NO checkbox, height=38)
     auto *headerBar = new QWidget(editorPane);
     headerBar->setObjectName(QStringLiteral("EditorHeaderBar"));
     headerBar->setAttribute(Qt::WA_StyledBackground, true);
-    headerBar->setFixedHeight(36);
+    headerBar->setFixedHeight(38);
     auto *hdrLayout = new QHBoxLayout(headerBar);
-    hdrLayout->setContentsMargins(14, 2, 10, 2);
+    hdrLayout->setContentsMargins(14, 4, 10, 2);
     hdrLayout->setSpacing(3);
 
     m_titleEdit = new QLineEdit(headerBar);
@@ -344,14 +344,15 @@ void MainWindow::buildUi() {
     m_editorStack = new QStackedWidget(editorPane);
 
     m_mdSplit = new QSplitter(Qt::Horizontal, m_editorStack);
-    m_mdSplit->setHandleWidth(1);
+    m_mdSplit->setObjectName(QStringLiteral("MdSplit"));
+    m_mdSplit->setHandleWidth(2);
     m_codeEditor = new MarkdownCodeEditor(m_mdSplit);
     m_preview = new MarkdownPreview(m_client, m_mdSplit);
     m_mdSplit->addWidget(m_codeEditor);
     m_mdSplit->addWidget(m_preview);
     m_mdSplit->setSizes({420, 420});
 
-    connect(m_codeEditor, &QPlainTextEdit::textChanged, this, [this]() {
+    connect(m_codeEditor, &QTextEdit::textChanged, this, [this]() {
         if (m_loadingNote || m_activeNoteId.isEmpty()) return;
         m_currentMarkdown = m_codeEditor->toPlainText();
         m_tagStatusBar->setTextStats(m_currentMarkdown);
@@ -703,6 +704,7 @@ void MainWindow::applySettings(const QJsonObject &settings) {
 
     m_codeEditor->setTheme(m_palette);
     m_codeEditor->setEditorFont(customFont, editorFontPx);
+    m_codeEditor->setInlineRenderingEnabled(settings.value(QStringLiteral("editor_inline_rendering")).toBool(true));
     m_preview->setThemeAndStyle(m_palette, editorFontPx, userStyle, customFont);
     m_wysiwyg->setThemeAndStyle(m_palette, editorFontPx, userStyle, customFont);
 
@@ -732,7 +734,8 @@ void MainWindow::applySettings(const QJsonObject &settings) {
 }
 
 void MainWindow::refreshHeaderIcons() {
-    const QColor ic(m_palette.fgIcon);
+    // Exact Joplin softer muted gray header icons (#78808a light / #8f98a6 dark)
+    const QColor ic(m_palette.isDark ? QStringLiteral("#8f98a6") : QStringLiteral("#78808a"));
     if (m_hdrLayoutBtn) {
         const QString iconName = (m_layout == LayoutEditOnly) ? QStringLiteral("layout-edit")
                                : (m_layout == LayoutPreviewOnly) ? QStringLiteral("layout-preview")
