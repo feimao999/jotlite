@@ -86,15 +86,16 @@ void MarkdownHighlighter::rebuildRules() {
     const QColor codeBg(m_palette.bgCode);
     const QColor markBg(m_palette.markBg);
     const QColor markFg(m_palette.markFg);
-    // Exact Joplin CodeMirror leaf-green for `&nbsp;` & inline HTML tags
+    // Exact Joplin CodeMirror: leaf-green for `&nbsp;` entities, neutral bracket gray + `#986801` olive-gold for HTML tag names (`<br/>`)
     const QColor htmlGreen(m_palette.isDark ? QStringLiteral("#7ec699") : QStringLiteral("#3a9158"));
+    const QColor htmlBracketFg(m_palette.isDark ? QStringLiteral("#abb2bf") : QStringLiteral("#5f6368"));
+    const QColor htmlTagNameFg(m_palette.isDark ? QStringLiteral("#d19a66") : QStringLiteral("#986801"));
 
     // Collapsed near-zero-width hidden marker format (keeps QTextDocument plain text 100% lossless
-    // and stays above DirectWrite's minimum outline font threshold to avoid warnings).
+    // and uses 1pt + 1% horizontal stretch so Windows DirectWrite never triggers `GetGlyphRunOutline failed`).
     m_hiddenMarkerFormat = QTextCharFormat();
-    m_hiddenMarkerFormat.setFontPointSize(0.25);
-    m_hiddenMarkerFormat.setFontLetterSpacingType(QFont::AbsoluteSpacing);
-    m_hiddenMarkerFormat.setFontLetterSpacing(-0.2);
+    m_hiddenMarkerFormat.setFontPointSize(1.0);
+    m_hiddenMarkerFormat.setFontStretch(1);
     m_hiddenMarkerFormat.setForeground(Qt::transparent);
     m_hiddenMarkerFormat.setBackground(Qt::transparent);
     m_hiddenMarkerFormat.setFontStrikeOut(false);
@@ -146,10 +147,10 @@ void MarkdownHighlighter::rebuildRules() {
         m_rules.append({QRegularExpression(QStringLiteral("^\\s*([-*_]\\s*){3,}$")), fmt});
     }
 
-    // GFM table pipe separators & header divider row — ultra-light gray matching Joplin CodeMirror
+    // GFM table pipe separators & header divider row — visible medium gray matching Joplin CodeMirror (~#989898)
     {
         QTextCharFormat fmt;
-        fmt.setForeground(QColor(m_palette.isDark ? QStringLiteral("#4e545e") : QStringLiteral("#c6cbd2")));
+        fmt.setForeground(QColor(m_palette.isDark ? QStringLiteral("#656c78") : QStringLiteral("#949aa2")));
         m_rules.append({QRegularExpression(QStringLiteral("\\|")), fmt});
         m_rules.append({QRegularExpression(QStringLiteral("^\\s*\\|?\\s*:?-{3,}:?\\s*(\\|\\s*:?-{3,}:?\\s*)+\\|?\\s*$")), fmt});
     }
@@ -206,12 +207,20 @@ void MarkdownHighlighter::rebuildRules() {
         m_rules.append({QRegularExpression(QStringLiteral("==[^=\\n]+==")), fmt});
     }
 
-    // HTML entities (&nbsp;, &lt;, ...) & inline HTML tags (<br>, <br/>, ...) — Joplin CodeMirror green
+    // HTML entities (&nbsp;, &lt;, ...) -> green; inline HTML tags (<br>, <br/>) -> dark brackets + `#986801` tag name
     {
-        QTextCharFormat fmt;
-        fmt.setForeground(htmlGreen);
-        m_rules.append({QRegularExpression(QStringLiteral("&[a-zA-Z0-9#]{2,12};")), fmt});
-        m_rules.append({QRegularExpression(QStringLiteral("</?[a-zA-Z][a-zA-Z0-9]*(\\s+[^>]*)?/?>")), fmt});
+        QTextCharFormat entityFmt;
+        entityFmt.setForeground(htmlGreen);
+        m_rules.append({QRegularExpression(QStringLiteral("&[a-zA-Z0-9#]{2,12};")), entityFmt});
+
+        QTextCharFormat bracketFmt;
+        bracketFmt.setForeground(htmlBracketFg);
+        m_rules.append({QRegularExpression(QStringLiteral("</?[a-zA-Z][a-zA-Z0-9]*(\\s+[^>]*)?/?>")), bracketFmt});
+
+        QTextCharFormat tagNameFmt;
+        tagNameFmt.setForeground(htmlTagNameFg);
+        m_rules.append({QRegularExpression(QStringLiteral("(?<=<)[a-zA-Z][a-zA-Z0-9]*(?=(\\s+[^>]*)?/?>)")), tagNameFmt});
+        m_rules.append({QRegularExpression(QStringLiteral("(?<=</)[a-zA-Z][a-zA-Z0-9]*(?=\\s*>)")), tagNameFmt});
     }
 
     // Links & images [text](url) / ![alt](url)
@@ -309,6 +318,15 @@ void MarkdownHighlighter::highlightBlock(const QString &text) {
     // Apply `.cm-jn-monospace` ONLY to GFM table rows (prose stays clean Roboto + Microsoft YaHei!)
     if (tableRow) {
         setFormat(0, static_cast<int>(text.length()), m_tableRowFormat);
+    }
+
+    // Guard ultra-long lines (> 4096 chars, e.g. 220 KB inline `data:image/png;base64,...` strings)
+    // from expensive O(N^2) inline regex & format-run scanning.
+    if (text.length() > 4096) {
+        QTextCharFormat longLineFmt;
+        longLineFmt.setForeground(QColor(m_palette.fgMuted));
+        setFormat(0, static_cast<int>(text.length()), longLineFmt);
+        return;
     }
 
     for (const auto &rule : m_rules) {

@@ -263,12 +263,12 @@ void SettingsDialog::buildPages() {
         m_pages->addWidget(wrapSettingsPage(label, subtitle, page, m_pages));
     };
 
-    addTab("settings", L("通用", "General"), L("语言、日期时间格式、打印纸张与外部编辑器", "Language, date format, PDF page size, and external editor"), buildGeneralPage());
+    addTab("settings", L("通用", "General"), L("语言、日期时间格式、打印纸张、外部编辑器与回收站保留策略", "Language, date format, PDF page size, external editor, and trash retention"), buildGeneralPage());
     addTab("sync", L("同步", "Synchronisation"), L("配置 JotLite 自建服务器（普通登录或 OIDC）或 WebDAV 自动同步", "Configure JotLite Server or WebDAV synchronization"), buildSyncPage());
     addTab("palette", L("外观", "Appearance"), L("切换 8 套 Joplin 官方配色主题、编辑器字号与自定义样式", "Choose from 8 Joplin themes, font sizes, and custom styles"), buildAppearancePage());
-    addTab("all-notes", L("笔记", "Note"), L("笔记列表密度、默认排序、图片压缩与回收站保留策略", "Note list density, sorting, image resizing, and trash retention"), buildNotePage());
+    addTab("all-notes", L("笔记", "Note"), L("笔记列表密度、默认排序、新建焦点与图片压缩策略", "Note list density, sorting, focus behavior, and image resizing"), buildNotePage());
     addTab("markdown", QStringLiteral("Markdown"), L("按需开启或关闭 14 项 Joplin 兼容 Markdown 渲染扩展", "Toggle 14 Joplin-compatible Markdown rendering extensions"), buildMarkdownPage());
-    addTab("edit", L("编辑器", "Editor"), L("配置默认编辑布局与 Markdown 编辑器行内渲染行为", "Configure default editor layout and Markdown editor inline rendering"), buildEditorPage());
+    addTab("edit", L("编辑器", "Editor"), L("配置默认编辑布局、行内渲染、括号配对、当前行高亮与阅读宽度", "Configure editor layout, inline rendering, auto-pairing, active line, and width"), buildEditorPage());
     addTab("lock", L("加密 (E2EE)", "Encryption"), L("端到端加密（Argon2id + AES-256-GCM）保护你的同步笔记", "End-to-end encryption for synced notes and attachments"), buildEncryptionPage());
     addTab("history", L("笔记历史", "Note History"), L("自动保存历史修订快照，防止误改丢失内容", "Automatic revision snapshots and retention days"), buildHistoryPage());
     addTab("sidebar", L("应用程序", "Application"), L("系统托盘常驻、最小化启动与全局唤出快捷键", "System tray icon, start minimized, and global show/hide hotkey"), buildApplicationPage());
@@ -327,6 +327,19 @@ QWidget *SettingsDialog::buildGeneralPage() {
     m_extEditorArgs = new QLineEdit(w);
     m_extEditorArgs->setPlaceholderText(L("例如 --wait 或留空", "Optional command-line arguments"));
     addField(c2, L("启动参数", "Arguments"), m_extEditorArgs);
+
+    // Trash retention — separated into General page, matching upstream Joplin
+    QVBoxLayout *c3 = nullptr;
+    root->addWidget(makeCard(L("回收站", "Trash"), &c3, w));
+
+    m_trashAutoDeleteCheck = new QCheckBox(L("自动删除回收站中超过保留天数的笔记", "Automatically delete notes in the trash after a number of days"), w);
+    c3->addWidget(m_trashAutoDeleteCheck);
+
+    m_trashTtlSpin = new QSpinBox(w);
+    m_trashTtlSpin->setRange(1, 3650);
+    m_trashTtlSpin->setSuffix(L(" 天", " days"));
+    addField(c3, L("回收站保留天数", "Keep notes in the trash for"), m_trashTtlSpin);
+    connect(m_trashAutoDeleteCheck, &QCheckBox::toggled, m_trashTtlSpin, &QSpinBox::setEnabled);
 
     return w;
 }
@@ -471,6 +484,31 @@ QWidget *SettingsDialog::buildSyncPage() {
     numRow->addLayout(ccCol, 1);
     advLay->addLayout(numRow);
 
+    // Sync Maintenance (Advanced recovery tools matching upstream Joplin)
+    QVBoxLayout *maintLay = nullptr;
+    root->addWidget(makeCard(L("同步维护（高级）", "Synchronisation Maintenance"), &maintLay, w));
+
+    auto *maintHint = new QLabel(
+        L("当同步目标异常、需要重建远端数据或丢弃本地缓存重新全量拉取时使用。",
+          "Use when recovering sync state: re-upload all local items or wipe local cache and re-download from target."),
+        w
+    );
+    maintHint->setObjectName(QStringLiteral("SettingsFieldHint"));
+    maintHint->setWordWrap(true);
+    maintLay->addWidget(maintHint);
+
+    auto *maintBtns = new QHBoxLayout();
+    maintBtns->setSpacing(8);
+    auto *reuploadBtn = new QPushButton(L("重新上传本地数据到同步目标", "Re-upload local data to sync target"), w);
+    connect(reuploadBtn, &QPushButton::clicked, this, &SettingsDialog::handleReuploadAll);
+    auto *redownloadBtn = new QPushButton(L("清空本地并从远端重新下载", "Delete local data and re-download"), w);
+    redownloadBtn->setProperty("danger", true);
+    connect(redownloadBtn, &QPushButton::clicked, this, &SettingsDialog::handleClearLocalAndRedownload);
+    maintBtns->addWidget(reuploadBtn);
+    maintBtns->addWidget(redownloadBtn);
+    maintBtns->addStretch();
+    maintLay->addLayout(maintBtns);
+
     return w;
 }
 
@@ -559,21 +597,32 @@ QWidget *SettingsDialog::buildNotePage() {
     sortRow->addLayout(soCol, 1);
     c1->addLayout(sortRow);
 
+    auto *focusRow = new QHBoxLayout();
+    focusRow->setSpacing(12);
+    m_newNoteFocusCombo = new QComboBox(w);
+    m_newNoteFocusCombo->addItem(L("聚焦到标题", "Focus title"), QStringLiteral("title"));
+    m_newNoteFocusCombo->addItem(L("聚焦到正文", "Focus note body"), QStringLiteral("body"));
+    m_newTodoFocusCombo = new QComboBox(w);
+    m_newTodoFocusCombo->addItem(L("聚焦到标题", "Focus title"), QStringLiteral("title"));
+    m_newTodoFocusCombo->addItem(L("聚焦到正文", "Focus note body"), QStringLiteral("body"));
+    auto *nfCol = new QVBoxLayout();
+    addField(nfCol, L("新建笔记时默认聚焦", "When creating a new note"), m_newNoteFocusCombo);
+    auto *tfCol = new QVBoxLayout();
+    addField(tfCol, L("新建待办时默认聚焦", "When creating a new to-do"), m_newTodoFocusCombo);
+    focusRow->addLayout(nfCol, 1);
+    focusRow->addLayout(tfCol, 1);
+    c1->addLayout(focusRow);
+
     QVBoxLayout *c2 = nullptr;
-    root->addWidget(makeCard(L("附件与回收站", "Images & Trash"), &c2, w));
+    root->addWidget(makeCard(L("图片与附件", "Images & Attachments"), &c2, w));
 
     m_imageResizeCombo = new QComboBox(w);
-    m_imageResizeCombo->addItem(L("自动压缩大图 (最大 1920px)", "Always resize"), QStringLiteral("always"));
-    m_imageResizeCombo->addItem(L("保留原图不压缩", "Never resize"), QStringLiteral("never"));
-    addField(c2, L("粘贴图片压缩策略", "Resize large images"), m_imageResizeCombo);
-
-    m_trashAutoDeleteCheck = new QCheckBox(L("启动时自动永久清理过期回收站笔记", "Auto-delete expired trash"), w);
-    c2->addWidget(m_trashAutoDeleteCheck);
-
-    m_trashTtlSpin = new QSpinBox(w);
-    m_trashTtlSpin->setRange(1, 3650);
-    m_trashTtlSpin->setSuffix(L(" 天", " days"));
-    addField(c2, L("回收站保留天数", "Trash retention"), m_trashTtlSpin);
+    m_imageResizeCombo->addItem(L("总是询问（默认）", "Always ask"), QStringLiteral("ask"));
+    m_imageResizeCombo->addItem(L("总是压缩（最大 1920px）", "Always resize (max 1920px)"), QStringLiteral("always"));
+    m_imageResizeCombo->addItem(L("从不压缩（保留原图）", "Never resize"), QStringLiteral("never"));
+    addField(c2, L("压缩大图", "Resize large images"), m_imageResizeCombo,
+             L("在粘贴、拖拽或添加超过 1920 像素的大图前提示是否缩放，节省空间并加快同步。",
+               "Shrink images larger than 1920px before attaching them to notes."));
 
     return w;
 }
@@ -640,6 +689,21 @@ QWidget *SettingsDialog::buildEditorPage() {
     inlineHint->setObjectName(QStringLiteral("SettingsFieldHint"));
     inlineHint->setWordWrap(true);
     c2->addWidget(inlineHint);
+
+    m_autoBracesCheck = new QCheckBox(L("自动补全括号、方括号与引号", "Auto-pair braces, parentheses, quotations, etc."), w);
+    c2->addWidget(m_autoBracesCheck);
+
+    m_highlightActiveLineCheck = new QCheckBox(L("Markdown 编辑器：高亮当前行", "Markdown editor: Highlight active line"), w);
+    c2->addWidget(m_highlightActiveLineCheck);
+
+    m_editorMaxWidthSpin = new QSpinBox(w);
+    m_editorMaxWidthSpin->setRange(0, 1600);
+    m_editorMaxWidthSpin->setSingleStep(40);
+    m_editorMaxWidthSpin->setSuffix(QStringLiteral(" px"));
+    m_editorMaxWidthSpin->setSpecialValueText(L("自适应全宽 (0)", "Full width (0)"));
+    addField(c2, L("编辑器最大内容宽度", "Editor maximum width"), m_editorMaxWidthSpin,
+             L("设为 0 表示铺满窗口；设为正值（如 760 px）时编辑区自动居中显示。",
+               "Set to 0 for full width, or a positive pixel width (e.g. 760 px) for centered reading."));
     return w;
 }
 
@@ -912,12 +976,22 @@ void SettingsDialog::loadFromDraft() {
         if (idx >= 0) c->setCurrentIndex(idx);
     };
 
-    setCombo(m_langCombo, m_draft.value(QStringLiteral("language")).toString(QStringLiteral("zh-CN")));
+    const QString langVal = m_draft.contains(QStringLiteral("locale"))
+        ? m_draft.value(QStringLiteral("locale")).toString(QStringLiteral("zh-CN"))
+        : m_draft.value(QStringLiteral("language")).toString(QStringLiteral("zh-CN"));
+    setCombo(m_langCombo, langVal);
     setCombo(m_dateFmtCombo, m_draft.value(QStringLiteral("date_format")).toString(QStringLiteral("YYYY/MM/DD")));
     setCombo(m_timeFmtCombo, m_draft.value(QStringLiteral("time_format")).toString(QStringLiteral("HH:mm")));
-    setCombo(m_pdfSizeCombo, m_draft.value(QStringLiteral("pdf_page_size")).toString(QStringLiteral("A4")));
+    const QString pdfVal = m_draft.contains(QStringLiteral("export_pdf_page_size"))
+        ? m_draft.value(QStringLiteral("export_pdf_page_size")).toString(QStringLiteral("A4"))
+        : m_draft.value(QStringLiteral("pdf_page_size")).toString(QStringLiteral("A4"));
+    setCombo(m_pdfSizeCombo, pdfVal);
     m_extEditorPath->setText(m_draft.value(QStringLiteral("external_editor_path")).toString());
     m_extEditorArgs->setText(m_draft.value(QStringLiteral("external_editor_args")).toString());
+    const bool trashAuto = m_draft.value(QStringLiteral("trash_auto_delete")).toBool(true);
+    m_trashAutoDeleteCheck->setChecked(trashAuto);
+    m_trashTtlSpin->setValue(m_draft.value(QStringLiteral("trash_ttl_days")).toInt(90));
+    m_trashTtlSpin->setEnabled(trashAuto);
 
     QString target = m_draft.value(QStringLiteral("sync_target")).toString();
     if (target.isEmpty() && !m_draft.value(QStringLiteral("server_url")).toString().trimmed().isEmpty()) {
@@ -941,11 +1015,31 @@ void SettingsDialog::loadFromDraft() {
     m_webdavUrlEdit->setText(m_draft.value(QStringLiteral("webdav_url")).toString());
     m_webdavUserEdit->setText(m_draft.value(QStringLiteral("webdav_username")).toString());
     m_webdavPassEdit->setText(m_draft.value(QStringLiteral("webdav_password")).toString());
-    m_ignoreTlsCheck->setChecked(m_draft.value(QStringLiteral("sync_ignore_tls_errors")).toBool(false));
-    m_proxyUrlEdit->setText(m_draft.value(QStringLiteral("sync_proxy_url")).toString());
-    m_timeoutSpin->setValue(m_draft.value(QStringLiteral("sync_timeout_secs")).toInt(60));
-    m_concurrencySpin->setValue(m_draft.value(QStringLiteral("sync_max_concurrent")).toInt(5));
-    m_failsafeCheck->setChecked(m_draft.value(QStringLiteral("sync_fail_safe")).toBool(true));
+    m_ignoreTlsCheck->setChecked(
+        m_draft.contains(QStringLiteral("net_ignore_tls_errors"))
+            ? m_draft.value(QStringLiteral("net_ignore_tls_errors")).toBool(false)
+            : m_draft.value(QStringLiteral("sync_ignore_tls_errors")).toBool(false)
+    );
+    m_proxyUrlEdit->setText(
+        m_draft.contains(QStringLiteral("net_proxy_url"))
+            ? m_draft.value(QStringLiteral("net_proxy_url")).toString()
+            : m_draft.value(QStringLiteral("sync_proxy_url")).toString()
+    );
+    m_timeoutSpin->setValue(
+        m_draft.contains(QStringLiteral("net_proxy_timeout_secs"))
+            ? m_draft.value(QStringLiteral("net_proxy_timeout_secs")).toInt(60)
+            : m_draft.value(QStringLiteral("sync_timeout_secs")).toInt(60)
+    );
+    m_concurrencySpin->setValue(
+        m_draft.contains(QStringLiteral("sync_max_concurrent_connections"))
+            ? m_draft.value(QStringLiteral("sync_max_concurrent_connections")).toInt(5)
+            : m_draft.value(QStringLiteral("sync_max_concurrent")).toInt(5)
+    );
+    m_failsafeCheck->setChecked(
+        m_draft.contains(QStringLiteral("sync_wipe_out_fail_safe"))
+            ? m_draft.value(QStringLiteral("sync_wipe_out_fail_safe")).toBool(true)
+            : m_draft.value(QStringLiteral("sync_fail_safe")).toBool(true)
+    );
 
     setCombo(m_themeCombo, m_draft.value(QStringLiteral("theme")).toString(QStringLiteral("light")));
     setCombo(m_preferredDarkCombo, m_draft.value(QStringLiteral("preferred_dark_theme")).toString(QStringLiteral("dark")));
@@ -955,9 +1049,12 @@ void SettingsDialog::loadFromDraft() {
     setCombo(m_densityCombo, m_draft.value(QStringLiteral("note_list_density")).toString(QStringLiteral("compact")));
     setCombo(m_sortFieldCombo, m_draft.value(QStringLiteral("default_sort_field")).toString(QStringLiteral("updated_at")));
     setCombo(m_sortOrderCombo, m_draft.value(QStringLiteral("default_sort_order")).toString(QStringLiteral("desc")));
-    setCombo(m_imageResizeCombo, m_draft.value(QStringLiteral("image_resize_mode")).toString(QStringLiteral("always")));
-    m_trashAutoDeleteCheck->setChecked(m_draft.value(QStringLiteral("trash_auto_delete")).toBool(true));
-    m_trashTtlSpin->setValue(m_draft.value(QStringLiteral("trash_ttl_days")).toInt(90));
+    setCombo(m_newNoteFocusCombo, m_draft.value(QStringLiteral("new_note_focus")).toString(QStringLiteral("title")));
+    setCombo(m_newTodoFocusCombo, m_draft.value(QStringLiteral("new_todo_focus")).toString(QStringLiteral("title")));
+    const QString resizeVal = m_draft.contains(QStringLiteral("image_resizing"))
+        ? m_draft.value(QStringLiteral("image_resizing")).toString(QStringLiteral("ask"))
+        : m_draft.value(QStringLiteral("image_resize_mode")).toString(QStringLiteral("ask"));
+    setCombo(m_imageResizeCombo, resizeVal);
 
     const QJsonObject md = m_draft.value(QStringLiteral("markdown")).toObject();
     for (auto it = m_mdChecks.constBegin(); it != m_mdChecks.constEnd(); ++it) {
@@ -966,6 +1063,9 @@ void SettingsDialog::loadFromDraft() {
 
     setCombo(m_defaultModeCombo, m_draft.value(QStringLiteral("default_editor_mode")).toString(QStringLiteral("split")));
     m_inlineRenderingCheck->setChecked(m_draft.value(QStringLiteral("editor_inline_rendering")).toBool(true));
+    m_autoBracesCheck->setChecked(m_draft.value(QStringLiteral("editor_auto_matching_braces")).toBool(true));
+    m_highlightActiveLineCheck->setChecked(m_draft.value(QStringLiteral("editor_highlight_active_line")).toBool(true));
+    m_editorMaxWidthSpin->setValue(m_draft.value(QStringLiteral("editor_max_width")).toInt(0));
     m_revEnabledCheck->setChecked(m_draft.value(QStringLiteral("revision_enabled")).toBool(true));
     m_revTtlSpin->setValue(m_draft.value(QStringLiteral("revision_ttl_days")).toInt(90));
 
@@ -977,7 +1077,11 @@ void SettingsDialog::loadFromDraft() {
     m_clipperPortSpin->setValue(m_draft.value(QStringLiteral("clipper_port")).toInt(41184));
     m_clipperTokenEdit->setText(m_draft.value(QStringLiteral("clipper_token")).toString());
 
-    m_keymap.loadOverridesJson(m_draft.value(QStringLiteral("keymap_overrides")).toString());
+    if (m_draft.value(QStringLiteral("custom_keymaps")).isObject()) {
+        m_keymap.loadOverridesJson(QString::fromUtf8(QJsonDocument(m_draft.value(QStringLiteral("custom_keymaps")).toObject()).toJson(QJsonDocument::Compact)));
+    } else {
+        m_keymap.loadOverridesJson(m_draft.value(QStringLiteral("keymap_overrides")).toString());
+    }
     populateKeymapTable();
 
     refreshSyncVisibility();
@@ -987,12 +1091,14 @@ void SettingsDialog::loadFromDraft() {
 
 QJsonObject SettingsDialog::collectDraft() const {
     QJsonObject s = m_draft;
-    s.insert(QStringLiteral("language"), m_langCombo->currentData().toString());
+    s.insert(QStringLiteral("locale"), m_langCombo->currentData().toString());
     s.insert(QStringLiteral("date_format"), m_dateFmtCombo->currentData().toString());
     s.insert(QStringLiteral("time_format"), m_timeFmtCombo->currentData().toString());
-    s.insert(QStringLiteral("pdf_page_size"), m_pdfSizeCombo->currentData().toString());
+    s.insert(QStringLiteral("export_pdf_page_size"), m_pdfSizeCombo->currentData().toString());
     s.insert(QStringLiteral("external_editor_path"), m_extEditorPath->text().trimmed());
     s.insert(QStringLiteral("external_editor_args"), m_extEditorArgs->text().trimmed());
+    s.insert(QStringLiteral("trash_auto_delete"), m_trashAutoDeleteCheck->isChecked());
+    s.insert(QStringLiteral("trash_ttl_days"), m_trashTtlSpin->value());
 
     s.insert(QStringLiteral("sync_target"), m_syncTargetCombo->currentData().toString());
     s.insert(QStringLiteral("sync_interval_secs"), m_syncIntervalCombo->currentData().toInt());
@@ -1003,11 +1109,13 @@ QJsonObject SettingsDialog::collectDraft() const {
     s.insert(QStringLiteral("webdav_url"), m_webdavUrlEdit->text().trimmed());
     s.insert(QStringLiteral("webdav_username"), m_webdavUserEdit->text().trimmed());
     s.insert(QStringLiteral("webdav_password"), m_webdavPassEdit->text());
-    s.insert(QStringLiteral("sync_ignore_tls_errors"), m_ignoreTlsCheck->isChecked());
-    s.insert(QStringLiteral("sync_proxy_url"), m_proxyUrlEdit->text().trimmed());
-    s.insert(QStringLiteral("sync_timeout_secs"), m_timeoutSpin->value());
-    s.insert(QStringLiteral("sync_max_concurrent"), m_concurrencySpin->value());
-    s.insert(QStringLiteral("sync_fail_safe"), m_failsafeCheck->isChecked());
+    s.insert(QStringLiteral("net_ignore_tls_errors"), m_ignoreTlsCheck->isChecked());
+    const QString proxyUrl = m_proxyUrlEdit->text().trimmed();
+    s.insert(QStringLiteral("net_proxy_enabled"), !proxyUrl.isEmpty());
+    s.insert(QStringLiteral("net_proxy_url"), proxyUrl);
+    s.insert(QStringLiteral("net_proxy_timeout_secs"), m_timeoutSpin->value());
+    s.insert(QStringLiteral("sync_max_concurrent_connections"), m_concurrencySpin->value());
+    s.insert(QStringLiteral("sync_wipe_out_fail_safe"), m_failsafeCheck->isChecked());
 
     s.insert(QStringLiteral("theme"), m_themeCombo->currentData().toString());
     s.insert(QStringLiteral("preferred_dark_theme"), m_preferredDarkCombo->currentData().toString());
@@ -1017,9 +1125,9 @@ QJsonObject SettingsDialog::collectDraft() const {
     s.insert(QStringLiteral("note_list_density"), m_densityCombo->currentData().toString());
     s.insert(QStringLiteral("default_sort_field"), m_sortFieldCombo->currentData().toString());
     s.insert(QStringLiteral("default_sort_order"), m_sortOrderCombo->currentData().toString());
-    s.insert(QStringLiteral("image_resize_mode"), m_imageResizeCombo->currentData().toString());
-    s.insert(QStringLiteral("trash_auto_delete"), m_trashAutoDeleteCheck->isChecked());
-    s.insert(QStringLiteral("trash_ttl_days"), m_trashTtlSpin->value());
+    s.insert(QStringLiteral("new_note_focus"), m_newNoteFocusCombo->currentData().toString());
+    s.insert(QStringLiteral("new_todo_focus"), m_newTodoFocusCombo->currentData().toString());
+    s.insert(QStringLiteral("image_resizing"), m_imageResizeCombo->currentData().toString());
 
     QJsonObject md;
     for (auto it = m_mdChecks.constBegin(); it != m_mdChecks.constEnd(); ++it) {
@@ -1029,6 +1137,9 @@ QJsonObject SettingsDialog::collectDraft() const {
 
     s.insert(QStringLiteral("default_editor_mode"), m_defaultModeCombo->currentData().toString());
     s.insert(QStringLiteral("editor_inline_rendering"), m_inlineRenderingCheck->isChecked());
+    s.insert(QStringLiteral("editor_auto_matching_braces"), m_autoBracesCheck->isChecked());
+    s.insert(QStringLiteral("editor_highlight_active_line"), m_highlightActiveLineCheck->isChecked());
+    s.insert(QStringLiteral("editor_max_width"), m_editorMaxWidthSpin->value());
     s.insert(QStringLiteral("revision_enabled"), m_revEnabledCheck->isChecked());
     s.insert(QStringLiteral("revision_ttl_days"), m_revTtlSpin->value());
 
@@ -1039,7 +1150,8 @@ QJsonObject SettingsDialog::collectDraft() const {
     s.insert(QStringLiteral("clipper_enabled"), m_clipperEnabledCheck->isChecked());
     s.insert(QStringLiteral("clipper_port"), m_clipperPortSpin->value());
     s.insert(QStringLiteral("clipper_token"), m_clipperTokenEdit->text().trimmed());
-    s.insert(QStringLiteral("keymap_overrides"), m_keymap.exportOverridesJson());
+    s.insert(QStringLiteral("custom_keymaps"),
+             QJsonDocument::fromJson(m_keymap.exportOverridesJson().toUtf8()).object());
     return s;
 }
 
@@ -1178,6 +1290,77 @@ void SettingsDialog::handleOidcLogout() {
         m_draft.insert(QStringLiteral("auth_token"), QString());
         m_oidcStatusLabel->setText(L("尚未通过 OIDC / SSO 登录", "Not signed in via OIDC / SSO"));
         showFeedback(L("已退出登录", "Signed out"), false);
+    });
+}
+
+void SettingsDialog::handleReuploadAll() {
+    const auto ans = QMessageBox::question(
+        this,
+        L("重新上传本地数据", "Re-upload local data"),
+        L("这将清空本地同步游标并将所有本地笔记、笔记本、标签与附件重新推送至同步目标。确定继续？",
+          "This resets the local sync state and re-uploads all local notes, notebooks, tags, and attachments to the sync target. Continue?"),
+        QMessageBox::Yes | QMessageBox::No,
+        QMessageBox::No
+    );
+    if (ans != QMessageBox::Yes) return;
+
+    // Save current sync settings first so target credentials are up to date
+    const QJsonObject next = collectDraft();
+    const JotResult saveRes = m_client->call(QStringLiteral("set_settings"), {{QStringLiteral("settings"), next}});
+    if (!saveRes.ok) {
+        showFeedback(saveRes.error, true);
+        return;
+    }
+    showFeedback(L("正在重新上传全部本地数据…", "Re-uploading all local data…"), false);
+    m_client->callAsync(QStringLiteral("requeue_all_for_upload"), {}, [this](const JotResult &r) {
+        if (!r.ok) {
+            showFeedback(L("重新上传失败：", "Re-upload failed: ") + r.error, true);
+            return;
+        }
+        const QJsonObject rep = r.value.toObject();
+        showFeedback(
+            L("重新上传完成（↑", "Re-upload completed (↑")
+                + QString::number(rep.value(QStringLiteral("pushed")).toInt())
+                + L(" / ↓", " / ↓")
+                + QString::number(rep.value(QStringLiteral("pulled")).toInt())
+                + QStringLiteral(")"),
+            false
+        );
+        emit syncDataResetCompleted();
+    });
+}
+
+void SettingsDialog::handleClearLocalAndRedownload() {
+    const auto ans = QMessageBox::warning(
+        this,
+        L("清空本地并重新下载", "Delete local data and re-download"),
+        L("警告：此操作会清空当前设备上的全部本地笔记、笔记本、标签和附件（保留设置和 E2EE 密钥），然后从同步目标重新完整下载。\n\n未同步的本地修改将会丢失！确定继续？",
+          "Warning: This deletes all local notes, notebooks, tags, and attachments on this device (keeping settings and E2EE keys) and re-downloads everything from the sync target.\n\nUnsynced local changes will be lost! Continue?"),
+        QMessageBox::Yes | QMessageBox::No,
+        QMessageBox::No
+    );
+    if (ans != QMessageBox::Yes) return;
+
+    const QJsonObject next = collectDraft();
+    const JotResult saveRes = m_client->call(QStringLiteral("set_settings"), {{QStringLiteral("settings"), next}});
+    if (!saveRes.ok) {
+        showFeedback(saveRes.error, true);
+        return;
+    }
+    showFeedback(L("正在清空本地数据并从远端重新下载…", "Clearing local data and re-downloading…"), false);
+    m_client->callAsync(QStringLiteral("clear_local_data_for_resync"), {}, [this](const JotResult &r) {
+        if (!r.ok) {
+            showFeedback(L("重新下载失败：", "Re-download failed: ") + r.error, true);
+            return;
+        }
+        const QJsonObject rep = r.value.toObject();
+        showFeedback(
+            L("重新下载完成（↓", "Re-download completed (↓")
+                + QString::number(rep.value(QStringLiteral("pulled")).toInt())
+                + QStringLiteral(")"),
+            false
+        );
+        emit syncDataResetCompleted();
     });
 }
 

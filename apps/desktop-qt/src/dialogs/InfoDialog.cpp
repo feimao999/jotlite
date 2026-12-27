@@ -1,5 +1,6 @@
 #include "InfoDialog.h"
 
+#include <QCoreApplication>
 #include <QHeaderView>
 #include <QLabel>
 #include <QMessageBox>
@@ -37,14 +38,18 @@ void InfoDialog::showShortcuts(const KeymapManager &keymap, QWidget *parent) {
 }
 
 void InfoDialog::showAbout(QWidget *parent) {
+    const QString ver = QCoreApplication::applicationVersion().isEmpty()
+        ? QStringLiteral("0.3.10")
+        : QCoreApplication::applicationVersion();
     QMessageBox::about(
         parent,
         L("关于 JotLite", "About JotLite"),
-        L("<h3>JotLite Native v0.3.0</h3>"
+        L("<h3>JotLite Native v%1</h3>"
           "<p>极低内存原生跨平台 Markdown 笔记软件（Qt 6 Widgets + Rust 核心，零 WebView）。</p>"
           "<p>SQLite FTS5 全文搜索 · 端到端加密 · JotLite Server &amp; WebDAV 同步 · "
           "Markdown &amp; 富文本双编辑模式 · 10 种导入 / 7 种导出。</p>",
-          "<h3>JotLite Native v0.3.0</h3>"
+          "<h3>JotLite Native v%1</h3>"
           "<p>Ultra-lightweight native cross-platform Markdown note app (Qt 6 Widgets + Rust core, zero WebView).</p>")
+            .arg(ver)
     );
 }

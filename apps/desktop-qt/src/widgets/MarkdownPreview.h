@@ -19,6 +19,7 @@ public:
         const QString &customFamily = QString()
     );
     void setRenderedHtml(const QString &sanitizedHtml, bool resetScroll = false);
+    void setContentMaxWidth(int maxWidthPx);
     void clearCache();
 
 signals:
@@ -28,13 +29,21 @@ signals:
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
+    void contextMenuEvent(QContextMenuEvent *event) override;
 
 private:
     QString adaptHtmlForQtDocument(const QString &html) const;
+    void applyJoplinTableFormatting();
 
     JotClient *m_client = nullptr;
     JotTextDocument *m_doc = nullptr;
     ThemePalette m_palette;
+    int m_fontSizePx = 15;
+    int m_contentMaxWidth = 0;
+    int m_lastTableViewportWidth = -1;
+    bool m_formattingTables = false;
     QString m_documentCss;
     QString m_lastRawHtml;
+    QString m_appliedRawHtml;
+    int m_appliedMaxImgWidth = -1;
 };

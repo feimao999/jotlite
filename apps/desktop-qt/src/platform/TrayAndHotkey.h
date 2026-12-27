@@ -15,6 +15,7 @@ public:
 
     void configureTray(bool show);
     bool isTrayVisible() const;
+    void showNotification(const QString &title, const QString &message);
     bool applyGlobalHotkey(const QString &hotkeySpec, QString *errorOut = nullptr);
     void unregisterGlobalHotkey();
 

@@ -1,10 +1,24 @@
 #include "MarkdownPreview.h"
 
+#include <QApplication>
+#include <QClipboard>
+#include <QContextMenuEvent>
+#include <QFileDialog>
+#include <QFontMetricsF>
+#include <QJsonObject>
+#include <QMenu>
 #include <QRegularExpression>
 #include <QResizeEvent>
 #include <QScrollBar>
+#include <QTextFrame>
+#include <QTextImageFormat>
+#include <QTextTable>
+#include <QTextTableCell>
+#include <QTextTableCellFormat>
+#include <cmath>
 
 #include "JotTextDocument.h"
+#include "core/I18n.h"
 #include "core/JotClient.h"
 
 MarkdownPreview::MarkdownPreview(JotClient *client, QWidget *parent)
@@ -12,7 +26,11 @@ MarkdownPreview::MarkdownPreview(JotClient *client, QWidget *parent)
     m_palette = ThemeManager::paletteFor(QStringLiteral("light"));
     m_doc = new JotTextDocument(client, this);
     m_doc->setDocumentMargin(15);
+    connect(m_doc, &JotTextDocument::imagesUpdated, this, [this]() {
+        if (viewport()) viewport()->update();
+    });
     setDocument(m_doc);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setOpenLinks(false);
     setOpenExternalLinks(false);
 
@@ -54,11 +72,13 @@ void MarkdownPreview::setThemeAndStyle(
     const QString &customFamily
 ) {
     m_palette = palette;
-    const QFont f = ThemeManager::editorFont(customFamily, fontSizePx);
+    m_fontSizePx = qBound(10, fontSizePx, 28);
+    const QFont f = ThemeManager::editorFont(customFamily, m_fontSizePx);
     setFont(f);
     m_doc->setDefaultFont(f);
-    m_documentCss = ThemeManager::buildDocumentCss(palette, fontSizePx, customStyleCss, customFamily);
+    m_documentCss = ThemeManager::buildDocumentCss(palette, m_fontSizePx, customStyleCss, customFamily);
     m_doc->setDefaultStyleSheet(m_documentCss);
+    m_appliedRawHtml.clear(); // force re-apply on theme/font change
     if (!m_lastRawHtml.isEmpty()) {
         setRenderedHtml(m_lastRawHtml, false);
     }
@@ -66,22 +86,147 @@ void MarkdownPreview::setThemeAndStyle(
 
 void MarkdownPreview::setRenderedHtml(const QString &sanitizedHtml, bool resetScroll) {
     m_lastRawHtml = sanitizedHtml;
+    const int targetImgW = qMax(240, viewport()->width() - 48);
+    m_doc->setMaxImageWidth(targetImgW);
+
+    // Fast path: if this exact HTML is already parsed & formatted at a compatible width,
+    // skip wiping QTextDocument (makes clean WYSIWYG -> Markdown switching 0 ms!).
+    if (!sanitizedHtml.isEmpty() &&
+        sanitizedHtml == m_appliedRawHtml &&
+        qAbs(targetImgW - m_appliedMaxImgWidth) <= 32) {
+        if (resetScroll) {
+            moveCursor(QTextCursor::Start);
+            verticalScrollBar()->setValue(0);
+        }
+        return;
+    }
+
     const int scrollVal = resetScroll ? 0 : verticalScrollBar()->value();
-    m_doc->setMaxImageWidth(qMax(240, viewport()->width() - 48));
+    m_doc->resetForNewDocument();
     m_doc->setDefaultStyleSheet(m_documentCss);
     const QString adapted = adaptHtmlForQtDocument(sanitizedHtml);
     m_doc->setHtml(QStringLiteral("<html><body>") + adapted + QStringLiteral("</body></html>"));
+    m_appliedRawHtml = sanitizedHtml;
+    m_appliedMaxImgWidth = targetImgW;
+    m_lastTableViewportWidth = -1;
+    applyJoplinTableFormatting();
     moveCursor(QTextCursor::Start);
     verticalScrollBar()->setValue(scrollVal);
 }
 
 void MarkdownPreview::clearCache() {
     m_doc->clearImageCache();
+    m_appliedRawHtml.clear();
+}
+
+void MarkdownPreview::setContentMaxWidth(int maxWidthPx) {
+    m_contentMaxWidth = qMax(0, maxWidthPx);
+    if (m_contentMaxWidth <= 0) {
+        setViewportMargins(0, 0, 0, 0);
+    } else {
+        const int avail = width() - (verticalScrollBar()->isVisible() ? verticalScrollBar()->width() : 0);
+        const int pad = qMax(0, (avail - m_contentMaxWidth) / 2);
+        setViewportMargins(pad, 0, pad, 0);
+    }
+    m_lastTableViewportWidth = -1;
+    applyJoplinTableFormatting();
 }
 
 void MarkdownPreview::resizeEvent(QResizeEvent *event) {
     QTextBrowser::resizeEvent(event);
+    if (m_contentMaxWidth > 0) {
+        const int avail = width() - (verticalScrollBar()->isVisible() ? verticalScrollBar()->width() : 0);
+        const int pad = qMax(0, (avail - m_contentMaxWidth) / 2);
+        setViewportMargins(pad, 0, pad, 0);
+    }
     m_doc->setMaxImageWidth(qMax(240, viewport()->width() - 48));
+    if (!m_formattingTables && qAbs(viewport()->width() - m_lastTableViewportWidth) > 4) {
+        applyJoplinTableFormatting();
+    }
+}
+
+void MarkdownPreview::contextMenuEvent(QContextMenuEvent *event) {
+    QMenu menu(this);
+    const QTextCursor clickCur = cursorForPosition(event->pos());
+
+    QString imgResId;
+    QTextCharFormat cf = clickCur.charFormat();
+    if (!cf.isImageFormat()) {
+        QTextCursor probe = clickCur;
+        if (probe.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor, 1)) {
+            cf = probe.charFormat();
+        }
+    }
+    if (cf.isImageFormat()) {
+        const QUrl u(cf.toImageFormat().name());
+        if (u.scheme().toLower() == QStringLiteral("jot")) {
+            imgResId = u.host();
+            if (imgResId.isEmpty()) {
+                imgResId = u.path();
+                while (imgResId.startsWith(QLatin1Char('/'))) imgResId.remove(0, 1);
+            }
+        }
+    }
+    const QString href = anchorAt(event->pos());
+
+    bool addedTop = false;
+    if (!imgResId.isEmpty() && m_client && m_client->isOpen()) {
+        menu.addAction(L("打开…", "Open…"), [this, imgResId]() {
+            m_client->call(QStringLiteral("open_resource_external"), {{QStringLiteral("id"), imgResId}});
+        });
+        menu.addAction(L("另存为…", "Save as…"), [this, imgResId]() {
+            const JotResult meta = m_client->call(QStringLiteral("get_resource_meta"), {{QStringLiteral("id"), imgResId}});
+            QString defName = meta.ok ? meta.value.toObject().value(QStringLiteral("filename")).toString() : imgResId;
+            if (defName.isEmpty()) defName = imgResId;
+            const QString outPath = QFileDialog::getSaveFileName(this, L("图片另存为", "Save Image As"), defName);
+            if (!outPath.isEmpty()) {
+                m_client->call(QStringLiteral("save_resource_as"), {
+                    {QStringLiteral("id"), imgResId},
+                    {QStringLiteral("output_path"), outPath},
+                });
+            }
+        });
+        menu.addAction(L("复制图片", "Copy image"), [this, imgResId]() {
+            const ResourceBytes blob = m_client->readResourceBytes(imgResId);
+            if (blob.found && !blob.data.isEmpty()) {
+                QImage img;
+                if (img.loadFromData(blob.data)) {
+                    QApplication::clipboard()->setImage(img);
+                }
+            }
+        });
+        addedTop = true;
+    } else if (!href.isEmpty()) {
+        const QUrl u(href);
+        const QString scheme = u.scheme().toLower();
+        if (scheme == QStringLiteral("http") || scheme == QStringLiteral("https")) {
+            menu.addAction(L("打开…", "Open…"), [this, href]() { emit externalUrlClicked(href); });
+            menu.addAction(L("复制链接地址", "Copy Link Address"), [href]() {
+                QApplication::clipboard()->setText(href);
+            });
+            addedTop = true;
+        } else if (scheme == QStringLiteral("jot")) {
+            QString targetId = u.host();
+            if (targetId.isEmpty()) {
+                targetId = u.path();
+                while (targetId.startsWith(QLatin1Char('/'))) targetId.remove(0, 1);
+            }
+            menu.addAction(L("打开…", "Open…"), [this, targetId]() { emit internalLinkClicked(targetId); });
+            menu.addAction(L("复制链接地址", "Copy Link Address"), [targetId]() {
+                QApplication::clipboard()->setText(QStringLiteral(":/") + targetId);
+            });
+            addedTop = true;
+        }
+    }
+
+    if (textCursor().hasSelection()) {
+        if (addedTop) menu.addSeparator();
+        menu.addAction(L("复制", "Copy"), this, &QTextEdit::copy);
+    }
+
+    if (!menu.isEmpty()) {
+        menu.exec(event->globalPos());
+    }
 }
 
 QString MarkdownPreview::adaptHtmlForQtDocument(const QString &html) const {
@@ -128,31 +273,8 @@ QString MarkdownPreview::adaptHtmlForQtDocument(const QString &html) const {
     static const QRegularExpression hrRe(QStringLiteral("<hr\\s*/?>"), QRegularExpression::CaseInsensitiveOption);
     out.replace(hrRe, hrHtml);
 
-    // 4. Stretch GFM tables to full preview width (matching Joplin) and apply Joplin alternating zebra
-    //    row background directly onto <td> cells (Qt QTextDocument ignores background-color on <tr>).
-    static const QRegularExpression tableOpenRe(
-        QStringLiteral("<table(\\s[^>]*)?>"),
-        QRegularExpression::CaseInsensitiveOption
-    );
-    {
-        QString tblOut;
-        int tPos = 0;
-        auto tIt = tableOpenRe.globalMatch(out);
-        while (tIt.hasNext()) {
-            const auto tm = tIt.next();
-            tblOut += out.mid(tPos, tm.capturedStart() - tPos);
-            const QString tag = tm.captured(0);
-            if (tag.contains(QStringLiteral("width="), Qt::CaseInsensitive)) {
-                tblOut += tag;
-            } else {
-                tblOut += QStringLiteral("<table width=\"100%\"") + tm.captured(1) + QStringLiteral(">");
-            }
-            tPos = static_cast<int>(tm.capturedEnd());
-        }
-        tblOut += out.mid(tPos);
-        out = tblOut;
-    }
-
+    // 4. Apply alternating zebra row background onto <td> cells (applyJoplinTableFormatting() handles
+    //    exact Joplin `padding: 0.5em 1em`, 2px header border, and Chromium-like column width distribution).
     const QString zebraBg = m_palette.isDark ? QStringLiteral("#262a31") : QStringLiteral("#f7f7f7");
     static const QRegularExpression tbodyRe(
         QStringLiteral("<tbody\\b[^>]*>([\\s\\S]*?)</tbody>"),
@@ -198,4 +320,152 @@ QString MarkdownPreview::adaptHtmlForQtDocument(const QString &html) const {
     out = zebraOut;
 
     return out;
+}
+
+void MarkdownPreview::applyJoplinTableFormatting() {
+    if (!m_doc || !m_doc->rootFrame() || m_formattingTables) return;
+    m_formattingTables = true;
+    m_lastTableViewportWidth = viewport()->width();
+
+    const QColor tableBg(m_palette.isDark ? QStringLiteral("#262a31") : QStringLiteral("#f7f7f7"));
+    const QColor tableBorder(m_palette.isDark ? QStringLiteral("#3e434c") : m_palette.borderCode);
+    // Exact Joplin `noteStyle.ts`: `table td, th { padding: .5em 1em .5em 1em; }` (8px V, 15px H at 15px font)
+    const qreal padV = qRound(m_fontSizePx * 0.53);
+    const qreal padH = qRound(m_fontSizePx * 1.0);
+
+    // CRITICAL: Wrap all QTextTable & QTextTableCell format mutations inside a SINGLE edit block!
+    // Without beginEditBlock()/endEditBlock(), Qt triggers a full O(R*C) table relayout on every single
+    // cell.setFormat(), causing O((R*C)^2) = 4+ second UI freezes on 40-row vocabulary tables!
+    QTextCursor batchCursor(m_doc);
+    batchCursor.beginEditBlock();
+    bool formattedAnyTable = false;
+
+    const auto childFrames = m_doc->rootFrame()->childFrames();
+    for (QTextFrame *frame : childFrames) {
+        auto *table = qobject_cast<QTextTable *>(frame);
+        if (!table) continue;
+
+        // Skip synthetic 1x1 borderless `<hr>` divider tables
+        if (table->rows() == 1 && table->columns() == 1 && table->format().border() == 0.0) {
+            continue;
+        }
+        formattedAnyTable = true;
+
+        const bool isFirstBlock = (table->firstCursorPosition().position() <= 1);
+        const bool hasHeader = (table->format().headerRowCount() > 0) || (table->rows() >= 2);
+        const int rows = table->rows();
+        const int cols = table->columns();
+
+        // Measure per-column natural text widths to replicate Chromium `table-layout: auto` column proportions
+        // (prevents Qt QTextTable from squeezing 5-char Kana like `プレゼント` while over-expanding 1-char `名`).
+        const QFontMetricsF fm(m_doc->defaultFont());
+        QVector<qreal> maxColPx(cols, 0.0);
+        QVector<qreal> maxBodyPx(cols, 0.0);
+        QVector<qreal> sumBodyPx(cols, 0.0);
+        const int bodyRows = qMax(1, hasHeader ? (rows - 1) : rows);
+
+        for (int r = 0; r < rows; ++r) {
+            for (int c = 0; c < cols; ++c) {
+                const QTextTableCell cell = table->cellAt(r, c);
+                if (!cell.isValid()) continue;
+                qreal cellMaxLine = 0.0;
+                QTextCursor cur = cell.firstCursorPosition();
+                const int endPos = cell.lastCursorPosition().position();
+                while (cur.position() <= endPos) {
+                    const QString blkText = cur.block().text();
+                    const QStringList subLines = blkText.split(QChar(0x2028));
+                    for (const QString &sl : subLines) {
+                        cellMaxLine = qMax(cellMaxLine, fm.horizontalAdvance(sl));
+                    }
+                    if (!cur.movePosition(QTextCursor::NextBlock) || cur.position() > endPos) break;
+                }
+                maxColPx[c] = qMax(maxColPx[c], cellMaxLine);
+                if (!hasHeader || r >= 1) {
+                    maxBodyPx[c] = qMax(maxBodyPx[c], cellMaxLine);
+                    sumBodyPx[c] += cellMaxLine;
+                }
+            }
+        }
+
+        qreal totalNaturalPx = 2.0;
+        for (int c = 0; c < cols; ++c) {
+            totalNaturalPx += maxColPx[c] + 2.0 * padH + 4.0;
+        }
+        const qreal availPx = qMax<qreal>(260.0, viewport()->width() - 2.0 * m_doc->documentMargin() - 4.0);
+
+        QTextTableFormat tf = table->format();
+        tf.clearColumnWidthConstraints();
+        if (cols >= 2 && totalNaturalPx > availPx) {
+            QVector<qreal> weights(cols, 0.0);
+            qreal weightSum = 0.0;
+            for (int c = 0; c < cols; ++c) {
+                const qreal avgBody = sumBodyPx[c] / static_cast<qreal>(bodyRows);
+                const qreal refMax = (hasHeader && rows >= 2 && maxBodyPx[c] > 0.0) ? maxBodyPx[c] : maxColPx[c];
+                // Damped Chromium-style column weight: preserves short Kana/vocab columns (`プレゼント`) on 1 line,
+                // keeps 1-char `名` (`词性`) compact, and wraps long example sentences smoothly.
+                const qreal damped = qMin<qreal>(refMax, m_fontSizePx * 6.5)
+                                   + 0.48 * qMax<qreal>(0.0, refMax - m_fontSizePx * 6.5);
+                const qreal eff = 2.0 * padH + 4.0 + 0.72 * damped + 0.28 * avgBody;
+                weights[c] = qMax<qreal>(2.0 * padH + m_fontSizePx * 1.2, eff);
+                weightSum += weights[c];
+            }
+            QVector<QTextLength> constraints;
+            constraints.reserve(cols);
+            for (int c = 0; c < cols; ++c) {
+                const qreal pct = (weights[c] / qMax<qreal>(1.0, weightSum)) * 99.6;
+                constraints.append(QTextLength(QTextLength::PercentageLength, pct));
+            }
+            tf.setWidth(QTextLength(QTextLength::PercentageLength, 99.6));
+            tf.setColumnWidthConstraints(constraints);
+        } else {
+            tf.setWidth(QTextLength(QTextLength::VariableLength, 0));
+        }
+
+        tf.setBorderCollapse(true);
+        tf.setBorder(1.0);
+        tf.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
+        tf.setBorderBrush(tableBorder);
+        tf.setCellSpacing(0);
+        tf.setCellPadding(0);
+        tf.setTopMargin(isFirstBlock ? 0.0 : qRound(m_fontSizePx * 1.45));
+        tf.setBottomMargin(qRound(m_fontSizePx * 1.2));
+        table->setFormat(tf);
+
+        for (int r = 0; r < rows; ++r) {
+            for (int c = 0; c < cols; ++c) {
+                QTextTableCell cell = table->cellAt(r, c);
+                if (!cell.isValid()) continue;
+                QTextTableCellFormat cf = cell.format().toTableCellFormat();
+                cf.setTopPadding(padV);
+                cf.setBottomPadding(padV);
+                cf.setLeftPadding(padH);
+                cf.setRightPadding(padH);
+                cf.setBorder(1.0);
+                cf.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
+                cf.setBorderBrush(tableBorder);
+
+                if (hasHeader && r == 0) {
+                    cf.setBackground(tableBg);
+                    // Joplin `table th { border-bottom: 2px solid ${theme.codeBorderColor}; }`
+                    cf.setBottomBorder(2.0);
+                    cf.setBottomBorderStyle(QTextFrameFormat::BorderStyle_Solid);
+                    cf.setBottomBorderBrush(tableBorder);
+                } else if (hasHeader && (r % 2 == 0)) {
+                    cf.setBackground(tableBg);
+                }
+                cell.setFormat(cf);
+            }
+        }
+    }
+
+    batchCursor.endEditBlock();
+    if (formattedAnyTable) {
+        // Qt 6 QTextDocumentLayout quirk: formatting a large QTextTable (>= ~200 cell blocks)
+        // right after setHtml() can leave trailing blocks AFTER the table (such as `<img>`
+        // attachments at the bottom of a vocabulary table) unlaid-out at rect 0x0 so
+        // loadResource() is never invoked. Marking the document dirty once after endEditBlock()
+        // forces QTextDocumentLayout to lay out every trailing block reliably.
+        m_doc->markContentsDirty(0, qMax(1, m_doc->characterCount()));
+    }
+    m_formattingTables = false;
 }

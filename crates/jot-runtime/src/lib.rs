@@ -363,7 +363,7 @@ impl JotRuntime {
                 #[derive(Deserialize)]
                 struct Payload {
                     id: String,
-                    #[serde(default)]
+                    #[serde(default, deserialize_with = "deserialize_double_opt")]
                     parent_id: Option<Option<String>>,
                     #[serde(default)]
                     title: Option<String>,
@@ -371,9 +371,9 @@ impl JotRuntime {
                     body: Option<String>,
                     #[serde(default)]
                     is_todo: Option<bool>,
-                    #[serde(default)]
+                    #[serde(default, deserialize_with = "deserialize_double_opt")]
                     todo_due: Option<Option<i64>>,
-                    #[serde(default)]
+                    #[serde(default, deserialize_with = "deserialize_double_opt")]
                     todo_completed: Option<Option<i64>>,
                 }
                 let p: Payload = if params.get("payload").is_some() {
@@ -402,6 +402,30 @@ impl JotRuntime {
                     .map_err(|e| e.to_string())?;
                 self.edit_notify.notify_one();
                 to_ok(note)
+            }
+            "duplicate_note" => {
+                let nid = parse_id(&req_str(&params, "id")?)?;
+                let orig = self
+                    .store
+                    .get_note(nid)
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| "笔记不存在".to_string())?;
+                let dup = if orig.is_todo {
+                    self.store
+                        .create_todo(orig.parent_id, orig.title, orig.body, orig.todo_due)
+                        .map_err(|e| e.to_string())?
+                } else {
+                    self.store
+                        .create_note(orig.parent_id, orig.title, orig.body)
+                        .map_err(|e| e.to_string())?
+                };
+                if let Ok(tags) = self.store.get_note_tags(nid) {
+                    for t in tags {
+                        let _ = self.store.add_tag_to_note(dup.id, &t.title);
+                    }
+                }
+                self.edit_notify.notify_one();
+                to_ok(dup)
             }
             "delete_note" => {
                 let id = req_str(&params, "id")?;
@@ -1407,6 +1431,15 @@ JotLite 是一款面向极低内存与高响应设计的开源笔记工具（纯
     }
 }
 
+/// Distinguishes omitted JSON field (`None`) from explicit `null` (`Some(None)`) or value (`Some(Some(v))`).
+fn deserialize_double_opt<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1455,6 +1488,41 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(hits.as_array().unwrap().len(), 1);
+
+        // Verify duplicate_note copies content and tags, and todo_due can be set & cleared with explicit null
+        let _ = rt
+            .dispatch_json(
+                "add_tag_to_note",
+                json!({ "note_id": note_id, "title": "dup-tag" }),
+            )
+            .await
+            .unwrap();
+        let _ = rt
+            .dispatch_json(
+                "save_note",
+                json!({ "id": note_id, "is_todo": true, "todo_due": 1_800_000_000_000i64 }),
+            )
+            .await
+            .unwrap();
+        let dup = rt
+            .dispatch_json("duplicate_note", json!({ "id": note_id }))
+            .await
+            .unwrap();
+        let dup_id = dup["id"].as_str().unwrap().to_string();
+        assert_ne!(dup_id, note_id);
+        assert_eq!(dup["title"].as_str().unwrap(), "Native Note");
+        assert_eq!(dup["todo_due"].as_i64(), Some(1_800_000_000_000));
+        let dup_tags = rt
+            .dispatch_json("get_note_tags", json!({ "note_id": dup_id }))
+            .await
+            .unwrap();
+        assert_eq!(dup_tags.as_array().unwrap().len(), 1);
+
+        let cleared = rt
+            .dispatch_json("save_note", json!({ "id": dup_id, "todo_due": null }))
+            .await
+            .unwrap();
+        assert!(cleared["todo_due"].is_null());
 
         let _ = rt
             .dispatch_json("trash_note", json!({ "id": note_id }))

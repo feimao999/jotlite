@@ -25,7 +25,7 @@ QIcon makeColorSwatchIcon(const QColor &color) {
 EditorToolbar::EditorToolbar(QWidget *parent) : QWidget(parent) {
     setObjectName(QStringLiteral("EditorToolbar"));
     setAttribute(Qt::WA_StyledBackground, true);
-    setFixedHeight(36);
+    setFixedHeight(39);
     m_palette = ThemeManager::paletteFor(QStringLiteral("light"));
 
     auto *root = new QHBoxLayout(this);
@@ -98,6 +98,8 @@ EditorToolbar::EditorToolbar(QWidget *parent) : QWidget(parent) {
         connect(btn, &QToolButton::clicked, this, [this, id]() {
             if (id == QStringLiteral("attachFile")) {
                 emit attachFileRequested();
+            } else if (id == QStringLiteral("linkToNote")) {
+                emit linkToNoteRequested();
             } else if (id == QStringLiteral("find")) {
                 emit findRequested();
             } else {
@@ -134,32 +136,23 @@ EditorToolbar::EditorToolbar(QWidget *parent) : QWidget(parent) {
 
     // =========================================================================
     // Mode 1: Authentic Joplin Markdown Toolbar (CodeMirror/Toolbar.tsx)
-    // B I | Link InlineCode CodeBlock Attach | UL OL Checklist H HR Quote Table DateTime
+    // B I | Link LinkToNote Code Attach | UL OL TodoList H(plain) HR(•••) Table DateTime Highlight
     // =========================================================================
     addSimpleTo(m_mdItems, "bold", "bold", L("粗体 (Ctrl+B)", "Bold (Ctrl+B)"));
     addSimpleTo(m_mdItems, "italic", "italic", L("斜体 (Ctrl+I)", "Italic (Ctrl+I)"));
 
     addSimpleTo(m_mdItems, "link", "link", L("超链接 (Ctrl+K)", "Hyperlink (Ctrl+K)"), true);
-    addSimpleTo(m_mdItems, "inlineCode", "code", L("行内代码", "Code"));
-    addSimpleTo(m_mdItems, "codeBlock", "code-braces", L("代码块", "Code block"));
+    addSimpleTo(m_mdItems, "linkToNote", "link-note", L("链接到笔记", "Link to note"));
+    addSimpleTo(m_mdItems, "textCode", "code-braces", L("代码", "Code"));
     addSimpleTo(m_mdItems, "attachFile", "attach", L("附加文件", "Attach file"));
 
     addSimpleTo(m_mdItems, "bulletList", "list-ul", L("无序列表", "Bulleted list"), true);
     addSimpleTo(m_mdItems, "orderedList", "list-ol", L("有序列表", "Numbered list"));
-    addSimpleTo(m_mdItems, "taskList", "checkbox", L("复选框列表", "Checkbox list"));
-
-    auto *mdHeadingMenu = new QMenu(this);
-    mdHeadingMenu->addAction(L("正文", "Paragraph"), [this]() { emit formatAction(QStringLiteral("heading0")); });
-    for (int i = 1; i <= 6; ++i) {
-        mdHeadingMenu->addAction(QStringLiteral("H%1").arg(i), [this, i]() {
-            emit formatAction(QStringLiteral("heading%1").arg(i));
-        });
-    }
-    addMenuTo(m_mdItems, "heading", "heading", L("标题", "Heading"), mdHeadingMenu);
-    addSimpleTo(m_mdItems, "hr", "hr", L("水平分隔线", "Horizontal line"));
-    addSimpleTo(m_mdItems, "quote", "quote", L("引用", "Blockquote"));
-    addSimpleTo(m_mdItems, "table", "table", L("表格", "Table"));
-    addSimpleTo(m_mdItems, "dateTime", "calendar", L("插入日期时间", "Insert date & time"));
+    addSimpleTo(m_mdItems, "taskList", "todo-list", L("复选框列表", "Checkbox list"));
+    addSimpleTo(m_mdItems, "heading", "heading", L("标题", "Heading"));
+    addSimpleTo(m_mdItems, "hr", "hr-dots", L("水平分隔线", "Horizontal Rule"));
+    addSimpleTo(m_mdItems, "table", "table", L("插入表格", "Insert table"));
+    addSimpleTo(m_mdItems, "dateTime", "calendar-plus", L("插入日期时间", "Insert time"));
     addSimpleTo(m_mdItems, "highlight", "highlight", L("高亮 (==文本==)", "Highlight"));
 
     // =========================================================================
@@ -299,7 +292,8 @@ void EditorToolbar::setTheme(const ThemePalette &palette) {
 }
 
 void EditorToolbar::refreshIcons() {
-    const QColor ic(m_palette.fgIcon);
+    // Authentic Joplin softer slate icon color (~#58606d in Light, #c2c8d2 in Dark)
+    const QColor ic(m_palette.isDark ? QStringLiteral("#c2c8d2") : QStringLiteral("#58606d"));
     const QColor activePillFg(QStringLiteral("#ffffff"));
 
     m_backBtn->setIcon(IconProvider::icon(QStringLiteral("back"), ic, 14));
@@ -399,6 +393,7 @@ void EditorToolbar::showOverflowMenu() {
         } else {
             menu.addAction(ic, it.tooltip, [this, id = it.id]() {
                 if (id == QStringLiteral("attachFile")) emit attachFileRequested();
+                else if (id == QStringLiteral("linkToNote")) emit linkToNoteRequested();
                 else if (id == QStringLiteral("find")) emit findRequested();
                 else emit formatAction(id);
             });

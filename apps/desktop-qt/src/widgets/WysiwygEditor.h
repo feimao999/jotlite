@@ -23,6 +23,8 @@ public:
     void loadFromMarkdown(const QString &markdown);
     QString exportMarkdown() const;
     bool hasUnsavedEdits() const { return m_dirtySinceLoad; }
+    void setContentMaxWidth(int maxWidthPx);
+    void pasteAsText();
 
     void applyAction(const QString &action, const QString &dateTimeText = QString());
     void insertAttachment(const QString &filename, const QString &resourceId, bool isImage);
@@ -38,6 +40,7 @@ signals:
     void filesDropped(const QStringList &paths);
 
 protected:
+    void keyPressEvent(QKeyEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
     void insertFromMimeData(const QMimeData *source) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
@@ -54,6 +57,7 @@ private:
     ThemePalette m_palette;
     QString m_documentCss;
     QTimer *m_syncTimer = nullptr;
+    int m_contentMaxWidth = 0;
     bool m_loading = false;
     bool m_dirtySinceLoad = false;
 };

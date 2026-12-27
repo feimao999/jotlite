@@ -201,17 +201,17 @@ QMainWindow, QDialog {
     background-color: %2;
     color: %3;
 }
-/* Authentic compact Joplin Windows MenuBar */
+/* Authentic compact Joplin Windows MenuBar (borderless bottom, ~33px physical @ 125% DPI) */
 QMenuBar {
     background-color: %4;
     color: %3;
-    border-bottom: 1px solid %9;
+    border-bottom: none;
     padding: 0px 2px;
     font-family: "Segoe UI", "Microsoft YaHei UI", "Roboto", sans-serif;
     font-size: 12px;
 }
 QMenuBar::item {
-    padding: 3px 7px;
+    padding: 4px 7px;
     background: transparent;
     border-radius: 2px;
 }
@@ -245,13 +245,13 @@ QSplitter::handle {
 QSplitter::handle:hover {
     background-color: %7;
 }
-/* Clean Joplin split divider: no thin gray vertical rule between left scrollbar & right preview */
+/* Authentic Joplin `note-editor-viewer-row.scss`: 1px solid dividerColor (#dddddd) between editor & viewer */
 #MdSplit::handle {
-    background-color: transparent;
-    width: 2px;
+    background-color: %5;
+    width: 1px;
 }
 #MdSplit::handle:hover {
-    background-color: %9;
+    background-color: %7;
 }
 /* Iconic Joplin Dark-Slate Sidebar (Scheme 2) */
 #SidebarWidget {
@@ -434,7 +434,7 @@ QSplitter::handle:hover {
     background: transparent;
     color: %3;
     border: none;
-    font-size: 16px;
+    font-size: 18px;
     font-weight: 700;
     padding: 1px 0px;
 }
@@ -491,7 +491,7 @@ QSplitter::handle:hover {
 }
 #TagStatusBar {
     background-color: %2;
-    border-top: 1px solid %5;
+    border-top: none;
     color: %20;
     font-size: 12px;
 }
@@ -687,12 +687,12 @@ QScrollBar:vertical {
     margin: 0px;
 }
 QScrollBar::handle:vertical {
-    background: rgba(120, 128, 140, 0.36);
+    background: rgba(100, 106, 115, 0.56);
     border-radius: 3.5px;
     min-height: 24px;
 }
 QScrollBar::handle:vertical:hover {
-    background: rgba(120, 128, 140, 0.56);
+    background: rgba(88, 94, 104, 0.76);
 }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical,
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal {
@@ -705,7 +705,7 @@ QScrollBar:horizontal {
     margin: 0px;
 }
 QScrollBar::handle:horizontal {
-    background: rgba(120, 128, 140, 0.36);
+    background: rgba(100, 106, 115, 0.56);
     border-radius: 3.5px;
     min-width: 24px;
 }
@@ -735,13 +735,13 @@ QString ThemeManager::buildDocumentCss(
         famCss = QStringLiteral("\"%1\", ").arg(customFamily.trimmed()) + famCss;
     }
     const int px = qBound(10, editorFontPx, 28);
-    // Explicit pixel line-height matches Chromium `font-size * 1.6` (24px at 15px) and prevents Qt
-    // QTextDocument from multiplying CJK font metrics height (~19.5px * 1.6 = 31px) on <br> softbreaks.
-    const int bodyLinePx = qRound(px * 1.6);
-    const int cellLinePx = qRound(px * 1.35);
+    // Explicit pixel line-height calibrated so Qt QTextDocument renders at Joplin's exact 31.1px physical
+    // line step (@ 125% DPI for 15px font) across both prose and table cells (`noteStyle.ts`).
+    const int bodyLinePx = qRound(px * 1.72);
+    const int cellLinePx = bodyLinePx;
     const int paraMarginPx = qRound(px * 1.35);
     const QString tableBg = p.isDark ? QStringLiteral("#262a31") : QStringLiteral("#f7f7f7");
-    const QString tableBorder = p.isDark ? QStringLiteral("#3e434c") : QStringLiteral("#e2e4e8");
+    const QString tableBorder = p.isDark ? QStringLiteral("#3e434c") : p.borderCode;
     QString css = QStringLiteral(R"(
 body, p, li, div, blockquote {
     font-family: %11;
@@ -793,13 +793,14 @@ table {
 }
 th, td {
     border: 1px solid %13;
-    padding: 5px 9px;
+    padding: 8px 15px;
     vertical-align: middle;
     white-space: pre-wrap;
 }
 th {
     background-color: %12;
-    font-weight: 600;
+    border-bottom: 2px solid %13;
+    font-weight: 700;
     text-align: left;
 }
 mark {

@@ -46,6 +46,9 @@ public:
     explicit NoteListModel(QObject *parent = nullptr);
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
     QVariant data(const QModelIndex &index, int role = Qt::DisplayRole) const override;
+    Qt::ItemFlags flags(const QModelIndex &index) const override;
+    QStringList mimeTypes() const override;
+    QMimeData *mimeData(const QModelIndexList &indexes) const override;
 
     void setEntries(QList<NoteListEntry> entries);
     const QList<NoteListEntry> &entries() const { return m_entries; }
@@ -68,10 +71,14 @@ public:
     void setTrashMode(bool isTrash);
     void setNotes(const QJsonArray &notes, bool isTrash = false, bool isSearch = false);
     QString firstNoteId() const { return m_model->entries().isEmpty() ? QString() : m_model->entries().first().id; }
+    bool containsNoteId(const QString &noteId) const { return !noteId.isEmpty() && m_model->indexOfId(noteId) >= 0; }
     void setSelectedNoteId(const QString &noteId);
+    QStringList selectedNoteIds() const;
     void setSortState(const QString &field, bool ascending);
     void setUncompletedTodosOnTop(bool onTop);
     bool uncompletedTodosOnTop() const { return m_uncompletedTodosOnTop; }
+    void setShowCompletedTodos(bool show);
+    bool showCompletedTodos() const { return m_showCompletedTodos; }
     void focusSearch();
     void clearSearch();
     QString searchText() const;
@@ -107,5 +114,6 @@ private:
     QString m_sortField = QStringLiteral("updated_at");
     bool m_sortAsc = false;
     bool m_uncompletedTodosOnTop = true;
+    bool m_showCompletedTodos = true;
     bool m_isTrash = false;
 };

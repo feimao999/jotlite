@@ -1,15 +1,21 @@
 #include "WysiwygEditor.h"
 
+#include <QApplication>
+#include <QClipboard>
 #include <QContextMenuEvent>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QFileDialog>
 #include <QInputDialog>
+#include <QJsonObject>
+#include <QKeyEvent>
 #include <QMenu>
 #include <QMimeData>
 #include <QRegularExpression>
 #include <QResizeEvent>
 #include <QScrollBar>
 #include <QTextBlock>
+#include <QTextImageFormat>
 #include <QTextList>
 #include <QTextTable>
 #include <QUrl>
@@ -22,6 +28,9 @@ WysiwygEditor::WysiwygEditor(JotClient *client, QWidget *parent)
     : QTextEdit(parent), m_client(client) {
     m_doc = new JotTextDocument(client, this);
     m_doc->setDocumentMargin(22);
+    connect(m_doc, &JotTextDocument::imagesUpdated, this, [this]() {
+        if (viewport()) viewport()->update();
+    });
     setDocument(m_doc);
     setAcceptRichText(true);
     setAcceptDrops(true);
@@ -30,7 +39,7 @@ WysiwygEditor::WysiwygEditor(JotClient *client, QWidget *parent)
 
     m_syncTimer = new QTimer(this);
     m_syncTimer->setSingleShot(true);
-    m_syncTimer->setInterval(260);
+    m_syncTimer->setInterval(500);
     connect(m_syncTimer, &QTimer::timeout, this, [this]() {
         if (!m_loading) {
             emit markdownEdited(exportMarkdown());
@@ -62,6 +71,7 @@ void WysiwygEditor::loadFromMarkdown(const QString &markdown) {
     m_loading = true;
     m_dirtySinceLoad = false;
     m_syncTimer->stop();
+    m_doc->resetForNewDocument();
     m_doc->setMaxImageWidth(qMax(240, viewport()->width() - 48));
     m_doc->setDefaultStyleSheet(m_documentCss);
 
@@ -243,6 +253,7 @@ void WysiwygEditor::toggleList(QTextListFormat::Style style, bool taskList) {
 void WysiwygEditor::applyAction(const QString &action, const QString &dateTimeText) {
     if (action == QStringLiteral("undo")) { undo(); return; }
     if (action == QStringLiteral("redo")) { redo(); return; }
+    if (action == QStringLiteral("pasteAsText")) { pasteAsText(); return; }
 
     QTextCursor c = textCursor();
     QTextCharFormat cf = c.charFormat();
@@ -429,12 +440,122 @@ int WysiwygEditor::replaceAll(const QString &query, const QString &replacement, 
 }
 
 void WysiwygEditor::contextMenuEvent(QContextMenuEvent *event) {
-    QMenu *menu = createStandardContextMenu();
-    QTextCursor c = textCursor();
-    if (QTextTable *table = c.currentTable()) {
-        const QTextTableCell cell = table->cellAt(c);
-        menu->addSeparator();
-        QMenu *tblMenu = menu->addMenu(L("表格操作", "Table"));
+    // Exact upstream Joplin TinyMCE right-click menu (`utils/contextMenu.ts`):
+    // - Resource / Image / Link actions when right-clicking an image or link
+    // - Cut / Copy ONLY shown when text is selected (HIDDEN on blank/unselected click!)
+    // - Two paste modes: Paste (rich/image) + Paste as text (plain text)
+    // - Table operations submenu when cursor is inside a table
+    QMenu menu(this);
+    const QTextCursor clickCur = cursorForPosition(event->pos());
+    const QTextCursor curSel = textCursor();
+    const bool hasSelection = curSel.hasSelection();
+    const bool ro = isReadOnly();
+
+    // Detect image under cursor
+    QString imgResId;
+    auto checkImgAt = [](const QTextCursor &tc) -> QString {
+        QTextCharFormat cf = tc.charFormat();
+        if (!cf.isImageFormat()) {
+            QTextCursor probe = tc;
+            if (probe.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor, 1)) {
+                cf = probe.charFormat();
+            }
+        }
+        if (cf.isImageFormat()) {
+            const QUrl u(cf.toImageFormat().name());
+            if (u.scheme().toLower() == QStringLiteral("jot")) {
+                QString id = u.host();
+                if (id.isEmpty()) {
+                    id = u.path();
+                    while (id.startsWith(QLatin1Char('/'))) id.remove(0, 1);
+                }
+                return id;
+            }
+        }
+        return {};
+    };
+    imgResId = checkImgAt(clickCur);
+    const QString href = anchorAt(event->pos());
+
+    bool addedTopSection = false;
+    if (!imgResId.isEmpty() && m_client && m_client->isOpen()) {
+        menu.addAction(L("打开…", "Open…"), [this, imgResId]() {
+            m_client->call(QStringLiteral("open_resource_external"), {{QStringLiteral("id"), imgResId}});
+        });
+        menu.addAction(L("另存为…", "Save as…"), [this, imgResId]() {
+            const JotResult meta = m_client->call(QStringLiteral("get_resource_meta"), {{QStringLiteral("id"), imgResId}});
+            QString defName = meta.ok ? meta.value.toObject().value(QStringLiteral("filename")).toString() : imgResId;
+            if (defName.isEmpty()) defName = imgResId;
+            const QString outPath = QFileDialog::getSaveFileName(this, L("图片另存为", "Save Image As"), defName);
+            if (!outPath.isEmpty()) {
+                m_client->call(QStringLiteral("save_resource_as"), {
+                    {QStringLiteral("id"), imgResId},
+                    {QStringLiteral("output_path"), outPath},
+                });
+            }
+        });
+        menu.addAction(L("复制图片", "Copy image"), [this, imgResId]() {
+            const ResourceBytes blob = m_client->readResourceBytes(imgResId);
+            if (blob.found && !blob.data.isEmpty()) {
+                QImage img;
+                if (img.loadFromData(blob.data)) {
+                    QApplication::clipboard()->setImage(img);
+                }
+            }
+        });
+        addedTopSection = true;
+    } else if (!href.isEmpty()) {
+        const QUrl u(href);
+        const QString scheme = u.scheme().toLower();
+        if (scheme == QStringLiteral("http") || scheme == QStringLiteral("https")) {
+            menu.addAction(L("打开…", "Open…"), [this, href]() {
+                if (m_client) m_client->call(QStringLiteral("open_external_url"), {{QStringLiteral("url"), href}});
+            });
+            menu.addAction(L("复制链接地址", "Copy Link Address"), [href]() {
+                QApplication::clipboard()->setText(href);
+            });
+            addedTopSection = true;
+        } else if (scheme == QStringLiteral("jot") && m_client && m_client->isOpen()) {
+            QString targetId = u.host();
+            if (targetId.isEmpty()) {
+                targetId = u.path();
+                while (targetId.startsWith(QLatin1Char('/'))) targetId.remove(0, 1);
+            }
+            menu.addAction(L("打开…", "Open…"), [this, targetId]() {
+                m_client->call(QStringLiteral("open_resource_external"), {{QStringLiteral("id"), targetId}});
+            });
+            menu.addAction(L("复制链接地址", "Copy Link Address"), [targetId]() {
+                QApplication::clipboard()->setText(QStringLiteral(":/") + targetId);
+            });
+            addedTopSection = true;
+        }
+    }
+
+    const QClipboard *cb = QApplication::clipboard();
+    const QMimeData *md = cb ? cb->mimeData() : nullptr;
+    const bool canPasteAny = !ro && md && (md->hasImage() || md->hasUrls() || md->hasHtml() || md->hasText());
+    const bool canPastePlain = !ro && md && (md->hasText() || md->hasHtml());
+    const bool showCutCopy = hasSelection && imgResId.isEmpty();
+
+    if (addedTopSection && (showCutCopy || canPasteAny || canPastePlain)) {
+        menu.addSeparator();
+    }
+
+    if (showCutCopy) {
+        if (!ro) menu.addAction(L("剪切", "Cut"), this, &QTextEdit::cut);
+        menu.addAction(L("复制", "Copy"), this, &QTextEdit::copy);
+    }
+    if (canPasteAny) {
+        menu.addAction(L("粘贴", "Paste"), this, &QTextEdit::paste);
+    }
+    if (canPastePlain) {
+        menu.addAction(L("粘贴为纯文本", "Paste as text"), this, &WysiwygEditor::pasteAsText);
+    }
+
+    if (QTextTable *table = clickCur.currentTable()) {
+        const QTextTableCell cell = table->cellAt(clickCur);
+        if (!menu.isEmpty()) menu.addSeparator();
+        QMenu *tblMenu = menu.addMenu(L("表格操作", "Table"));
         tblMenu->addAction(L("在上方插入行", "Insert row above"), [table, cell]() {
             table->insertRows(cell.row(), 1);
         });
@@ -455,8 +576,10 @@ void WysiwygEditor::contextMenuEvent(QContextMenuEvent *event) {
             if (table->columns() > 1) table->removeColumns(cell.column(), 1);
         });
     }
-    menu->exec(event->globalPos());
-    delete menu;
+
+    if (!menu.isEmpty()) {
+        menu.exec(event->globalPos());
+    }
 }
 
 void WysiwygEditor::insertFromMimeData(const QMimeData *source) {
@@ -503,7 +626,41 @@ void WysiwygEditor::dropEvent(QDropEvent *event) {
     QTextEdit::dropEvent(event);
 }
 
+void WysiwygEditor::setContentMaxWidth(int maxWidthPx) {
+    m_contentMaxWidth = qMax(0, maxWidthPx);
+    if (m_contentMaxWidth <= 0) {
+        setViewportMargins(0, 0, 0, 0);
+    } else {
+        const int avail = width() - (verticalScrollBar()->isVisible() ? verticalScrollBar()->width() : 0);
+        const int pad = qMax(0, (avail - m_contentMaxWidth) / 2);
+        setViewportMargins(pad, 0, pad, 0);
+    }
+    m_doc->setMaxImageWidth(qMax(240, viewport()->width() - 48));
+}
+
+void WysiwygEditor::pasteAsText() {
+    const QClipboard *cb = QApplication::clipboard();
+    if (!cb) return;
+    const QString plain = cb->text();
+    if (!plain.isEmpty()) {
+        textCursor().insertText(plain);
+    }
+}
+
+void WysiwygEditor::keyPressEvent(QKeyEvent *event) {
+    if (event->key() == Qt::Key_V && event->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier)) {
+        pasteAsText();
+        return;
+    }
+    QTextEdit::keyPressEvent(event);
+}
+
 void WysiwygEditor::resizeEvent(QResizeEvent *event) {
     QTextEdit::resizeEvent(event);
+    if (m_contentMaxWidth > 0) {
+        const int avail = width() - (verticalScrollBar()->isVisible() ? verticalScrollBar()->width() : 0);
+        const int pad = qMax(0, (avail - m_contentMaxWidth) / 2);
+        setViewportMargins(pad, 0, pad, 0);
+    }
     m_doc->setMaxImageWidth(qMax(240, viewport()->width() - 48));
 }

@@ -111,6 +111,10 @@ pub struct AppSettings {
     #[serde(default = "default_true")]
     pub show_sort_order_buttons: bool,
     #[serde(default = "default_true")]
+    pub show_note_counts: bool,
+    #[serde(default = "default_true")]
+    pub show_completed_todos: bool,
+    #[serde(default = "default_true")]
     pub show_checkbox_completion_chart: bool,
     #[serde(default)]
     pub viewer_font_family: String,
@@ -252,7 +256,7 @@ fn default_focus_title() -> String {
 }
 
 fn default_image_resizing() -> String {
-    "never".to_string()
+    "ask".to_string()
 }
 
 fn default_image_max_dimension() -> u16 {
@@ -305,6 +309,8 @@ impl Default for AppSettings {
             preferred_light_theme: default_light_theme(),
             preferred_dark_theme: default_dark_theme(),
             show_sort_order_buttons: true,
+            show_note_counts: true,
+            show_completed_todos: true,
             show_checkbox_completion_chart: true,
             viewer_font_family: String::new(),
             scrollbar_size: default_scrollbar_size(),

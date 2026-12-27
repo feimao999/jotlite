@@ -22,6 +22,7 @@ public:
 signals:
     void formatAction(const QString &action);
     void attachFileRequested();
+    void linkToNoteRequested();
     void findRequested();
     void backRequested();
     void forwardRequested();

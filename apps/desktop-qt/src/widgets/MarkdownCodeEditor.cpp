@@ -1,18 +1,30 @@
 #include "MarkdownCodeEditor.h"
 
 #include <QAbstractTextDocumentLayout>
+#include <QApplication>
+#include <QClipboard>
+#include <QContextMenuEvent>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QFileDialog>
+#include <QImage>
+#include <QJsonObject>
 #include <QKeyEvent>
+#include <QMenu>
 #include <QMimeData>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QRegularExpression>
+#include <QResizeEvent>
 #include <QScrollBar>
 #include <QTextBlock>
 #include <QUrl>
+#include <algorithm>
 
 #include "MarkdownHighlighter.h"
+#include "core/I18n.h"
+#include "core/JoplinSort.h"
+#include "core/JotClient.h"
 
 MarkdownCodeEditor::MarkdownCodeEditor(QWidget *parent) : QTextEdit(parent) {
     m_palette = ThemeManager::paletteFor(QStringLiteral("light"));
@@ -26,9 +38,9 @@ MarkdownCodeEditor::MarkdownCodeEditor(QWidget *parent) : QTextEdit(parent) {
 
     connect(this, &QTextEdit::cursorPositionChanged, this, &MarkdownCodeEditor::updateActiveCursorBlocks);
     connect(this, &QTextEdit::selectionChanged, this, &MarkdownCodeEditor::updateActiveCursorBlocks);
-    connect(document(), &QTextDocument::contentsChanged, this, [this]() {
-        if (!m_applyingFormat) {
-            applyLineSpacing();
+    connect(document(), &QTextDocument::contentsChange, this, [this](int pos, int removed, int added) {
+        if (!m_applyingFormat && (removed > 0 || added > 0)) {
+            applyLineSpacingForRange(pos, added);
         }
     });
 }
@@ -36,6 +48,7 @@ MarkdownCodeEditor::MarkdownCodeEditor(QWidget *parent) : QTextEdit(parent) {
 void MarkdownCodeEditor::setTheme(const ThemePalette &palette) {
     m_palette = palette;
     m_highlighter->setTheme(palette);
+    updateActiveLineHighlight();
     viewport()->update();
 }
 
@@ -57,6 +70,179 @@ void MarkdownCodeEditor::setInlineRenderingEnabled(bool enabled) {
 
 bool MarkdownCodeEditor::isInlineRenderingEnabled() const {
     return m_highlighter->inlineRendering();
+}
+
+void MarkdownCodeEditor::setAutoMatchingBraces(bool enabled) {
+    m_autoMatchingBraces = enabled;
+}
+
+void MarkdownCodeEditor::setHighlightActiveLine(bool enabled) {
+    m_highlightActiveLine = enabled;
+    updateActiveLineHighlight();
+}
+
+void MarkdownCodeEditor::setContentMaxWidth(int maxWidthPx) {
+    m_contentMaxWidth = qMax(0, maxWidthPx);
+    updateContentWidthMargins();
+}
+
+void MarkdownCodeEditor::pasteAsText() {
+    const QClipboard *cb = QApplication::clipboard();
+    if (!cb) return;
+    const QString plain = cb->text();
+    if (!plain.isEmpty()) {
+        textCursor().insertText(plain);
+    }
+}
+
+void MarkdownCodeEditor::pasteAsMarkdown() {
+    const QClipboard *cb = QApplication::clipboard();
+    if (!cb) return;
+    const QMimeData *md = cb->mimeData();
+    if (!md) return;
+    if (md->hasImage()) {
+        const QImage img = qvariant_cast<QImage>(md->imageData());
+        if (!img.isNull()) {
+            emit imagePasted(img);
+            return;
+        }
+    }
+    if (md->hasHtml() && m_client && m_client->isOpen()) {
+        const JotResult r = m_client->call(
+            QStringLiteral("html_to_markdown"),
+            {{QStringLiteral("html"), md->html()}}
+        );
+        if (r.ok && !r.value.toString().isEmpty()) {
+            textCursor().insertText(r.value.toString());
+            return;
+        }
+    }
+    if (md->hasText()) {
+        textCursor().insertText(md->text());
+    }
+}
+
+void MarkdownCodeEditor::contextMenuEvent(QContextMenuEvent *event) {
+    QMenu menu(this);
+    const bool hasSelection = textCursor().hasSelection();
+    const bool ro = isReadOnly();
+
+    // Check if right-clicking on a Joplin resource / image link `![alt](:/id)` or `[label](:/id)`
+    // or external http(s) URL (exact upstream Joplin CodeMirror/utils/useContextMenu.ts).
+    const QTextCursor clickCur = cursorForPosition(event->pos());
+    const QString lineText = clickCur.block().text();
+    const int col = clickCur.positionInBlock();
+    QString hitResourceId;
+    bool hitIsImage = false;
+    QString hitExternalUrl;
+
+    static const QRegularExpression resRe(QStringLiteral("(!?)\\[[^\\]]*\\]\\(:/([0-9a-fA-F-]{16,})\\)"));
+    auto rit = resRe.globalMatch(lineText);
+    while (rit.hasNext()) {
+        const auto m = rit.next();
+        if (col >= m.capturedStart() && col <= m.capturedEnd()) {
+            hitIsImage = !m.captured(1).isEmpty();
+            hitResourceId = m.captured(2);
+            break;
+        }
+    }
+    if (hitResourceId.isEmpty()) {
+        static const QRegularExpression urlRe(QStringLiteral("https?://[^\\s)\\]>\"']+"));
+        auto uit = urlRe.globalMatch(lineText);
+        while (uit.hasNext()) {
+            const auto m = uit.next();
+            if (col >= m.capturedStart() && col <= m.capturedEnd()) {
+                hitExternalUrl = m.captured(0);
+                break;
+            }
+        }
+    }
+
+    if (!hitResourceId.isEmpty() && m_client && m_client->isOpen()) {
+        menu.addAction(L("打开…", "Open…"), [this, hitResourceId]() {
+            m_client->call(QStringLiteral("open_resource_external"), {{QStringLiteral("id"), hitResourceId}});
+        });
+        menu.addAction(L("另存为…", "Save as…"), [this, hitResourceId]() {
+            const JotResult meta = m_client->call(QStringLiteral("get_resource_meta"), {{QStringLiteral("id"), hitResourceId}});
+            QString defName = meta.ok ? meta.value.toObject().value(QStringLiteral("filename")).toString() : hitResourceId;
+            if (defName.isEmpty()) defName = hitResourceId;
+            const QString outPath = QFileDialog::getSaveFileName(this, L("附件另存为", "Save Attachment As"), defName);
+            if (!outPath.isEmpty()) {
+                m_client->call(QStringLiteral("save_resource_as"), {
+                    {QStringLiteral("id"), hitResourceId},
+                    {QStringLiteral("output_path"), outPath},
+                });
+            }
+        });
+        if (hitIsImage) {
+            menu.addAction(L("复制图片", "Copy image"), [this, hitResourceId]() {
+                const ResourceBytes blob = m_client->readResourceBytes(hitResourceId);
+                if (blob.found && !blob.data.isEmpty()) {
+                    QImage img;
+                    if (img.loadFromData(blob.data)) {
+                        QApplication::clipboard()->setImage(img);
+                    }
+                }
+            });
+        }
+        menu.addAction(L("复制链接地址", "Copy Link Address"), [hitResourceId]() {
+            QApplication::clipboard()->setText(QStringLiteral(":/") + hitResourceId);
+        });
+        menu.addSeparator();
+    } else if (!hitExternalUrl.isEmpty()) {
+        menu.addAction(L("打开…", "Open…"), [this, hitExternalUrl]() {
+            if (m_client) m_client->call(QStringLiteral("open_external_url"), {{QStringLiteral("url"), hitExternalUrl}});
+        });
+        menu.addAction(L("复制链接地址", "Copy Link Address"), [hitExternalUrl]() {
+            QApplication::clipboard()->setText(hitExternalUrl);
+        });
+        menu.addSeparator();
+    }
+
+    // Exact upstream Joplin CodeMirror `appendEditMenuItems`:
+    // Cut (enabled iff selection), Copy (enabled iff selection), Paste, Paste as Markdown
+    QAction *cutAct = menu.addAction(L("剪切", "Cut"), this, &QTextEdit::cut);
+    cutAct->setEnabled(hasSelection && !ro);
+    QAction *copyAct = menu.addAction(L("复制", "Copy"), this, &QTextEdit::copy);
+    copyAct->setEnabled(hasSelection);
+    QAction *pasteAct = menu.addAction(L("粘贴", "Paste"), this, &QTextEdit::paste);
+    pasteAct->setEnabled(!ro);
+    QAction *pasteMdAct = menu.addAction(L("粘贴为 Markdown", "Paste as Markdown"), this, &MarkdownCodeEditor::pasteAsMarkdown);
+    pasteMdAct->setEnabled(!ro);
+
+    menu.exec(event->globalPos());
+}
+
+void MarkdownCodeEditor::updateContentWidthMargins() {
+    if (m_contentMaxWidth <= 0) {
+        setViewportMargins(0, 0, 0, 0);
+        return;
+    }
+    const int avail = width() - (verticalScrollBar()->isVisible() ? verticalScrollBar()->width() : 0);
+    const int pad = qMax(0, (avail - m_contentMaxWidth) / 2);
+    setViewportMargins(pad, 0, pad, 0);
+}
+
+void MarkdownCodeEditor::resizeEvent(QResizeEvent *event) {
+    QTextEdit::resizeEvent(event);
+    if (m_contentMaxWidth > 0) {
+        updateContentWidthMargins();
+    }
+}
+
+void MarkdownCodeEditor::updateActiveLineHighlight() {
+    QList<QTextEdit::ExtraSelection> sels;
+    if (m_highlightActiveLine && !isReadOnly()) {
+        QTextEdit::ExtraSelection sel;
+        const QColor lineBg = m_palette.isDark ? QColor(QStringLiteral("#252a32"))
+                                               : QColor(QStringLiteral("#f5f7fa"));
+        sel.format.setBackground(lineBg);
+        sel.format.setProperty(QTextFormat::FullWidthSelection, true);
+        sel.cursor = textCursor();
+        sel.cursor.clearSelection();
+        sels.append(sel);
+    }
+    setExtraSelections(sels);
 }
 
 void MarkdownCodeEditor::setMarkdownQuietly(const QString &markdown) {
@@ -83,13 +269,54 @@ void MarkdownCodeEditor::applyLineSpacing() {
     const QSignalBlocker docBlocker(document());
     const bool wasMod = document()->isModified();
 
-    // Exact Joplin CodeMirror effective line height (~24.15px at 15px font -> aligns both 第九课 and Audit)
-    const qreal exactLinePx = static_cast<qreal>(m_fontSizePx) * 1.61;
+    // Exact Joplin CodeMirror effective line height (~30.2px physical @ 125% DPI for 15px font)
+    const qreal exactLinePx = static_cast<qreal>(m_fontSizePx) * 1.65;
     QTextCursor c(document());
+    c.beginEditBlock();
     c.select(QTextCursor::Document);
     QTextBlockFormat bf;
     bf.setLineHeight(exactLinePx, QTextBlockFormat::FixedHeight);
     c.mergeBlockFormat(bf);
+    c.endEditBlock();
+
+    document()->setModified(wasMod);
+    m_applyingFormat = false;
+}
+
+void MarkdownCodeEditor::applyLineSpacingForRange(int pos, int added) {
+    if (m_applyingFormat) return;
+    const qreal exactLinePx = static_cast<qreal>(m_fontSizePx) * 1.65;
+    QTextBlock startB = document()->findBlock(qMax(0, pos));
+    QTextBlock endB = document()->findBlock(qMax(0, pos + qMax(0, added)));
+    if (!startB.isValid()) return;
+    if (!endB.isValid()) endB = document()->lastBlock();
+
+    // Fast skip if every affected block already has the exact Joplin line height!
+    bool needsFix = false;
+    for (QTextBlock b = startB; b.isValid(); b = b.next()) {
+        const QTextBlockFormat cur = b.blockFormat();
+        if (cur.lineHeightType() != QTextBlockFormat::FixedHeight ||
+            qAbs(cur.lineHeight() - exactLinePx) > 0.1) {
+            needsFix = true;
+            break;
+        }
+        if (b == endB) break;
+    }
+    if (!needsFix) return;
+
+    m_applyingFormat = true;
+    const QSignalBlocker blocker(this);
+    const QSignalBlocker docBlocker(document());
+    const bool wasMod = document()->isModified();
+
+    QTextCursor c(document());
+    c.beginEditBlock();
+    QTextBlockFormat bf;
+    bf.setLineHeight(exactLinePx, QTextBlockFormat::FixedHeight);
+    c.setPosition(startB.position());
+    c.setPosition(endB.position() + endB.text().length(), QTextCursor::KeepAnchor);
+    c.mergeBlockFormat(bf);
+    c.endEditBlock();
 
     document()->setModified(wasMod);
     m_applyingFormat = false;
@@ -99,7 +326,19 @@ void MarkdownCodeEditor::updateActiveCursorBlocks() {
     const QTextCursor c = textCursor();
     const int startB = document()->findBlock(c.selectionStart()).blockNumber();
     const int endB = document()->findBlock(c.selectionEnd()).blockNumber();
+
+    // CRITICAL: Block document/editor signals while rehighlighting the 2 cursor-switch blocks
+    // so Qt's QSyntaxHighlighter::rehighlightBlock() NEVER emits a spurious textChanged()
+    // (which previously triggered full-doc relayout, 1s cursor lag, and false autosaves on click!).
+    m_applyingFormat = true;
+    const QSignalBlocker edBlocker(this);
+    const QSignalBlocker docBlocker(document());
+    const bool wasMod = document()->isModified();
     m_highlighter->setActiveBlockRange(qMin(startB, endB), qMax(startB, endB));
+    document()->setModified(wasMod);
+    m_applyingFormat = false;
+
+    updateActiveLineHighlight();
     viewport()->update();
 }
 
@@ -222,6 +461,23 @@ void MarkdownCodeEditor::applyAction(const QString &action, const QString &dateT
     if (action == QStringLiteral("subscript")) { wrapSelection("~", "~", "下标"); return; }
     if (action == QStringLiteral("inlineCode")) { wrapSelection("`", "`", "code"); return; }
     if (action == QStringLiteral("codeBlock")) { wrapSelection("\n```\n", "\n```\n", "code"); return; }
+    if (action == QStringLiteral("textCode")) {
+        const QTextCursor c = textCursor();
+        if (c.hasSelection() && c.selectedText().contains(QChar(0x2029))) {
+            wrapSelection("\n```\n", "\n```\n", "code");
+        } else {
+            wrapSelection("`", "`", "code");
+        }
+        return;
+    }
+    if (action == QStringLiteral("heading")) {
+        // Exact Joplin `textHeading` toolbar toggle: toggle `## ` on current line (or strip existing `#` prefix)
+        QTextBlock b = textCursor().block();
+        static const QRegularExpression hRe(QStringLiteral("^(#{1,6})\\s+"));
+        const auto m = hRe.match(b.text());
+        setHeadingLevel(m.hasMatch() ? 0 : 2);
+        return;
+    }
     if (action == QStringLiteral("link")) { wrapSelection("[", "](https://)", "链接文字"); return; }
     if (action == QStringLiteral("bulletList")) { prefixSelectedLines("- "); return; }
     if (action == QStringLiteral("orderedList")) { prefixSelectedLines("1. ", false); return; }
@@ -263,11 +519,122 @@ void MarkdownCodeEditor::applyAction(const QString &action, const QString &dateT
         }
         return;
     }
+    if (action == QStringLiteral("deleteLine")) { deleteCurrentLine(); return; }
+    if (action == QStringLiteral("duplicateLine")) { duplicateCurrentLine(); return; }
+    if (action == QStringLiteral("swapLineUp")) { swapCurrentLine(-1); return; }
+    if (action == QStringLiteral("swapLineDown")) { swapCurrentLine(1); return; }
+    if (action == QStringLiteral("indentMore")) { indentSelectedLines(false); return; }
+    if (action == QStringLiteral("indentLess")) { indentSelectedLines(true); return; }
+    if (action == QStringLiteral("sortSelectedLines")) { sortSelectedLines(); return; }
+    if (action == QStringLiteral("pasteAsText")) { pasteAsText(); return; }
     if (action.startsWith(QStringLiteral("heading"))) {
         bool ok = false;
         const int lvl = action.mid(7).toInt(&ok);
         setHeadingLevel(ok ? lvl : 2);
     }
+}
+
+void MarkdownCodeEditor::deleteCurrentLine() {
+    QTextCursor c = textCursor();
+    c.beginEditBlock();
+    c.movePosition(QTextCursor::StartOfBlock);
+    c.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+    if (!c.atEnd()) {
+        c.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor);
+    } else if (!c.atStart()) {
+        c.movePosition(QTextCursor::StartOfBlock);
+        c.movePosition(QTextCursor::Left);
+        c.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+        c.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
+    }
+    c.removeSelectedText();
+    c.endEditBlock();
+    setTextCursor(c);
+}
+
+void MarkdownCodeEditor::duplicateCurrentLine() {
+    QTextCursor c = textCursor();
+    const QString line = c.block().text();
+    c.beginEditBlock();
+    c.movePosition(QTextCursor::EndOfBlock);
+    c.insertText(QLatin1Char('\n') + line);
+    c.endEditBlock();
+    setTextCursor(c);
+}
+
+void MarkdownCodeEditor::swapCurrentLine(int delta) {
+    QTextCursor c = textCursor();
+    QTextBlock cur = c.block();
+    QTextBlock other = (delta < 0) ? cur.previous() : cur.next();
+    if (!cur.isValid() || !other.isValid()) return;
+    const int col = c.positionInBlock();
+    const QString curText = cur.text();
+    const QString otherText = other.text();
+
+    c.beginEditBlock();
+    QTextCursor cCur(cur);
+    cCur.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+    cCur.insertText(otherText);
+    QTextCursor cOther(other);
+    cOther.movePosition(QTextCursor::EndOfBlock, QTextCursor::KeepAnchor);
+    cOther.insertText(curText);
+    c.endEditBlock();
+
+    QTextCursor next(other);
+    next.movePosition(QTextCursor::Right, QTextCursor::MoveAnchor, qMin(col, curText.length()));
+    setTextCursor(next);
+}
+
+void MarkdownCodeEditor::indentSelectedLines(bool unindent) {
+    QTextCursor c = textCursor();
+    const int startPos = c.selectionStart();
+    const int endPos = c.selectionEnd();
+    QTextBlock startB = document()->findBlock(startPos);
+    QTextBlock endB = document()->findBlock(endPos);
+
+    c.beginEditBlock();
+    for (QTextBlock b = startB; b.isValid(); b = b.next()) {
+        QTextCursor lc(b);
+        if (unindent) {
+            const QString t = b.text();
+            if (t.startsWith(QStringLiteral("  "))) {
+                lc.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor, 2);
+                lc.removeSelectedText();
+            } else if (t.startsWith(QLatin1Char('\t')) || t.startsWith(QLatin1Char(' '))) {
+                lc.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor, 1);
+                lc.removeSelectedText();
+            }
+        } else {
+            lc.insertText(QStringLiteral("  "));
+        }
+        if (b == endB) break;
+    }
+    c.endEditBlock();
+}
+
+void MarkdownCodeEditor::sortSelectedLines() {
+    QTextCursor c = textCursor();
+    if (!c.hasSelection()) return;
+    QTextBlock startB = document()->findBlock(c.selectionStart());
+    QTextBlock endB = document()->findBlock(c.selectionEnd());
+    if (startB == endB) return;
+
+    QStringList lines;
+    for (QTextBlock b = startB; b.isValid(); b = b.next()) {
+        lines.append(b.text());
+        if (b == endB) break;
+    }
+    const QCollator col = JoplinSort::makeCollator();
+    std::stable_sort(lines.begin(), lines.end(), [&](const QString &a, const QString &b) {
+        return JoplinSort::compareNatural(a, b, col) < 0;
+    });
+
+    c.beginEditBlock();
+    c.setPosition(startB.position());
+    c.setPosition(endB.position() + endB.text().length(), QTextCursor::KeepAnchor);
+    c.insertText(lines.join(QLatin1Char('\n')));
+    c.endEditBlock();
+    setTextCursor(c);
 }
 
 void MarkdownCodeEditor::insertAttachmentMarkdown(const QString &filename, const QString &resourceId, bool isImage) {
@@ -375,10 +742,78 @@ void MarkdownCodeEditor::keyPressEvent(QKeyEvent *event) {
         }
     }
 
-    // Tab inserts 2 spaces for clean Markdown indentation
-    if (event->key() == Qt::Key_Tab && event->modifiers() == Qt::NoModifier) {
-        textCursor().insertText(QStringLiteral("  "));
+    // Ctrl+Shift+V: Paste as plain text
+    if (event->key() == Qt::Key_V && (event->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier))) {
+        pasteAsText();
         return;
+    }
+
+    // Alt+Up / Alt+Down: Swap current line up/down
+    if (event->modifiers() == Qt::AltModifier && (event->key() == Qt::Key_Up || event->key() == Qt::Key_Down)) {
+        swapCurrentLine(event->key() == Qt::Key_Up ? -1 : 1);
+        return;
+    }
+
+    // Tab / Shift+Tab indentation
+    if (event->key() == Qt::Key_Backtab || (event->key() == Qt::Key_Tab && (event->modifiers() & Qt::ShiftModifier))) {
+        indentSelectedLines(true);
+        return;
+    }
+    if (event->key() == Qt::Key_Tab && event->modifiers() == Qt::NoModifier) {
+        if (textCursor().hasSelection() && textCursor().selectedText().contains(QChar(0x2029))) {
+            indentSelectedLines(false);
+        } else {
+            textCursor().insertText(QStringLiteral("  "));
+        }
+        return;
+    }
+
+    // Auto-pair brackets & quotes when enabled
+    if (m_autoMatchingBraces && event->text().size() == 1 &&
+        !(event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
+        const QChar ch = event->text().at(0);
+        QChar closeCh;
+        if (ch == QLatin1Char('(')) closeCh = QLatin1Char(')');
+        else if (ch == QLatin1Char('[')) closeCh = QLatin1Char(']');
+        else if (ch == QLatin1Char('{')) closeCh = QLatin1Char('}');
+        else if (ch == QLatin1Char('"')) closeCh = QLatin1Char('"');
+        else if (ch == QLatin1Char('\'')) closeCh = QLatin1Char('\'');
+        else if (ch == QLatin1Char('`')) closeCh = QLatin1Char('`');
+
+        if (!closeCh.isNull()) {
+            QTextCursor c = textCursor();
+            if (c.hasSelection()) {
+                wrapSelection(QString(ch), QString(closeCh));
+                return;
+            }
+            // Skip over existing identical closing quote/bracket
+            if (ch == closeCh) {
+                const QString blk = c.block().text();
+                const int col = c.positionInBlock();
+                if (col < blk.length() && blk.at(col) == ch) {
+                    c.movePosition(QTextCursor::Right);
+                    setTextCursor(c);
+                    return;
+                }
+            }
+            c.beginEditBlock();
+            c.insertText(QString(ch) + QString(closeCh));
+            c.movePosition(QTextCursor::Left);
+            c.endEditBlock();
+            setTextCursor(c);
+            return;
+        }
+        // Skip over closing ), ], } when already immediately to the right
+        if (ch == QLatin1Char(')') || ch == QLatin1Char(']') || ch == QLatin1Char('}')) {
+            QTextCursor c = textCursor();
+            const QString blk = c.block().text();
+            const int col = c.positionInBlock();
+            if (!c.hasSelection() && col < blk.length() && blk.at(col) == ch) {
+                c.movePosition(QTextCursor::Right);
+                setTextCursor(c);
+                return;
+            }
+        }
     }
 
     QTextEdit::keyPressEvent(event);

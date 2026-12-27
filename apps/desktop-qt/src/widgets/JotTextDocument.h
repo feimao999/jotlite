@@ -1,8 +1,11 @@
 #pragma once
 
-#include <QCache>
+#include <QHash>
 #include <QImage>
+#include <QSet>
 #include <QTextDocument>
+#include <QTimer>
+#include <QUrl>
 
 class JotClient;
 
@@ -13,13 +16,23 @@ public:
 
     void setClient(JotClient *client) { m_client = client; }
     void setMaxImageWidth(int widthPx);
+    int maxImageWidth() const { return m_maxImageWidth; }
+    void resetForNewDocument();
     void clearImageCache();
+
+signals:
+    void imagesUpdated();
 
 protected:
     QVariant loadResource(int type, const QUrl &name) override;
 
 private:
+    void onAsyncImageReady(const QUrl &url, const QString &scaledKey, const QImage &img);
+
     JotClient *m_client = nullptr;
     int m_maxImageWidth = 720;
-    QCache<QString, QImage> m_imageCache;
+    quint64 m_generation = 0;
+    QHash<QString, quint64> m_inflightGen;
+    QHash<QUrl, QImage> m_pendingResources;
+    QTimer *m_repaintTimer = nullptr;
 };

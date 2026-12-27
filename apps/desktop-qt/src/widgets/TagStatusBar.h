@@ -18,7 +18,7 @@ public:
     void setNoteTags(const QJsonArray &tags);
     void setAllTagSuggestions(const QStringList &allTags);
     void setTextStats(const QString &markdown);
-    void setSaveState(const QString &stateText);
+    void setSaveState(const QString &stateText, bool isError = false);
     void setExternalEditing(bool active);
 
 signals:
@@ -33,5 +33,6 @@ private:
     QLineEdit *m_tagInput = nullptr;
     QLabel *m_extBadge = nullptr;
     QLabel *m_statsLabel = nullptr;
+    QLabel *m_saveDot = nullptr;
     QLabel *m_saveLabel = nullptr;
 };

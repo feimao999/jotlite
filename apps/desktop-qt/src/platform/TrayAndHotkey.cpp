@@ -4,6 +4,7 @@
 #include <QKeySequence>
 #include <QMainWindow>
 #include <QMenu>
+#include <QTimer>
 
 #include "core/I18n.h"
 
@@ -60,6 +61,24 @@ void TrayAndHotkey::configureTray(bool show) {
 
 bool TrayAndHotkey::isTrayVisible() const {
     return m_tray && m_tray->isVisible();
+}
+
+void TrayAndHotkey::showNotification(const QString &title, const QString &message) {
+    if (!QSystemTrayIcon::isSystemTrayAvailable()) {
+        return;
+    }
+    if (m_tray && m_tray->isVisible()) {
+        m_tray->showMessage(title, message, QSystemTrayIcon::Information, 6000);
+        return;
+    }
+    // Temporarily display a system notification even when tray icon is disabled
+    auto *tempTray = new QSystemTrayIcon(m_window ? m_window->windowIcon() : QIcon(), this);
+    tempTray->show();
+    tempTray->showMessage(title, message, QSystemTrayIcon::Information, 6000);
+    QTimer::singleShot(7000, tempTray, [tempTray]() {
+        tempTray->hide();
+        tempTray->deleteLater();
+    });
 }
 
 void TrayAndHotkey::toggleMainWindow() {

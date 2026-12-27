@@ -1,7 +1,12 @@
+#include <QAbstractTextDocumentLayout>
 #include <QBuffer>
 #include <QDir>
+#include <QElapsedTimer>
+#include <QFile>
 #include <QImage>
+#include <QScrollBar>
 #include <QTemporaryDir>
+#include <QThreadPool>
 #include <QtTest/QtTest>
 
 #include "MainWindow.h"
@@ -11,13 +16,17 @@
 #include "core/JotClient.h"
 #include "core/KeymapManager.h"
 #include "core/ThemeManager.h"
+#include "dialogs/GotoAnythingDialog.h"
+#include "dialogs/NoteWindow.h"
 #include "dialogs/SettingsDialog.h"
 #include "platform/SingleInstanceGuard.h"
 #include "widgets/JotTextDocument.h"
 #include "widgets/MarkdownCodeEditor.h"
 #include "widgets/MarkdownHighlighter.h"
+#include "widgets/MarkdownPreview.h"
 #include "widgets/NoteListWidget.h"
 #include "widgets/SidebarWidget.h"
+#include "widgets/TagStatusBar.h"
 #include "widgets/WysiwygEditor.h"
 
 class NativeCoreTests : public QObject {
@@ -32,10 +41,22 @@ private slots:
             QVERIFY(qss.contains(QStringLiteral("QMainWindow")));
             const QString docCss = ThemeManager::buildDocumentCss(p, 15);
             QVERIFY(docCss.contains(QStringLiteral("blockquote")));
-            QVERIFY(docCss.contains(QStringLiteral("line-height: 24px;")));
-            QVERIFY(docCss.contains(QStringLiteral("line-height: 20px;")));
+            QVERIFY(docCss.contains(QStringLiteral("line-height: 26px;")));
+            QVERIFY(docCss.contains(QStringLiteral("padding: 8px 15px;")));
+            QVERIFY(docCss.contains(QStringLiteral("border-bottom: 2px solid")));
+            QVERIFY(qss.contains(QStringLiteral("font-size: 18px;")));
         }
         QCOMPARE(ThemeManager::paletteFor(QStringLiteral("light")).bgSelectedFocused, QStringLiteral("#cbdaf1"));
+
+        // Verify TagStatusBar height is 40px and keeps stats label
+        TagStatusBar tagBar;
+        QCOMPARE(tagBar.height(), 40);
+        tagBar.setTextStats(QStringLiteral("hello 世界\n第二行"));
+        bool foundStats = false;
+        for (QLabel *lbl : tagBar.findChildren<QLabel *>()) {
+            if (lbl->text().contains(QStringLiteral("2"))) foundStats = true;
+        }
+        QVERIFY(foundStats);
     }
 
     void testSingleInstanceGuardBlocksDuplicateAndWakesPrimary() {
@@ -223,7 +244,7 @@ private slots:
         const QTextBlock b6 = ed.document()->findBlockByNumber(6);
         auto hasHiddenFmt = [](const QTextBlock &blk) {
             for (const auto &fr : blk.layout()->formats()) {
-                if (fr.format.fontPointSize() > 0.0 && fr.format.fontPointSize() < 0.5) return true;
+                if (fr.format.fontStretch() == 1 && fr.format.foreground().color().alpha() == 0) return true;
             }
             return false;
         };
@@ -238,6 +259,66 @@ private slots:
         QVERIFY((b4.userState() & MarkdownHighlighter::StateHiddenHr) == 0);
         QVERIFY(!hasHiddenFmt(b6));
         QCOMPARE(ed.toPlainText(), inlineSample);
+
+        // 7. Joplin `<br><br/>` syntax highlight: `<` / `/>` neutral gray, `br` olive-gold `#986801`, `&nbsp;` green `#3a9158`
+        mdDoc.setPlainText(QStringLiteral("チケット <br><br/> &nbsp;"));
+        hl.rehighlight();
+        const QTextBlock htmlBlk = mdDoc.findBlockByNumber(0);
+        bool sawOliveTag = false;
+        bool sawGreenEntity = false;
+        for (const auto &fr : htmlBlk.layout()->formats()) {
+            const QString col = fr.format.foreground().color().name().toLower();
+            if (col == QStringLiteral("#986801")) sawOliveTag = true;
+            if (col == QStringLiteral("#3a9158")) sawGreenEntity = true;
+        }
+        QVERIFY2(sawOliveTag, "HTML tag name `br` must be highlighted in Joplin #986801 olive-gold!");
+        QVERIFY2(sawGreenEntity, "HTML entity `&nbsp;` must be highlighted in Joplin #3a9158 green!");
+
+        // 8. Editor line operations (duplicate, swap up/down, indent/unindent, sort, delete)
+        ed.setMarkdownQuietly(QStringLiteral("banana\napple\ncherry"));
+        QTextCursor lc = ed.textCursor();
+        lc.movePosition(QTextCursor::Start);
+        ed.setTextCursor(lc);
+        ed.applyAction(QStringLiteral("duplicateLine"));
+        QCOMPARE(ed.toPlainText(), QStringLiteral("banana\nbanana\napple\ncherry"));
+        ed.applyAction(QStringLiteral("deleteLine"));
+        QCOMPARE(ed.toPlainText(), QStringLiteral("banana\napple\ncherry"));
+        ed.applyAction(QStringLiteral("swapLineDown"));
+        QCOMPARE(ed.toPlainText(), QStringLiteral("banana\ncherry\napple"));
+        ed.selectAll();
+        ed.applyAction(QStringLiteral("sortSelectedLines"));
+        QCOMPARE(ed.toPlainText(), QStringLiteral("apple\nbanana\ncherry"));
+        ed.selectAll();
+        ed.applyAction(QStringLiteral("indentMore"));
+        QCOMPARE(ed.toPlainText(), QStringLiteral("  apple\n  banana\n  cherry"));
+        ed.selectAll();
+        ed.applyAction(QStringLiteral("indentLess"));
+        QCOMPARE(ed.toPlainText(), QStringLiteral("apple\nbanana\ncherry"));
+        ed.setAutoMatchingBraces(true);
+        ed.setHighlightActiveLine(true);
+        ed.setContentMaxWidth(760);
+        ed.setContentMaxWidth(0);
+
+        // 9. Regression guard: switching cursor between lines on a 50-row inline-rendered table note
+        //    must emit ZERO spurious textChanged() (no false autosaves) and complete 20 switches in < 80ms!
+        QString bigTableMd = QStringLiteral("**第一行粗体**\n**第二行粗体**\n\n| 汉字 | 假名 | 意思 |\n| --- | --- | --- |\n");
+        for (int r = 0; r < 50; ++r) {
+            bigTableMd += QStringLiteral("| 記念品%1 | き**ねんひ**ん | 纪念品 <br><br/> 例句 |\n").arg(r);
+        }
+        ed.setInlineRenderingEnabled(true);
+        ed.setMarkdownQuietly(bigTableMd);
+        QSignalSpy textSpy(&ed, &QTextEdit::textChanged);
+        QElapsedTimer clickTimer;
+        clickTimer.start();
+        for (int k = 0; k < 20; ++k) {
+            QTextBlock target = ed.document()->findBlockByNumber(k % 2);
+            QTextCursor tc(target);
+            ed.setTextCursor(tc);
+        }
+        const qint64 switchMs = clickTimer.elapsed();
+        QCOMPARE(textSpy.count(), 0);
+        QVERIFY(!ed.document()->isModified());
+        QVERIFY2(switchMs < 80, qPrintable(QStringLiteral("Cursor line switching too slow: %1 ms for 20 switches").arg(switchMs)));
     }
 
     void testJotClientWysiwygRoundtripAndOptionalScreenshots() {
@@ -441,7 +522,209 @@ private slots:
             QTest::qWait(120);
             dlg.grab().save(QDir(shotDir).filePath(QStringLiteral("qt_v2_settings_editor.png")));
             dlg.close();
+
+            // Enable softbreaks (matching user's Joplin setting `markdown.softbreaks = true`) and verify Lesson 8
+            QJsonObject sObj = sRes.value.toObject();
+            QJsonObject mdOpts = sObj.value(QStringLiteral("markdown")).toObject();
+            mdOpts.insert(QStringLiteral("softbreaks"), true);
+            sObj.insert(QStringLiteral("markdown"), mdOpts);
+            client.call(QStringLiteral("set_settings"), {{QStringLiteral("settings"), sObj}});
+
+            const QString lesson8Body = QStringLiteral(
+                "小册子\n纪念品\n影集-\n航空邮件-\n速递,快件-\n住址-\n面粉-\n筷子-\n勺子-\n傍晚-\n"
+                "见-\n做,制造-\n收到,送到-\n画-\n借出，借给-\n学习-\n(向别人)借-\n刚才\n刚刚-\n以前-\n\n"
+                "| 汉字 | 假名 | 词性 | 意思 |  |\n"
+                "| --- | --- | --- | --- | --- |\n"
+                "|  | プレゼント | 名 | 礼物 |  |\n"
+                "|  | チケット | 名 | 票 | チケット演唱会票之类的 <br><br/>切符 (车票) |\n"
+                "|  | パンフレット | 名 | 小册子 |  |\n"
+                "| 記念品 | きねんひん | 名 | 纪念品 |  |\n"
+                "| スケジュール表 | スケジュールひょう | 名 | 日程表 |  |\n"
+                "| 写真集 | しゃしんしゅう | 名 | 影集 | しん高音 |\n"
+                "| 花 | はな | 名 | 花 | はなは 花朵 2调 は降调 <br><br/>はなは 鼻子 0调 は升调 |\n"
+                "| お金 | おかね | 名 | 钱, 金钱 |  |\n"
+                "|  | ボールペン | 名 | 圆珠笔 |  |\n"
+                "| 宿題 | しゅくだい | 名 | 作业 |  |\n"
+                "| 航空便 | こうくうびん | 名 | 航空邮件 |  |\n"
+                "| 速達 | そくたつ | 名 | 速递, 快件 |  |"
+            );
+            const JotResult l8Note = client.call(QStringLiteral("create_note"), {
+                {QStringLiteral("parent_id"), folderId},
+                {QStringLiteral("title"), QStringLiteral("第八课")},
+                {QStringLiteral("body"), lesson8Body},
+            });
+            QVERIFY(l8Note.ok);
+            const QString l8Id = l8Note.value.toObject().value(QStringLiteral("id")).toString();
+
+            MainWindow l8Win(&client);
+            l8Win.resize(1600, 825);
+            if (auto *sp = l8Win.findChild<QSplitter *>()) {
+                sp->setSizes({248, 254, 1098});
+            }
+            // Switch sort to Title ASC so `A` + `↓` sort buttons are also verified, and select `第八课`
+            for (QAction *a : l8Win.findChildren<QAction *>()) {
+                if (a->text() == QStringLiteral("标题") && a->isCheckable()) {
+                    a->trigger();
+                    break;
+                }
+            }
+            if (auto *nl = l8Win.findChild<NoteListWidget *>()) {
+                if (auto *lv = nl->findChild<QListView *>()) {
+                    for (int r = 0; r < lv->model()->rowCount(); ++r) {
+                        const QModelIndex idx = lv->model()->index(r, 0);
+                        if (idx.data(NoteListModel::IdRole).toString() == l8Id) {
+                            lv->setCurrentIndex(idx);
+                            break;
+                        }
+                    }
+                }
+            }
+            l8Win.show();
+            QTest::qWait(220);
+            l8Win.grab().save(QDir(shotDir).filePath(QStringLiteral("verify_lesson8_top.png")));
+
+            // Scroll ONLY left MarkdownCodeEditor down 10 lines (to `见-`) -> verifies Right MarkdownPreview auto-syncs!
+            auto *ed = l8Win.findChild<MarkdownCodeEditor *>();
+            auto *pv = l8Win.findChild<MarkdownPreview *>();
+            QVERIFY(ed != nullptr && pv != nullptr);
+            ed->verticalScrollBar()->setValue(248);
+            QTest::qWait(120);
+            QVERIFY2(pv->verticalScrollBar()->value() > 0, "Right preview must auto-scroll when left editor scrolls!");
+            l8Win.grab().save(QDir(shotDir).filePath(QStringLiteral("verify_lesson8_scrolled.png")));
+            l8Win.close();
         }
+        // 4. Performance regression guard: 45-row 5-col GFM table + multi-megapixel PNG attachment
+        //    must render & switch WYSIWYG <-> Markdown in < 300ms without blocking the UI thread!
+        QImage bigImg(2800, 3800, QImage::Format_RGB32);
+        bigImg.fill(QColor("#dfe7f2"));
+        QByteArray bigPng;
+        QBuffer bigBuf(&bigPng);
+        bigBuf.open(QIODevice::WriteOnly);
+        QVERIFY(bigImg.save(&bigBuf, "PNG"));
+        const JotResult bigAtt = client.call(QStringLiteral("attach_bytes"), {
+            {QStringLiteral("filename"), QStringLiteral("large-scan.png")},
+            {QStringLiteral("mime"), QStringLiteral("image/png")},
+            {QStringLiteral("data_base64"), QString::fromLatin1(bigPng.toBase64())},
+        });
+        QVERIFY2(bigAtt.ok, qPrintable(bigAtt.error));
+        const QString bigRid = bigAtt.value.toObject().value(QStringLiteral("id")).toString();
+
+        QString heavyMd = QStringLiteral("词汇总表\n\n| 汉字 | 假名 | 词性 | 意思 | 例句 |\n| --- | --- | --- | --- | --- |\n");
+        for (int row = 0; row < 45; ++row) {
+            heavyMd += QStringLiteral("| 記念品%1 | きねんひん | 名 | 纪念品 | チケット演唱会票之类的 <br><br/>切符 (车票) |\n").arg(row);
+        }
+        heavyMd += QStringLiteral("\n![large-scan.png](:/%1)\n").arg(bigRid);
+
+        MarkdownPreview perfPreview(&client);
+        perfPreview.resize(620, 760);
+        perfPreview.setThemeAndStyle(ThemeManager::paletteFor(QStringLiteral("light")), 15);
+        const JotResult renderedHeavy = client.call(QStringLiteral("render_markdown_cmd"), {{QStringLiteral("markdown"), heavyMd}});
+        QVERIFY(renderedHeavy.ok);
+        const QString heavyHtml = renderedHeavy.value.toObject().value(QStringLiteral("html")).toString();
+
+        QElapsedTimer perfTimer;
+        perfTimer.start();
+        perfPreview.setRenderedHtml(heavyHtml, true);
+        const qint64 firstRenderMs = perfTimer.elapsed();
+        QVERIFY2(firstRenderMs < 350, qPrintable(QStringLiteral("Heavy table+image render too slow: %1 ms").arg(firstRenderMs)));
+
+        // Regression guard: trailing `<img>` AFTER a large 45-row QTextTable must be laid out
+        // with non-zero geometry (not stuck at 0x0) and decode asynchronously to the real image.
+        const QTextBlock lastBlk = perfPreview.document()->lastBlock();
+        const QRectF lastRect = perfPreview.document()->documentLayout()->blockBoundingRect(lastBlk);
+        QVERIFY2(
+            lastRect.width() >= 200.0 && lastRect.height() >= 200.0,
+            qPrintable(QStringLiteral("Trailing image after 45-row table collapsed to %1x%2")
+                           .arg(lastRect.width()).arg(lastRect.height()))
+        );
+
+        perfTimer.restart();
+        perfPreview.setRenderedHtml(heavyHtml, true);
+        const qint64 cachedRenderMs = perfTimer.elapsed();
+        QVERIFY2(cachedRenderMs < 20, qPrintable(QStringLiteral("Cached WYSIWYG->MD preview switch too slow: %1 ms").arg(cachedRenderMs)));
+
+        QThreadPool::globalInstance()->waitForDone(3000);
+        QTest::qWait(80);
+        const QImage decodedAfterTable = perfPreview.document()->resource(
+            QTextDocument::ImageResource,
+            QUrl(QStringLiteral("jot://") + bigRid)
+        ).value<QImage>();
+        QVERIFY2(!decodedAfterTable.isNull(), "Trailing image after 45-row table failed to load!");
+        QCOMPARE(decodedAfterTable.pixelColor(decodedAfterTable.width() / 2, decodedAfterTable.height() / 2),
+                 QColor(QStringLiteral("#dfe7f2")));
+
+        // 5. Verify new Joplin parity features: default image_resizing == "ask", duplicate_note, todo_due alarm,
+        //    GotoAnythingDialog, and standalone NoteWindow
+        const JotResult sRes = client.call(QStringLiteral("get_settings"));
+        QVERIFY(sRes.ok);
+        QCOMPARE(sRes.value.toObject().value(QStringLiteral("image_resizing")).toString(), QStringLiteral("ask"));
+
+        const JotResult dupRes = client.call(QStringLiteral("duplicate_note"), {{QStringLiteral("id"), todoId}});
+        QVERIFY(dupRes.ok);
+        const QString dupId = dupRes.value.toObject().value(QStringLiteral("id")).toString();
+        QVERIFY(!dupId.isEmpty() && dupId != todoId);
+
+        NoteWindow nw(&client, dupId, sRes.value.toObject(), ThemeManager::paletteFor(QStringLiteral("light")), {});
+        QCOMPARE(nw.noteId(), dupId);
+        nw.close();
+
+        GotoAnythingDialog gotoDlg(
+            &client,
+            client.call(QStringLiteral("list_folders")).value.toArray(),
+            client.call(QStringLiteral("list_tags")).value.toArray(),
+            ThemeManager::paletteFor(QStringLiteral("light"))
+        );
+        QVERIFY(gotoDlg.isModal());
+
+        // 6. Verify notebook switch auto-selects first note & restart restores last notebook/note
+        //    (preserve user's real QSettings session keys around the test)
+        QSettings userQs(QStringLiteral("JotLite"), QStringLiteral("JotLiteNative"));
+        const QVariant prevKind = userQs.value(QStringLiteral("lastFilterKind"));
+        const QVariant prevFid = userQs.value(QStringLiteral("lastFilterId"));
+        const QVariant prevFlbl = userQs.value(QStringLiteral("lastFilterLabel"));
+        const QVariant prevNid = userQs.value(QStringLiteral("lastActiveNoteId"));
+
+        const JotResult nb2Res = client.call(QStringLiteral("create_folder"), {{QStringLiteral("title"), QStringLiteral("第二笔记本")}});
+        QVERIFY(nb2Res.ok);
+        const QString nb2Id = nb2Res.value.toObject().value(QStringLiteral("id")).toString();
+        const JotResult nb2NoteRes = client.call(QStringLiteral("create_note"), {
+            {QStringLiteral("parent_id"), nb2Id},
+            {QStringLiteral("title"), QStringLiteral("第二本首篇笔记")},
+            {QStringLiteral("body"), QStringLiteral("Notebook 2 first note body")},
+        });
+        QVERIFY(nb2NoteRes.ok);
+        const QString nb2NoteId = nb2NoteRes.value.toObject().value(QStringLiteral("id")).toString();
+
+        // Trigger switching to notebook 2 -> must automatically open `第二本首篇笔记`
+        {
+            MainWindow switchWin(&client);
+            auto *sb = switchWin.findChild<SidebarWidget *>();
+            auto *titleEdit = switchWin.findChild<QLineEdit *>(QStringLiteral("NoteTitleEdit"));
+            QVERIFY(sb != nullptr && titleEdit != nullptr);
+            emit sb->filterSelected(SidebarFilter{SidebarFilter::Folder, nb2Id, QStringLiteral("第二笔记本")});
+            QCOMPARE(titleEdit->text(), QStringLiteral("第二本首篇笔记"));
+            switchWin.close();
+        }
+        // Reopen MainWindow -> must restore last notebook & `第二本首篇笔记`
+        {
+            MainWindow reopenedWin(&client);
+            auto *titleEdit = reopenedWin.findChild<QLineEdit *>(QStringLiteral("NoteTitleEdit"));
+            QVERIFY(titleEdit != nullptr);
+            QCOMPARE(titleEdit->text(), QStringLiteral("第二本首篇笔记"));
+            reopenedWin.close();
+        }
+
+        // Restore user's QSettings session keys
+        if (prevKind.isValid()) userQs.setValue(QStringLiteral("lastFilterKind"), prevKind);
+        else userQs.remove(QStringLiteral("lastFilterKind"));
+        if (prevFid.isValid()) userQs.setValue(QStringLiteral("lastFilterId"), prevFid);
+        else userQs.remove(QStringLiteral("lastFilterId"));
+        if (prevFlbl.isValid()) userQs.setValue(QStringLiteral("lastFilterLabel"), prevFlbl);
+        else userQs.remove(QStringLiteral("lastFilterLabel"));
+        if (prevNid.isValid()) userQs.setValue(QStringLiteral("lastActiveNoteId"), prevNid);
+        else userQs.remove(QStringLiteral("lastActiveNoteId"));
+        Q_UNUSED(nb2NoteId);
+
         win.close();
         client.close();
     }

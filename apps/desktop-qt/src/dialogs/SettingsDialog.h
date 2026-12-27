@@ -27,6 +27,7 @@ public:
 
 signals:
     void settingsApplied(const QJsonObject &newSettings);
+    void syncDataResetCompleted();
 
 private:
     void buildPages();
@@ -56,6 +57,8 @@ private:
     void handleCheckSyncConfig();
     void handleStartOidcLogin();
     void handleOidcLogout();
+    void handleReuploadAll();
+    void handleClearLocalAndRedownload();
     void handleSave(bool closeAfter);
 
     JotClient *m_client = nullptr;
@@ -70,13 +73,15 @@ private:
     QWidget *m_feedbackBar = nullptr;
     QLabel *m_feedbackLabel = nullptr;
 
-    // General
+    // General (+ Trash retention, matching upstream Joplin)
     QComboBox *m_langCombo = nullptr;
     QComboBox *m_dateFmtCombo = nullptr;
     QComboBox *m_timeFmtCombo = nullptr;
     QComboBox *m_pdfSizeCombo = nullptr;
     QLineEdit *m_extEditorPath = nullptr;
     QLineEdit *m_extEditorArgs = nullptr;
+    QCheckBox *m_trashAutoDeleteCheck = nullptr;
+    QSpinBox *m_trashTtlSpin = nullptr;
 
     // Sync
     QComboBox *m_syncTargetCombo = nullptr;
@@ -108,13 +113,13 @@ private:
     QSpinBox *m_fontSizeSpin = nullptr;
     QLineEdit *m_editorFontEdit = nullptr;
 
-    // Note
+    // Note (list, focus & image resizing — separated from Trash)
     QComboBox *m_densityCombo = nullptr;
     QComboBox *m_sortFieldCombo = nullptr;
     QComboBox *m_sortOrderCombo = nullptr;
+    QComboBox *m_newNoteFocusCombo = nullptr;
+    QComboBox *m_newTodoFocusCombo = nullptr;
     QComboBox *m_imageResizeCombo = nullptr;
-    QCheckBox *m_trashAutoDeleteCheck = nullptr;
-    QSpinBox *m_trashTtlSpin = nullptr;
 
     // Markdown (14 switches)
     QHash<QString, QCheckBox *> m_mdChecks;
@@ -122,6 +127,9 @@ private:
     // Editor
     QComboBox *m_defaultModeCombo = nullptr;
     QCheckBox *m_inlineRenderingCheck = nullptr;
+    QCheckBox *m_autoBracesCheck = nullptr;
+    QCheckBox *m_highlightActiveLineCheck = nullptr;
+    QSpinBox *m_editorMaxWidthSpin = nullptr;
 
     // Encryption
     QLabel *m_e2eeStatusLabel = nullptr;

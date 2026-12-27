@@ -1,7 +1,9 @@
 #include "NoteListWidget.h"
 
+#include <QDateTime>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QStyledItemDelegate>
@@ -41,6 +43,32 @@ QVariant NoteListModel::data(const QModelIndex &index, int role) const {
     case IsSearchHitRole: return e.isSearchHit;
     default: return {};
     }
+}
+
+Qt::ItemFlags NoteListModel::flags(const QModelIndex &index) const {
+    Qt::ItemFlags f = QAbstractListModel::flags(index);
+    if (index.isValid()) {
+        f |= Qt::ItemIsDragEnabled;
+    }
+    return f;
+}
+
+QStringList NoteListModel::mimeTypes() const {
+    return {QStringLiteral("application/x-jotlite-note-ids")};
+}
+
+QMimeData *NoteListModel::mimeData(const QModelIndexList &indexes) const {
+    auto *md = new QMimeData();
+    QStringList ids;
+    for (const QModelIndex &idx : indexes) {
+        if (!idx.isValid() || idx.column() != 0) continue;
+        const QString id = idx.data(IdRole).toString();
+        if (!id.isEmpty() && !ids.contains(id)) {
+            ids.append(id);
+        }
+    }
+    md->setData(QStringLiteral("application/x-jotlite-note-ids"), ids.join(QLatin1Char('\n')).toUtf8());
+    return md;
 }
 
 void NoteListModel::setEntries(QList<NoteListEntry> entries) {
@@ -106,6 +134,7 @@ public:
         const bool completed = index.data(NoteListModel::TodoCompletedRole).toBool();
         const bool isSearch = index.data(NoteListModel::IsSearchHitRole).toBool();
         const bool isConflict = index.data(NoteListModel::IsConflictRole).toBool();
+        const qint64 todoDue = index.data(NoteListModel::TodoDueRole).toLongLong();
         const QString title = index.data(NoteListModel::TitleRole).toString();
         const QString excerpt = index.data(NoteListModel::ExcerptRole).toString();
         const qint64 ts = index.data(NoteListModel::UpdatedAtRole).toLongLong();
@@ -157,6 +186,26 @@ public:
             p->setFont(titleFont);
             p->setPen(completed ? QColor(palette.fgMuted) : QColor(palette.fg));
             rightLimit = badge.left() - 6;
+        }
+        if (isTodo && !completed && todoDue > 0) {
+            const bool overdue = todoDue < QDateTime::currentMSecsSinceEpoch();
+            const QColor alarmCol = overdue ? QColor(palette.danger) : QColor(palette.accent);
+            const QString dueShort = QDateTime::fromMSecsSinceEpoch(todoDue).toString(QStringLiteral("MM/dd HH:mm"));
+            QFont af = titleFont;
+            af.setPixelSize(10);
+            p->setFont(af);
+            const int tw = p->fontMetrics().horizontalAdvance(dueShort);
+            const int bw = tw + 16;
+            const QRect alarmRect(rightLimit - bw - 2, r.top() + (r.height() - 16) / 2, bw, 16);
+            IconProvider::icon(QStringLiteral("history"), alarmCol, 11).paint(
+                p, QRect(alarmRect.left(), alarmRect.top() + 2, 11, 11)
+            );
+            p->setPen(alarmCol);
+            p->drawText(QRect(alarmRect.left() + 13, alarmRect.top(), tw + 2, alarmRect.height()),
+                        Qt::AlignVCenter | Qt::AlignLeft, dueShort);
+            p->setFont(titleFont);
+            p->setPen(textCol);
+            rightLimit = alarmRect.left() - 6;
         }
 
         if (compact && !isSearch) {
@@ -266,7 +315,7 @@ NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
 
     m_sortFieldBtn = new QToolButton(this);
     m_sortFieldBtn->setObjectName(QStringLiteral("SortFieldBtn"));
-    m_sortFieldBtn->setFixedSize(27, 26);
+    m_sortFieldBtn->setFixedSize(28, 26);
     m_sortFieldBtn->setIconSize(QSize(15, 15));
     m_sortFieldBtn->setCursor(Qt::PointingHandCursor);
     connect(m_sortFieldBtn, &QToolButton::clicked, this, [this]() {
@@ -283,8 +332,8 @@ NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
 
     m_sortOrderBtn = new QToolButton(this);
     m_sortOrderBtn->setObjectName(QStringLiteral("SortOrderBtn"));
-    m_sortOrderBtn->setFixedSize(21, 26);
-    m_sortOrderBtn->setIconSize(QSize(14, 14));
+    m_sortOrderBtn->setFixedSize(22, 26);
+    m_sortOrderBtn->setIconSize(QSize(15, 15));
     m_sortOrderBtn->setCursor(Qt::PointingHandCursor);
     connect(m_sortOrderBtn, &QToolButton::clicked, this, [this]() {
         m_sortAsc = !m_sortAsc;
@@ -327,7 +376,9 @@ NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
     m_listView = lv;
     m_listView->setModel(m_model);
     m_listView->setItemDelegate(m_delegate);
-    m_listView->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_listView->setSelectionMode(QAbstractItemView::ExtendedSelection);
+    m_listView->setDragEnabled(true);
+    m_listView->setDragDropMode(QAbstractItemView::DragOnly);
     m_listView->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     m_listView->setMouseTracking(true);
     m_listView->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -341,6 +392,9 @@ NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
     connect(m_listView, &QListView::customContextMenuRequested, this, [this](const QPoint &pos) {
         const QModelIndex idx = m_listView->indexAt(pos);
         if (idx.isValid()) {
+            if (!m_listView->selectionModel()->isSelected(idx)) {
+                m_listView->setCurrentIndex(idx);
+            }
             emit noteContextMenuRequested(
                 idx.data(NoteListModel::IdRole).toString(),
                 m_listView->viewport()->mapToGlobal(pos)
@@ -412,6 +466,9 @@ void NoteListWidget::setNotes(const QJsonArray &notes, bool isTrash, bool isSear
             e.isConflict = o.value(QStringLiteral("is_conflict")).toBool();
             e.isTrash = isTrash;
         }
+        if (!isTrash && !isSearch && !m_showCompletedTodos && e.isTodo && e.todoCompleted) {
+            continue;
+        }
         entries.append(std::move(e));
     }
     // Exact Joplin `Note.sortNotes(notes, orders, uncompletedTodosOnTop)` (packages/lib/models/Note.ts:334)
@@ -445,6 +502,22 @@ void NoteListWidget::setNotes(const QJsonArray &notes, bool isTrash, bool isSear
 
 void NoteListWidget::setUncompletedTodosOnTop(bool onTop) {
     m_uncompletedTodosOnTop = onTop;
+}
+
+void NoteListWidget::setShowCompletedTodos(bool show) {
+    m_showCompletedTodos = show;
+}
+
+QStringList NoteListWidget::selectedNoteIds() const {
+    QStringList ids;
+    if (!m_listView || !m_listView->selectionModel()) return ids;
+    for (const QModelIndex &idx : m_listView->selectionModel()->selectedRows()) {
+        const QString id = idx.data(NoteListModel::IdRole).toString();
+        if (!id.isEmpty() && !ids.contains(id)) {
+            ids.append(id);
+        }
+    }
+    return ids;
 }
 
 void NoteListWidget::setSelectedNoteId(const QString &noteId) {

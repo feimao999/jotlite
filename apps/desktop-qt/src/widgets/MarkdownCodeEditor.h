@@ -5,6 +5,7 @@
 
 #include "core/ThemeManager.h"
 
+class JotClient;
 class MarkdownHighlighter;
 
 class MarkdownCodeEditor : public QTextEdit {
@@ -12,11 +13,17 @@ class MarkdownCodeEditor : public QTextEdit {
 public:
     explicit MarkdownCodeEditor(QWidget *parent = nullptr);
 
+    void setClient(JotClient *client) { m_client = client; }
     void setTheme(const ThemePalette &palette);
     void setEditorFont(const QString &fontFamily, int fontSizePx);
     void setInlineRenderingEnabled(bool enabled);
     bool isInlineRenderingEnabled() const;
+    void setAutoMatchingBraces(bool enabled);
+    void setHighlightActiveLine(bool enabled);
+    void setContentMaxWidth(int maxWidthPx);
     void setMarkdownQuietly(const QString &markdown);
+    void pasteAsText();
+    void pasteAsMarkdown();
 
     // Formatting actions matching Joplin toolbar
     void applyAction(const QString &action, const QString &dateTimeText = QString());
@@ -33,6 +40,8 @@ signals:
 
 protected:
     void paintEvent(QPaintEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
+    void contextMenuEvent(QContextMenuEvent *event) override;
     void keyPressEvent(QKeyEvent *event) override;
     void insertFromMimeData(const QMimeData *source) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
@@ -40,13 +49,25 @@ protected:
 
 private:
     void applyLineSpacing();
+    void applyLineSpacingForRange(int pos, int added);
     void updateActiveCursorBlocks();
+    void updateActiveLineHighlight();
+    void updateContentWidthMargins();
     void wrapSelection(const QString &prefix, const QString &suffix, const QString &placeholder = QString());
     void prefixSelectedLines(const QString &prefix, bool toggle = true);
     void setHeadingLevel(int level);
+    void deleteCurrentLine();
+    void duplicateCurrentLine();
+    void swapCurrentLine(int delta);
+    void indentSelectedLines(bool unindent);
+    void sortSelectedLines();
 
+    JotClient *m_client = nullptr;
     ThemePalette m_palette;
     int m_fontSizePx = 15;
+    int m_contentMaxWidth = 0;
+    bool m_autoMatchingBraces = true;
+    bool m_highlightActiveLine = true;
     bool m_applyingFormat = false;
     MarkdownHighlighter *m_highlighter = nullptr;
 };

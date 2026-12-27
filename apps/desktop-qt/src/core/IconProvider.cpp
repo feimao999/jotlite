@@ -96,15 +96,16 @@ const char *svgBodyFor(const QString &name) {
                R"(<line x1="9.5" y1="15.5" x2="14.5" y2="15.5"/>)";
     }
     if (name == "sort-title") {
-        // Bold Joplin serif-style 'A' icon
-        return R"(<path d="M12 3.2L5.2 20.2h3.1l1.5-4.0h4.4l1.5 4.0h3.1L12 3.2zm-1.2 10.2L12 9.4l1.2 4.0h-2.4z" fill="currentColor" stroke="none"/>)"
-               R"(<line x1="4.0" y1="20.2" x2="9.4" y2="20.2" stroke-width="2.0"/><line x1="14.6" y1="20.2" x2="20.0" y2="20.2" stroke-width="2.0"/>)";
+        // Bold FontAwesome `fa-font` serif 'A' icon matching Joplin NoteListControls
+        return R"(<path d="M12 2.4L4.2 20.6h3.8l1.5-3.9h5.0l1.5 3.9h3.8L12 2.4zm-1.6 10.9L12 8.7l1.6 4.6h-3.2z" fill="currentColor" stroke="none"/>)"
+               R"(<rect x="3.2" y="19.3" width="6.2" height="2.1" rx="0.6" fill="currentColor" stroke="none"/>)"
+               R"(<rect x="14.6" y="19.3" width="6.2" height="2.1" rx="0.6" fill="currentColor" stroke="none"/>)";
     }
     if (name == "arrow-up") {
-        return R"(<line x1="12" y1="19.5" x2="12" y2="4.5" stroke-width="2.8"/><polyline points="6.5 10.2 12 4.5 17.5 10.2" stroke-width="2.8"/>)";
+        return R"(<line x1="12" y1="20" x2="12" y2="4.5" stroke-width="3.2"/><polyline points="6.2 10.2 12 4.2 17.8 10.2" stroke-width="3.2"/>)";
     }
     if (name == "arrow-down") {
-        return R"(<line x1="12" y1="4.5" x2="12" y2="19.5" stroke-width="2.8"/><polyline points="17.5 13.8 12 19.5 6.5 13.8" stroke-width="2.8"/>)";
+        return R"(<line x1="12" y1="4" x2="12" y2="19.5" stroke-width="3.2"/><polyline points="17.8 13.8 12 19.8 6.2 13.8" stroke-width="3.2"/>)";
     }
     if (name == "sidebar") {
         return R"(<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/>)";
@@ -156,6 +157,35 @@ const char *svgBodyFor(const QString &name) {
     if (name == "link") {
         return R"(<path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>)"
                R"(<path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>)";
+    }
+    if (name == "link-note") {
+        // Authentic Joplin `linkToNote` file-with-right-arrow icon
+        return R"(<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>)"
+               R"(<polyline points="14 2 14 8 20 8"/>)"
+               R"(<line x1="8.5" y1="14" x2="15.5" y2="14"/>)"
+               R"(<polyline points="12.5 11 15.5 14 12.5 17"/>)";
+    }
+    if (name == "todo-list") {
+        // Authentic Joplin `icon-to-do-list`: 3 stacked checkmarks + 3 horizontal lines
+        return R"(<line x1="10" y1="6" x2="20" y2="6"/><line x1="10" y1="12" x2="20" y2="12"/><line x1="10" y1="18" x2="20" y2="18"/>)"
+               R"(<polyline points="3.5 6.2 4.8 7.5 7.2 4.8"/>)"
+               R"(<polyline points="3.5 12.2 4.8 13.5 7.2 10.8"/>)"
+               R"(<polyline points="3.5 18.2 4.8 19.5 7.2 16.8"/>)";
+    }
+    if (name == "hr-dots") {
+        // Authentic Joplin `fas fa-ellipsis-h` horizontal rule button icon (`•••`)
+        return R"(<circle cx="5" cy="12" r="2.1" fill="currentColor" stroke="none"/>)"
+               R"(<circle cx="12" cy="12" r="2.1" fill="currentColor" stroke="none"/>)"
+               R"(<circle cx="19" cy="12" r="2.1" fill="currentColor" stroke="none"/>)";
+    }
+    if (name == "calendar-plus") {
+        // Authentic Joplin `icon-add-date` calendar with `+` inside
+        return R"(<rect x="3" y="4" width="18" height="17" rx="2"/>)"
+               R"(<line x1="16" y1="2" x2="16" y2="6"/>)"
+               R"(<line x1="8" y1="2" x2="8" y2="6"/>)"
+               R"(<line x1="3" y1="9.5" x2="21" y2="9.5"/>)"
+               R"(<line x1="12" y1="12.5" x2="12" y2="18"/>)"
+               R"(<line x1="9.2" y1="15.25" x2="14.8" y2="15.25"/>)";
     }
     if (name == "code") {
         return R"(<polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/>)";

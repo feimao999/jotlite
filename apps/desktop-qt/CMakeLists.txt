@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(JotLiteNative VERSION 0.3.9 LANGUAGES CXX)
+project(JotLiteNative VERSION 0.3.10 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -100,6 +100,10 @@ set(JOTLITE_DIALOG_SOURCES
     src/dialogs/NotePropertiesDialog.cpp
     src/dialogs/InfoDialog.h
     src/dialogs/InfoDialog.cpp
+    src/dialogs/GotoAnythingDialog.h
+    src/dialogs/GotoAnythingDialog.cpp
+    src/dialogs/NoteWindow.h
+    src/dialogs/NoteWindow.cpp
 )
 
 set(JOTLITE_PLATFORM_SOURCES

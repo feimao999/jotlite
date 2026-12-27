@@ -7,6 +7,8 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMainWindow>
+#include <QPointer>
+#include <QSet>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QTimer>
@@ -24,6 +26,7 @@ class MarkdownPreview;
 class WysiwygEditor;
 class TagStatusBar;
 class TrayAndHotkey;
+class NoteWindow;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -46,10 +49,11 @@ private:
     void applyShortcuts();
     void restoreWindowLayout();
     void saveWindowLayout();
+    void restoreLastSession();
 
     // Data refresh & selection
     void refreshAll(bool keepSelection = true);
-    void loadCurrentNoteList();
+    void loadCurrentNoteList(bool selectFirstOnSwitch = false);
     void selectNote(const QString &noteId, bool recordHistory = true);
     void goHistory(int delta);
     void clearEditor();
@@ -58,6 +62,7 @@ private:
     void scheduleSave();
     void flushPendingSave();
     void updatePreviewNow(bool resetScroll = false);
+    void syncMarkdownScroll(bool fromEditor);
     void setEditorLayout(EditorLayout layout);
     void cycleEditorLayout();
     void toggleWysiwyg(bool enable);
@@ -67,9 +72,11 @@ private:
     void handleAttachImage(const QImage &img);
     void handleAttachFiles(const QStringList &paths);
     void handlePickAttachment();
+    bool promptAndResizeImage(QImage &img, const QString &label = QString());
 
     // Note / Folder / Tag operations
     QString targetFolderForNewItem() const;
+    void focusNewNoteTarget(bool isTodo);
     void handleNewNote();
     void handleNewTodo();
     void handleNewFolder(const QString &parentId = QString());
@@ -78,6 +85,16 @@ private:
     void handleRenameTag(const QString &tagId, const QString &currentTitle);
     void handleDeleteTag(const QString &tagId, const QString &title);
     void handleToggleTodo(const QString &noteId);
+    void handleSetTodoAlarm(const QString &noteId);
+    void checkDueTodoAlarms();
+    void handleDuplicateNote(const QString &noteId);
+    void handleRevealInNotebook(const QString &noteId);
+    void handleMoveNotesToFolder(const QStringList &noteIds, const QString &folderId);
+    void promptMoveNotesToFolder(const QStringList &noteIds);
+    void handleAddTagToNotes(const QStringList &noteIds, const QString &tagTitle);
+    void promptAddTagToNotes(const QStringList &noteIds);
+    void handleExportNotesBatch(const QStringList &noteIds);
+    void handleTrashNotes(const QStringList &noteIds);
     void handleTrashNote(const QString &noteId);
     void handleRestoreNote(const QString &noteId);
     void handlePurgeNote(const QString &noteId);
@@ -85,6 +102,9 @@ private:
     void handleResolveActiveConflict();
     void handleNoteContextMenu(const QString &noteId, const QPoint &globalPos);
     void handleCopyMarkdownLink(const QString &noteId, const QString &title);
+    void handleLinkToNote();
+    void handleGotoAnything();
+    void handleOpenInNewWindow(const QString &noteId);
     void handleToggleExternalEditor();
 
     // Import / Export / Print
@@ -122,6 +142,7 @@ private:
 
     QLineEdit *m_titleEdit = nullptr;
     QLabel *m_updatedLabel = nullptr;
+    QToolButton *m_hdrAlarmBtn = nullptr;
     QToolButton *m_hdrLayoutBtn = nullptr;
     QToolButton *m_hdrHistoryBtn = nullptr;
     QToolButton *m_hdrShareBtn = nullptr;
@@ -149,6 +170,8 @@ private:
     QAction *m_noteSortTitleAct = nullptr;
     QAction *m_noteSortReverseAct = nullptr;
     QAction *m_uncompletedTodosOnTopAct = nullptr;
+    QAction *m_showCompletedTodosAct = nullptr;
+    QAction *m_showNoteCountsAct = nullptr;
     QAction *m_folderSortTitleAct = nullptr;
     QAction *m_folderSortModAct = nullptr;
     QAction *m_folderSortReverseAct = nullptr;
@@ -158,23 +181,32 @@ private:
     QString m_sortField = QStringLiteral("updated_at");
     bool m_sortAsc = false;
     bool m_uncompletedTodosOnTop = true;
+    bool m_showCompletedTodos = true;
+    bool m_showNoteCounts = true;
     QString m_folderSortField = QStringLiteral("title");
     bool m_folderSortReverse = false;
     QString m_searchQuery;
 
     QJsonObject m_activeNote;
     QString m_activeNoteId;
+    QString m_pendingRestoreNoteId;
+    SidebarFilter m_pendingRestoreFilter{SidebarFilter::All, {}, {}};
+    bool m_hasPendingRestore = false;
     QString m_currentMarkdown;
     bool m_dirty = false;
     bool m_loadingNote = false;
+    bool m_syncingScroll = false;
     bool m_forceQuit = false;
     EditorLayout m_layout = LayoutSplit;
 
     QStringList m_navHistory;
     int m_navIndex = -1;
     QStringList m_externalEditingIds;
+    QHash<QString, QPointer<NoteWindow>> m_noteWindows;
+    QSet<QString> m_notifiedAlarmKeys;
 
     QTimer *m_saveTimer = nullptr;
     QTimer *m_previewTimer = nullptr;
     QTimer *m_searchTimer = nullptr;
+    QTimer *m_alarmTimer = nullptr;
 };

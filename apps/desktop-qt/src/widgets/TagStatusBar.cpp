@@ -12,10 +12,10 @@
 TagStatusBar::TagStatusBar(QWidget *parent) : QWidget(parent) {
     setObjectName(QStringLiteral("TagStatusBar"));
     setAttribute(Qt::WA_StyledBackground, true);
-    setFixedHeight(32);
+    setFixedHeight(40);
 
     auto *root = new QHBoxLayout(this);
-    root->setContentsMargins(10, 2, 12, 2);
+    root->setContentsMargins(14, 2, 12, 2);
     root->setSpacing(6);
 
     m_tagIconLabel = new QLabel(this);
@@ -53,12 +53,14 @@ TagStatusBar::TagStatusBar(QWidget *parent) : QWidget(parent) {
     m_statsLabel->setStyleSheet(QStringLiteral("font-size: 11.5px;"));
     root->addWidget(m_statsLabel);
 
-    auto *dot = new QLabel(QStringLiteral("·"), this);
-    dot->setStyleSheet(QStringLiteral("font-size: 11.5px;"));
-    root->addWidget(dot);
+    m_saveDot = new QLabel(QStringLiteral("·"), this);
+    m_saveDot->setStyleSheet(QStringLiteral("font-size: 11.5px;"));
+    m_saveDot->setVisible(false);
+    root->addWidget(m_saveDot);
 
-    m_saveLabel = new QLabel(L("已保存", "Saved"), this);
+    m_saveLabel = new QLabel(this);
     m_saveLabel->setStyleSheet(QStringLiteral("font-size: 11.5px;"));
+    m_saveLabel->setVisible(false);
     root->addWidget(m_saveLabel);
 
     setTheme(ThemeManager::paletteFor(QStringLiteral("light")));
@@ -109,8 +111,17 @@ void TagStatusBar::setTextStats(const QString &markdown) {
                               .arg(lines).arg(L("行", "lines")));
 }
 
-void TagStatusBar::setSaveState(const QString &stateText) {
-    m_saveLabel->setText(stateText);
+void TagStatusBar::setSaveState(const QString &stateText, bool isError) {
+    const QString trimmed = stateText.trimmed();
+    const bool show = !trimmed.isEmpty();
+    m_saveDot->setVisible(show);
+    m_saveLabel->setVisible(show);
+    m_saveLabel->setText(trimmed);
+    if (isError) {
+        m_saveLabel->setStyleSheet(QStringLiteral("font-size: 11.5px; color: #d00707; font-weight: 600;"));
+    } else {
+        m_saveLabel->setStyleSheet(QStringLiteral("font-size: 11.5px;"));
+    }
 }
 
 void TagStatusBar::setExternalEditing(bool active) {

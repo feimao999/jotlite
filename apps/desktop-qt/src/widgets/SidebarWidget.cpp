@@ -1,7 +1,12 @@
 #include "SidebarWidget.h"
 
+#include <QDragEnterEvent>
+#include <QDragLeaveEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
 #include <QHBoxLayout>
 #include <QMenu>
+#include <QMimeData>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPolygonF>
@@ -175,15 +180,67 @@ public:
     }
 };
 
-// Custom QTreeWidget capturing clicks on the inline [collapse-all] & [+] buttons
+// Custom QTreeWidget capturing clicks on inline [collapse-all]/[+]/chevron buttons & note drops
 class UnifiedSidebarTree : public QTreeWidget {
 public:
-    explicit UnifiedSidebarTree(QWidget *parent = nullptr) : QTreeWidget(parent) {}
+    static constexpr const char *kNoteIdsMime = "application/x-jotlite-note-ids";
+
+    explicit UnifiedSidebarTree(QWidget *parent = nullptr) : QTreeWidget(parent) {
+        setAcceptDrops(true);
+    }
     std::function<void()> onNewNotebookClick;
     std::function<void()> onCollapseAllClick;
     std::function<void(const QString &)> onFolderChevronClick;
+    std::function<void(const QStringList &, const QString &)> onNotesDroppedOnFolder;
+    std::function<void(const QStringList &, const QString &)> onNotesDroppedOnTag;
+    std::function<void(const QStringList &)> onNotesDroppedOnTrash;
 
 protected:
+    void dragEnterEvent(QDragEnterEvent *event) override {
+        if (event->mimeData() && event->mimeData()->hasFormat(QString::fromLatin1(kNoteIdsMime))) {
+            event->acceptProposedAction();
+            return;
+        }
+        QTreeWidget::dragEnterEvent(event);
+    }
+
+    void dragMoveEvent(QDragMoveEvent *event) override {
+        if (event->mimeData() && event->mimeData()->hasFormat(QString::fromLatin1(kNoteIdsMime))) {
+            QTreeWidgetItem *item = itemAt(event->position().toPoint());
+            const QString kind = item ? item->data(0, RoleKind).toString() : QString();
+            if (kind == QStringLiteral("folder") || kind == QStringLiteral("tag") || kind == QStringLiteral("trash")) {
+                event->acceptProposedAction();
+            } else {
+                event->ignore();
+            }
+            return;
+        }
+        QTreeWidget::dragMoveEvent(event);
+    }
+
+    void dropEvent(QDropEvent *event) override {
+        if (event->mimeData() && event->mimeData()->hasFormat(QString::fromLatin1(kNoteIdsMime))) {
+            QTreeWidgetItem *item = itemAt(event->position().toPoint());
+            if (!item) return;
+            const QString raw = QString::fromUtf8(event->mimeData()->data(QString::fromLatin1(kNoteIdsMime)));
+            const QStringList ids = raw.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+            if (ids.isEmpty()) return;
+            const QString kind = item->data(0, RoleKind).toString();
+            if (kind == QStringLiteral("folder") && onNotesDroppedOnFolder) {
+                onNotesDroppedOnFolder(ids, item->data(0, RoleId).toString());
+                event->acceptProposedAction();
+            } else if (kind == QStringLiteral("tag") && onNotesDroppedOnTag) {
+                onNotesDroppedOnTag(ids, item->data(0, RoleTitle).toString());
+                event->acceptProposedAction();
+            } else if (kind == QStringLiteral("trash") && onNotesDroppedOnTrash) {
+                onNotesDroppedOnTrash(ids);
+                event->acceptProposedAction();
+            }
+            return;
+        }
+        QTreeWidget::dropEvent(event);
+    }
+
     void mousePressEvent(QMouseEvent *event) override {
         if (event->button() == Qt::LeftButton) {
             QTreeWidgetItem *item = itemAt(event->pos());
@@ -247,6 +304,15 @@ SidebarWidget::SidebarWidget(QWidget *parent) : QWidget(parent) {
         if (m_collapsedFolders.contains(fid)) m_collapsedFolders.remove(fid);
         else m_collapsedFolders.insert(fid);
         rebuildNavTree();
+    };
+    tree->onNotesDroppedOnFolder = [this](const QStringList &ids, const QString &fid) {
+        emit notesDroppedOnFolder(ids, fid);
+    };
+    tree->onNotesDroppedOnTag = [this](const QStringList &ids, const QString &tagTitle) {
+        emit notesDroppedOnTag(ids, tagTitle);
+    };
+    tree->onNotesDroppedOnTrash = [this](const QStringList &ids) {
+        emit notesDroppedOnTrash(ids);
     };
     m_navTree = tree;
     m_navTree->setHeaderHidden(true);
@@ -357,6 +423,12 @@ void SidebarWidget::setFolderSort(const QString &field, bool reverse) {
         ? QStringLiteral("last_note_updated_time")
         : QStringLiteral("title");
     m_folderSortReverse = reverse;
+    rebuildNavTree();
+}
+
+void SidebarWidget::setShowNoteCounts(bool show) {
+    if (m_showNoteCounts == show) return;
+    m_showNoteCounts = show;
     rebuildNavTree();
 }
 
@@ -475,7 +547,7 @@ void SidebarWidget::rebuildNavTree() {
             const auto &fi = allFolders[idx];
             const bool hasKids = !childrenOf.value(fi.id).isEmpty();
             const bool isExp = !m_collapsedFolders.contains(fi.id);
-            addRow("folder", fi.id, fi.title, {}, depth, fi.count > 0, fi.count, hasKids, isExp, false);
+            addRow("folder", fi.id, fi.title, {}, depth, m_showNoteCounts && fi.count > 0, fi.count, hasKids, isExp, false);
             if (hasKids && isExp) {
                 for (int childIdx : childrenOf.value(fi.id)) {
                     emitFolder(childIdx, depth + 1);
@@ -514,7 +586,7 @@ void SidebarWidget::rebuildNavTree() {
             addRow("tag",
                    t.value(QStringLiteral("id")).toString(),
                    t.value(QStringLiteral("title")).toString(),
-                   {}, 0, true,
+                   {}, 0, m_showNoteCounts,
                    t.value(QStringLiteral("note_count")).toInt());
         }
     }

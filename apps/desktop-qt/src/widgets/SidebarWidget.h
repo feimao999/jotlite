@@ -28,6 +28,8 @@ public:
     void setActiveFilter(const SidebarFilter &filter);
     void setSyncStatus(const QString &shortText, const QString &detailsText, bool syncing);
     void setFolderSort(const QString &field, bool reverse);
+    void setShowNoteCounts(bool show);
+    bool showNoteCounts() const { return m_showNoteCounts; }
 
 signals:
     void filterSelected(const SidebarFilter &filter);
@@ -38,6 +40,9 @@ signals:
     void exportFolderRequested(const QString &folderId, const QString &title);
     void renameTagRequested(const QString &tagId, const QString &currentTitle);
     void deleteTagRequested(const QString &tagId, const QString &title);
+    void notesDroppedOnFolder(const QStringList &noteIds, const QString &folderId);
+    void notesDroppedOnTag(const QStringList &noteIds, const QString &tagTitle);
+    void notesDroppedOnTrash(const QStringList &noteIds);
     void syncNowRequested();
     void openSettingsRequested();
 
@@ -65,6 +70,7 @@ private:
     int m_trashCount = 0;
     bool m_notebooksExpanded = true;
     bool m_tagsExpanded = true;
+    bool m_showNoteCounts = true;
     QString m_folderSortField = QStringLiteral("title");
     bool m_folderSortReverse = false;
     QSet<QString> m_collapsedFolders;
