@@ -4,6 +4,13 @@
 #include <QLocale>
 #include <QString>
 
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include "core/I18n.h"
 
 namespace JoplinSort {
@@ -57,6 +64,27 @@ inline int compareNatural(const QString &a, const QString &b, const QCollator &c
             }
         }
     }
+#ifdef Q_OS_WIN
+    // Qt 6 on Windows (built without ICU) ignores non-system locales in QCollator and falls
+    // back to the OS default locale, breaking Chinese Pinyin order on en-US Windows machines.
+    // Call Win32 CompareStringEx("zh-CN") directly so Pinyin + natural numeric order works
+    // identically regardless of the host Windows UI language.
+    if (cjkBeforeLatin) {
+        const int r = ::CompareStringEx(
+            L"zh-CN",
+            NORM_IGNORECASE | SORT_DIGITSASNUMBERS,
+            reinterpret_cast<LPCWCH>(a.utf16()),
+            static_cast<int>(a.size()),
+            reinterpret_cast<LPCWCH>(b.utf16()),
+            static_cast<int>(b.size()),
+            nullptr,
+            nullptr,
+            0);
+        if (r != 0) {
+            return r - CSTR_EQUAL;
+        }
+    }
+#endif
     return collator.compare(a, b);
 }
 
