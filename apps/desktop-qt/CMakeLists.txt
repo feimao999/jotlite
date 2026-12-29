@@ -209,6 +209,6 @@ if(JOTLITE_BUILD_TESTS)
                 "${JOT_FFI_RUNTIME_DLL}"
                 "$<TARGET_FILE_DIR:jotlite_qt_tests>"
         )
-        add_test(NAME jotlite_qt_tests COMMAND jotlite_qt_tests)
+        add_test(NAME jotlite_qt_tests COMMAND jotlite_qt_tests -o -,txt)
     endif()
 endif()

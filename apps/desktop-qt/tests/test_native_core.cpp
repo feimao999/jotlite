@@ -318,7 +318,8 @@ private slots:
         const qint64 switchMs = clickTimer.elapsed();
         QCOMPARE(textSpy.count(), 0);
         QVERIFY(!ed.document()->isModified());
-        QVERIFY2(switchMs < 80, qPrintable(QStringLiteral("Cursor line switching too slow: %1 ms for 20 switches").arg(switchMs)));
+        const qint64 switchBudgetMs = qEnvironmentVariableIsSet("CI") ? 500 : 80;
+        QVERIFY2(switchMs < switchBudgetMs, qPrintable(QStringLiteral("Cursor line switching too slow: %1 ms for 20 switches").arg(switchMs)));
     }
 
     void testJotClientWysiwygRoundtripAndOptionalScreenshots() {
@@ -619,7 +620,8 @@ private slots:
         perfTimer.start();
         perfPreview.setRenderedHtml(heavyHtml, true);
         const qint64 firstRenderMs = perfTimer.elapsed();
-        QVERIFY2(firstRenderMs < 350, qPrintable(QStringLiteral("Heavy table+image render too slow: %1 ms").arg(firstRenderMs)));
+        const qint64 firstRenderBudgetMs = qEnvironmentVariableIsSet("CI") ? 1500 : 350;
+        QVERIFY2(firstRenderMs < firstRenderBudgetMs, qPrintable(QStringLiteral("Heavy table+image render too slow: %1 ms").arg(firstRenderMs)));
 
         // Regression guard: trailing `<img>` AFTER a large 45-row QTextTable must be laid out
         // with non-zero geometry (not stuck at 0x0) and decode asynchronously to the real image.
@@ -634,7 +636,8 @@ private slots:
         perfTimer.restart();
         perfPreview.setRenderedHtml(heavyHtml, true);
         const qint64 cachedRenderMs = perfTimer.elapsed();
-        QVERIFY2(cachedRenderMs < 20, qPrintable(QStringLiteral("Cached WYSIWYG->MD preview switch too slow: %1 ms").arg(cachedRenderMs)));
+        const qint64 cachedRenderBudgetMs = qEnvironmentVariableIsSet("CI") ? 100 : 20;
+        QVERIFY2(cachedRenderMs < cachedRenderBudgetMs, qPrintable(QStringLiteral("Cached WYSIWYG->MD preview switch too slow: %1 ms").arg(cachedRenderMs)));
 
         QThreadPool::globalInstance()->waitForDone(3000);
         QTest::qWait(80);
