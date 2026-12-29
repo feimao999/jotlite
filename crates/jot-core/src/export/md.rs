@@ -44,8 +44,11 @@ fn export_note_md_impl(
     let rewritten_body =
         rewrite_and_copy_resources(store, &note.body, out_root, 0, &mut exported_resources)?;
 
-    let filename = format!("{}.md", sanitize_filename(&note.title, "untitled"));
-    let target = out_root.join(filename);
+    let stem = sanitize_filename(&note.title, "untitled");
+    let mut target = out_root.join(format!("{stem}.md"));
+    if target.exists() {
+        target = out_root.join(format!("{stem}-{}.md", &note.id.to_hex()[..6]));
+    }
     let content = if with_frontmatter {
         let mut tags: Vec<String> = store
             .get_note_tags(note.id)?

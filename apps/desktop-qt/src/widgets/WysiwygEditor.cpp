@@ -6,18 +6,25 @@
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFileDialog>
+#include <QFontMetricsF>
 #include <QInputDialog>
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QMenu>
+#include <QMessageBox>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QRegularExpression>
 #include <QResizeEvent>
 #include <QScrollBar>
+#include <QSignalBlocker>
 #include <QTextBlock>
+#include <QTextFrame>
 #include <QTextImageFormat>
 #include <QTextList>
 #include <QTextTable>
+#include <QTextTableCell>
+#include <QTextTableCellFormat>
 #include <QUrl>
 
 #include "JotTextDocument.h"
@@ -34,6 +41,8 @@ WysiwygEditor::WysiwygEditor(JotClient *client, QWidget *parent)
     setDocument(m_doc);
     setAcceptRichText(true);
     setAcceptDrops(true);
+    setMouseTracking(true);
+    if (viewport()) viewport()->setMouseTracking(true);
     setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
     m_palette = ThemeManager::paletteFor(QStringLiteral("light"));
 
@@ -60,10 +69,11 @@ void WysiwygEditor::setThemeAndStyle(
     const QString &customFamily
 ) {
     m_palette = palette;
-    const QFont f = ThemeManager::editorFont(customFamily, fontSizePx);
+    m_fontSizePx = qBound(10, fontSizePx, 28);
+    const QFont f = ThemeManager::editorFont(customFamily, m_fontSizePx);
     setFont(f);
     m_doc->setDefaultFont(f);
-    m_documentCss = ThemeManager::buildDocumentCss(palette, fontSizePx, customStyleCss, customFamily);
+    m_documentCss = ThemeManager::buildDocumentCss(palette, m_fontSizePx, customStyleCss, customFamily);
     m_doc->setDefaultStyleSheet(m_documentCss);
 }
 
@@ -90,8 +100,189 @@ void WysiwygEditor::loadFromMarkdown(const QString &markdown) {
     } else {
         m_doc->setHtml(QStringLiteral("<html><body>") + prepareHtmlForWysiwyg(html) + QStringLiteral("</body></html>"));
     }
+    m_lastTableViewportWidth = -1;
+    applyJoplinTableFormatting();
+    m_doc->setModified(false);
     moveCursor(QTextCursor::Start);
     verticalScrollBar()->setValue(0);
+    m_loading = false;
+    applySearchHighlights(!m_searchTerms.isEmpty());
+}
+
+void WysiwygEditor::setSearchHighlightTerms(const QStringList &terms, bool scrollToFirst) {
+    m_searchTerms = terms;
+    applySearchHighlights(scrollToFirst);
+}
+
+void WysiwygEditor::applySearchHighlights(bool scrollToFirst) {
+    QList<QTextEdit::ExtraSelection> sels;
+    if (!m_searchTerms.isEmpty() && m_doc) {
+        const QColor hitBg = m_palette.isDark ? QColor(QStringLiteral("#854d0e"))
+                                              : QColor(QStringLiteral("#fde047"));
+        const QColor hitFg = m_palette.isDark ? QColor(QStringLiteral("#fef08a"))
+                                              : QColor(QStringLiteral("#111827"));
+        QTextCursor firstHit;
+        int totalHits = 0;
+        for (const QString &term : m_searchTerms) {
+            if (term.trimmed().isEmpty()) continue;
+            QTextCursor cur(m_doc);
+            while (totalHits < 400 && !(cur = m_doc->find(term, cur)).isNull()) {
+                if (firstHit.isNull()) firstHit = cur;
+                QTextEdit::ExtraSelection hs;
+                hs.cursor = cur;
+                hs.format.setBackground(hitBg);
+                hs.format.setForeground(hitFg);
+                sels.append(hs);
+                ++totalHits;
+            }
+        }
+        setExtraSelections(sels);
+        if (scrollToFirst && !firstHit.isNull()) {
+            setTextCursor(firstHit);
+            ensureCursorVisible();
+        }
+    } else {
+        setExtraSelections({});
+    }
+}
+
+void WysiwygEditor::applyJoplinTableFormatting() {
+    if (!m_doc || !m_doc->rootFrame() || m_formattingTables) return;
+    m_formattingTables = true;
+    m_lastTableViewportWidth = viewport()->width();
+
+    const bool prevLoading = m_loading;
+    const bool wasMod = m_doc->isModified();
+    m_loading = true;
+    const QSignalBlocker edBlocker(this);
+    const QSignalBlocker docBlocker(m_doc);
+
+    const QColor tableBg(m_palette.isDark ? QStringLiteral("#262a31") : QStringLiteral("#f7f7f7"));
+    const QColor tableBorder(m_palette.isDark ? QStringLiteral("#3e434c") : m_palette.borderCode);
+    const qreal padV = qRound(m_fontSizePx * 0.53);
+    const qreal padH = qRound(m_fontSizePx * 1.0);
+
+    QTextCursor batchCursor(m_doc);
+    batchCursor.beginEditBlock();
+    bool formattedAnyTable = false;
+
+    for (QTextFrame *frame : m_doc->rootFrame()->childFrames()) {
+        auto *table = qobject_cast<QTextTable *>(frame);
+        if (!table) continue;
+        formattedAnyTable = true;
+
+        const bool isFirstBlock = (table->firstCursorPosition().position() <= 1);
+        const bool hasHeader = (table->format().headerRowCount() > 0) || (table->rows() >= 2);
+        const int rows = table->rows();
+        const int cols = table->columns();
+
+        const QFontMetricsF fm(m_doc->defaultFont());
+        QVector<qreal> maxColPx(cols, 0.0);
+        QVector<qreal> maxBodyPx(cols, 0.0);
+        QVector<qreal> sumBodyPx(cols, 0.0);
+        const int bodyRows = qMax(1, hasHeader ? (rows - 1) : rows);
+
+        for (int r = 0; r < rows; ++r) {
+            for (int c = 0; c < cols; ++c) {
+                const QTextTableCell cell = table->cellAt(r, c);
+                if (!cell.isValid()) continue;
+                qreal cellMaxLine = 0.0;
+                QTextCursor cur = cell.firstCursorPosition();
+                const int endPos = cell.lastCursorPosition().position();
+                while (cur.position() <= endPos) {
+                    const QStringList subLines = cur.block().text().split(QChar(0x2028));
+                    for (const QString &sl : subLines) {
+                        cellMaxLine = qMax(cellMaxLine, fm.horizontalAdvance(sl));
+                    }
+                    if (!cur.movePosition(QTextCursor::NextBlock) || cur.position() > endPos) break;
+                }
+                maxColPx[c] = qMax(maxColPx[c], cellMaxLine);
+                if (!hasHeader || r >= 1) {
+                    maxBodyPx[c] = qMax(maxBodyPx[c], cellMaxLine);
+                    sumBodyPx[c] += cellMaxLine;
+                }
+            }
+        }
+
+        qreal totalNaturalPx = 2.0;
+        for (int c = 0; c < cols; ++c) totalNaturalPx += maxColPx[c] + 2.0 * padH + 4.0;
+        const qreal availPx = qMax<qreal>(260.0, viewport()->width() - 2.0 * m_doc->documentMargin() - 4.0);
+
+        QTextTableFormat tf = table->format();
+        tf.clearColumnWidthConstraints();
+        if (cols >= 2 && totalNaturalPx > availPx) {
+            QVector<qreal> weights(cols, 0.0);
+            qreal weightSum = 0.0;
+            for (int c = 0; c < cols; ++c) {
+                const qreal avgBody = sumBodyPx[c] / static_cast<qreal>(bodyRows);
+                const qreal refMax = (hasHeader && rows >= 2 && maxBodyPx[c] > 0.0) ? maxBodyPx[c] : maxColPx[c];
+                const qreal damped = qMin<qreal>(refMax, m_fontSizePx * 6.5)
+                                   + 0.48 * qMax<qreal>(0.0, refMax - m_fontSizePx * 6.5);
+                const qreal eff = 2.0 * padH + 4.0 + 0.72 * damped + 0.28 * avgBody;
+                weights[c] = qMax<qreal>(2.0 * padH + m_fontSizePx * 1.2, eff);
+                weightSum += weights[c];
+            }
+            QVector<QTextLength> constraints;
+            constraints.reserve(cols);
+            for (int c = 0; c < cols; ++c) {
+                constraints.append(QTextLength(QTextLength::PercentageLength, (weights[c] / qMax<qreal>(1.0, weightSum)) * 99.6));
+            }
+            tf.setWidth(QTextLength(QTextLength::PercentageLength, 99.6));
+            tf.setColumnWidthConstraints(constraints);
+        } else {
+            tf.setWidth(QTextLength(QTextLength::VariableLength, 0));
+        }
+
+        tf.setBorderCollapse(true);
+        tf.setBorder(1.0);
+        tf.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
+        tf.setBorderBrush(tableBorder);
+        tf.setCellSpacing(0);
+        tf.setCellPadding(0);
+        tf.setTopMargin(isFirstBlock ? 0.0 : qRound(m_fontSizePx * 1.45));
+        tf.setBottomMargin(qRound(m_fontSizePx * 1.2));
+        table->setFormat(tf);
+
+        for (int r = 0; r < rows; ++r) {
+            for (int c = 0; c < cols; ++c) {
+                QTextTableCell cell = table->cellAt(r, c);
+                if (!cell.isValid()) continue;
+                QTextTableCellFormat cf = cell.format().toTableCellFormat();
+                cf.setTopPadding(padV);
+                cf.setBottomPadding(padV);
+                cf.setLeftPadding(padH);
+                cf.setRightPadding(padH);
+                cf.setBorder(1.0);
+                cf.setBorderStyle(QTextFrameFormat::BorderStyle_Solid);
+                cf.setBorderBrush(tableBorder);
+                if (hasHeader && r == 0) {
+                    cf.setBackground(tableBg);
+                    cf.setBottomBorder(2.0);
+                    cf.setBottomBorderStyle(QTextFrameFormat::BorderStyle_Solid);
+                    cf.setBottomBorderBrush(tableBorder);
+                } else if (hasHeader && (r % 2 == 0)) {
+                    cf.setBackground(tableBg);
+                }
+                cell.setFormat(cf);
+            }
+        }
+    }
+
+    batchCursor.endEditBlock();
+    if (formattedAnyTable) {
+        m_doc->markContentsDirty(0, qMax(1, m_doc->characterCount()));
+    }
+    m_doc->setModified(wasMod);
+    m_loading = prevLoading;
+    m_formattingTables = false;
+}
+
+void WysiwygEditor::releaseDocument() {
+    m_loading = true;
+    m_dirtySinceLoad = false;
+    m_syncTimer->stop();
+    m_doc->resetForNewDocument();
+    m_doc->clear();
     m_loading = false;
 }
 
@@ -394,6 +585,14 @@ void WysiwygEditor::insertAttachment(const QString &filename, const QString &res
     setFocus();
 }
 
+void WysiwygEditor::insertNoteLink(const QString &title, const QString &noteId) {
+    QTextCursor c = textCursor();
+    const QString label = title.trimmed().isEmpty() ? noteId : title.trimmed();
+    c.insertHtml(QStringLiteral("<a href=\"jot://%1\">%2</a>")
+                     .arg(noteId, label.toHtmlEscaped()));
+    setFocus();
+}
+
 bool WysiwygEditor::findText(const QString &query, bool backward, bool caseSensitive) {
     if (query.isEmpty()) return false;
     QTextDocument::FindFlags flags;
@@ -488,10 +687,13 @@ void WysiwygEditor::contextMenuEvent(QContextMenuEvent *event) {
             if (defName.isEmpty()) defName = imgResId;
             const QString outPath = QFileDialog::getSaveFileName(this, L("图片另存为", "Save Image As"), defName);
             if (!outPath.isEmpty()) {
-                m_client->call(QStringLiteral("save_resource_as"), {
+                const JotResult sr = m_client->call(QStringLiteral("save_resource_as"), {
                     {QStringLiteral("id"), imgResId},
-                    {QStringLiteral("output_path"), outPath},
+                    {QStringLiteral("dest_path"), outPath},
                 });
+                if (!sr.ok) {
+                    QMessageBox::warning(this, L("保存失败", "Save failed"), sr.error);
+                }
             }
         });
         menu.addAction(L("复制图片", "Copy image"), [this, imgResId]() {
@@ -503,6 +705,21 @@ void WysiwygEditor::contextMenuEvent(QContextMenuEvent *event) {
                 }
             }
         });
+        if (!ro) {
+            QMenu *szMenu = menu.addMenu(L("调整图片大小", "Resize image"));
+            szMenu->addAction(L("25% 宽度", "25% width"), [this, clickCur]() { resizeImageAtCursor(clickCur, 0.25, false); });
+            szMenu->addAction(L("50% 宽度", "50% width"), [this, clickCur]() { resizeImageAtCursor(clickCur, 0.50, false); });
+            szMenu->addAction(L("75% 宽度", "75% width"), [this, clickCur]() { resizeImageAtCursor(clickCur, 0.75, false); });
+            szMenu->addAction(L("原始 / 自适应宽度", "Auto / 100%"), [this, clickCur]() { resizeImageAtCursor(clickCur, 0.0, true); });
+            szMenu->addSeparator();
+            szMenu->addAction(L("自定义像素宽度…", "Custom width (px)…"), [this, clickCur]() {
+                bool ok = false;
+                const int px = QInputDialog::getInt(this, L("图片宽度", "Image width"),
+                                                    L("显示宽度 (像素，40–2400):", "Width (px, 40–2400):"),
+                                                    420, 40, 2400, 20, &ok);
+                if (ok) resizeImageAtCursor(clickCur, static_cast<double>(px), true);
+            });
+        }
         addedTopSection = true;
     } else if (!href.isEmpty()) {
         const QUrl u(href);
@@ -521,9 +738,28 @@ void WysiwygEditor::contextMenuEvent(QContextMenuEvent *event) {
                 targetId = u.path();
                 while (targetId.startsWith(QLatin1Char('/'))) targetId.remove(0, 1);
             }
-            menu.addAction(L("打开…", "Open…"), [this, targetId]() {
-                m_client->call(QStringLiteral("open_resource_external"), {{QStringLiteral("id"), targetId}});
+            const JotResult noteCheck = m_client->call(QStringLiteral("get_note"), {{QStringLiteral("id"), targetId}});
+            const bool isNoteTarget = noteCheck.ok && !noteCheck.value.isNull();
+            menu.addAction(isNoteTarget ? L("打开笔记", "Open Note") : L("打开…", "Open…"), [this, targetId]() {
+                emit internalLinkClicked(targetId);
             });
+            if (!isNoteTarget) {
+                menu.addAction(L("另存为…", "Save as…"), [this, targetId]() {
+                    const JotResult meta = m_client->call(QStringLiteral("get_resource_meta"), {{QStringLiteral("id"), targetId}});
+                    QString defName = meta.ok ? meta.value.toObject().value(QStringLiteral("filename")).toString() : targetId;
+                    if (defName.isEmpty()) defName = targetId;
+                    const QString outPath = QFileDialog::getSaveFileName(this, L("附件另存为", "Save Attachment As"), defName);
+                    if (!outPath.isEmpty()) {
+                        const JotResult sr = m_client->call(QStringLiteral("save_resource_as"), {
+                            {QStringLiteral("id"), targetId},
+                            {QStringLiteral("dest_path"), outPath},
+                        });
+                        if (!sr.ok) {
+                            QMessageBox::warning(this, L("保存失败", "Save failed"), sr.error);
+                        }
+                    }
+                });
+            }
             menu.addAction(L("复制链接地址", "Copy Link Address"), [targetId]() {
                 QApplication::clipboard()->setText(QStringLiteral(":/") + targetId);
             });
@@ -647,6 +883,110 @@ void WysiwygEditor::pasteAsText() {
     }
 }
 
+void WysiwygEditor::resizeImageAtCursor(const QTextCursor &imgCursor, double percentOrPx, bool isPixels) {
+    QTextCursor c = imgCursor;
+    QTextCharFormat cf = c.charFormat();
+    bool foundRight = false;
+    if (!cf.isImageFormat()) {
+        QTextCursor probe = c;
+        if (probe.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor, 1) && probe.charFormat().isImageFormat()) {
+            c = probe;
+            cf = probe.charFormat();
+            foundRight = true;
+        }
+    }
+    if (!foundRight && cf.isImageFormat()) {
+        c.movePosition(QTextCursor::Left, QTextCursor::KeepAnchor, 1);
+    }
+    if (!c.hasSelection() || !cf.isImageFormat()) return;
+
+    QTextImageFormat imgFmt = cf.toImageFormat();
+    if (isPixels) {
+        if (percentOrPx <= 0.0) {
+            imgFmt.clearProperty(QTextFormat::ImageWidth);
+            imgFmt.clearProperty(QTextFormat::ImageHeight);
+        } else {
+            imgFmt.setWidth(percentOrPx);
+            imgFmt.clearProperty(QTextFormat::ImageHeight);
+        }
+    } else {
+        const double avail = qMax<double>(200.0, viewport()->width() - 60.0);
+        imgFmt.setWidth(qRound(avail * percentOrPx));
+        imgFmt.clearProperty(QTextFormat::ImageHeight);
+    }
+    c.mergeCharFormat(imgFmt);
+    m_dirtySinceLoad = true;
+    m_syncTimer->start();
+}
+
+void WysiwygEditor::mouseMoveEvent(QMouseEvent *event) {
+    if (event->modifiers() & Qt::ControlModifier) {
+        if (!anchorAt(event->pos()).isEmpty()) {
+            viewport()->setCursor(Qt::PointingHandCursor);
+            QTextEdit::mouseMoveEvent(event);
+            return;
+        }
+    }
+    if (viewport()->cursor().shape() == Qt::PointingHandCursor) {
+        viewport()->setCursor(Qt::IBeamCursor);
+    }
+    QTextEdit::mouseMoveEvent(event);
+}
+
+void WysiwygEditor::mousePressEvent(QMouseEvent *event) {
+    if (event->button() == Qt::LeftButton) {
+        // 1. Ctrl+Click on link jumps directly
+        if (event->modifiers() & Qt::ControlModifier) {
+            const QString href = anchorAt(event->pos());
+            if (!href.isEmpty()) {
+                const QUrl u(href);
+                const QString scheme = u.scheme().toLower();
+                if (scheme == QStringLiteral("jot")) {
+                    QString target = u.host();
+                    if (target.isEmpty()) {
+                        target = u.path();
+                        while (target.startsWith(QLatin1Char('/'))) target.remove(0, 1);
+                    }
+                    if (!target.isEmpty()) {
+                        emit internalLinkClicked(target);
+                        event->accept();
+                        return;
+                    }
+                } else if (scheme == QStringLiteral("http") || scheme == QStringLiteral("https")) {
+                    emit externalUrlClicked(href);
+                    event->accept();
+                    return;
+                }
+            }
+        }
+
+        // 2. Direct click on Unicode task checkbox glyph `☐` / `☑` toggles it in-place
+        if (!isReadOnly()) {
+            const QTextCursor cur = cursorForPosition(event->pos());
+            const QString txt = cur.block().text();
+            const int col = cur.positionInBlock();
+            int hitIdx = -1;
+            if (col < txt.length() && (txt.at(col) == QChar(0x2610) || txt.at(col) == QChar(0x2611))) {
+                hitIdx = col;
+            } else if (col > 0 && col - 1 < txt.length() &&
+                       (txt.at(col - 1) == QChar(0x2610) || txt.at(col - 1) == QChar(0x2611))) {
+                hitIdx = col - 1;
+            }
+            if (hitIdx >= 0) {
+                const QChar curCh = txt.at(hitIdx);
+                const QChar nextCh = (curCh == QChar(0x2610)) ? QChar(0x2611) : QChar(0x2610);
+                QTextCursor edit(cur.block());
+                edit.setPosition(cur.block().position() + hitIdx);
+                edit.setPosition(cur.block().position() + hitIdx + 1, QTextCursor::KeepAnchor);
+                edit.insertText(QString(nextCh));
+                event->accept();
+                return;
+            }
+        }
+    }
+    QTextEdit::mousePressEvent(event);
+}
+
 void WysiwygEditor::keyPressEvent(QKeyEvent *event) {
     if (event->key() == Qt::Key_V && event->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier)) {
         pasteAsText();
@@ -663,4 +1003,7 @@ void WysiwygEditor::resizeEvent(QResizeEvent *event) {
         setViewportMargins(pad, 0, pad, 0);
     }
     m_doc->setMaxImageWidth(qMax(240, viewport()->width() - 48));
+    if (!m_formattingTables && qAbs(viewport()->width() - m_lastTableViewportWidth) > 4) {
+        applyJoplinTableFormatting();
+    }
 }

@@ -232,7 +232,7 @@ impl Note {
 }
 
 /// A notebook (folder), optionally nested under another folder.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Folder {
     pub id: JotId,
     pub parent_id: Option<JotId>,
@@ -243,6 +243,8 @@ pub struct Folder {
     pub user_updated_time: i64,
     #[serde(default)]
     pub icon: Option<String>,
+    #[serde(default)]
+    pub order: f64,
     #[serde(default)]
     pub encryption_applied: bool,
     #[serde(default)]
@@ -261,6 +263,7 @@ impl Folder {
             user_created_time: now,
             user_updated_time: now,
             icon: None,
+            order: 0.0,
             encryption_applied: false,
             deleted_time: None,
         }
@@ -387,10 +390,12 @@ pub struct NoteSummary {
     pub todo_due: Option<i64>,
     pub todo_completed: Option<i64>,
     pub is_conflict: bool,
+    #[serde(default)]
+    pub order: f64,
 }
 
 /// Lightweight folder summary with note count for the notebook tree.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FolderSummary {
     pub id: JotId,
     pub parent_id: Option<JotId>,
@@ -399,6 +404,10 @@ pub struct FolderSummary {
     pub updated_time: i64,
     #[serde(default)]
     pub last_note_updated_time: i64,
+    #[serde(default)]
+    pub icon: Option<String>,
+    #[serde(default)]
+    pub order: f64,
 }
 
 /// Lightweight tag summary with attached note count.
@@ -449,6 +458,16 @@ pub struct SearchHit {
     pub snippet: String,
     pub updated_time: i64,
     pub rank: f64,
+    #[serde(default)]
+    pub highlight_terms: Vec<String>,
+    #[serde(default)]
+    pub is_todo: bool,
+    #[serde(default)]
+    pub todo_due: Option<i64>,
+    #[serde(default)]
+    pub todo_completed: Option<i64>,
+    #[serde(default)]
+    pub is_conflict: bool,
 }
 
 /// Sort order for listing notes.
@@ -462,6 +481,8 @@ pub enum NoteSort {
     CreatedAsc,
     TitleAsc,
     TitleDesc,
+    OrderAsc,
+    OrderDesc,
 }
 
 // ============================================================================

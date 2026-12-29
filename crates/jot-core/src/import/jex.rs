@@ -300,6 +300,7 @@ fn build_folder(item: &ParsedJoplinItem) -> Option<Folder> {
         user_created_time: item.prop_time("user_created_time").unwrap_or(created),
         user_updated_time: item.prop_time("user_updated_time").unwrap_or(updated),
         icon: item.prop_str("icon"),
+        order: 0.0,
         encryption_applied: false,
         deleted_time: item.prop_time("deleted_time"),
     })

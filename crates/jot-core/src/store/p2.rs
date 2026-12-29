@@ -399,11 +399,17 @@ impl Store {
             NoteSort::CreatedAsc => "n.user_created_time ASC, n.created_time ASC",
             NoteSort::TitleAsc => "n.title COLLATE NOCASE ASC",
             NoteSort::TitleDesc => "n.title COLLATE NOCASE DESC",
+            NoteSort::OrderAsc => {
+                "CASE WHEN n.sort_order = 0 THEN 1 ELSE 0 END ASC, n.sort_order ASC, n.user_updated_time DESC"
+            }
+            NoteSort::OrderDesc => {
+                "CASE WHEN n.sort_order = 0 THEN 1 ELSE 0 END ASC, n.sort_order DESC, n.user_updated_time DESC"
+            }
         };
         let sql = format!(
             "SELECT n.id, n.parent_id, n.title, substr(n.body, 1, 300),
                     n.updated_time, n.user_updated_time, n.is_todo, n.todo_due,
-                    n.todo_completed, n.is_conflict
+                    n.todo_completed, n.is_conflict, n.sort_order
              FROM notes n
              JOIN note_tags nt ON nt.note_id = n.id
              WHERE nt.tag_id = ?1 AND n.deleted_time IS NULL
@@ -412,7 +418,7 @@ impl Store {
         );
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(
-            params![tag_id.to_hex(), limit.min(1000) as i64, offset as i64],
+            params![tag_id.to_hex(), limit.min(50_000) as i64, offset as i64],
             map_summary,
         )?;
         let mut out = Vec::new();
@@ -481,14 +487,17 @@ impl Store {
         let sql = format!(
             "SELECT id, parent_id, title, substr(body, 1, 300),
                     updated_time, user_updated_time, is_todo, todo_due,
-                    todo_completed, is_conflict
+                    todo_completed, is_conflict, sort_order
              FROM notes
              WHERE {filter}
              ORDER BY CASE WHEN todo_completed IS NULL THEN 0 ELSE 1 END ASC, {order_clause}
              LIMIT ?1 OFFSET ?2"
         );
         let mut stmt = conn.prepare(&sql)?;
-        let rows = stmt.query_map(params![limit.min(1000) as i64, offset as i64], map_summary)?;
+        let rows = stmt.query_map(
+            params![limit.min(50_000) as i64, offset as i64],
+            map_summary,
+        )?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r??);
@@ -737,13 +746,16 @@ impl Store {
         let mut stmt = conn.prepare(
             "SELECT id, parent_id, title, substr(body, 1, 300),
                     updated_time, user_updated_time, is_todo, todo_due,
-                    todo_completed, is_conflict
+                    todo_completed, is_conflict, sort_order
              FROM notes
              WHERE is_conflict = 1 AND deleted_time IS NULL
              ORDER BY updated_time DESC
              LIMIT ?1 OFFSET ?2",
         )?;
-        let rows = stmt.query_map(params![limit.min(1000) as i64, offset as i64], map_summary)?;
+        let rows = stmt.query_map(
+            params![limit.min(50_000) as i64, offset as i64],
+            map_summary,
+        )?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r??);
@@ -967,6 +979,38 @@ impl Store {
             });
         }
         Ok(out)
+    }
+
+    /// Deletes all attachment resources not referenced by any active OR trashed note.
+    /// Returns `(deleted_count, freed_bytes)`.
+    pub fn delete_unused_resources(&self) -> CoreResult<(usize, u64)> {
+        let resources = self.list_resources()?;
+        let referenced: std::collections::HashSet<JotId> = {
+            let conn = self.lock()?;
+            let mut stmt = conn.prepare("SELECT body FROM notes")?;
+            let bodies: Vec<String> = stmt
+                .query_map([], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            let mut set = std::collections::HashSet::new();
+            for body in bodies {
+                for id in jot_model::extract_joplin_link_ids(&body) {
+                    set.insert(id);
+                }
+            }
+            set
+        };
+
+        let mut deleted = 0usize;
+        let mut freed_bytes = 0u64;
+        for res in resources {
+            if !referenced.contains(&res.id) {
+                let sz = res.size.max(0) as u64;
+                self.delete_resource(res.id)?;
+                deleted += 1;
+                freed_bytes = freed_bytes.saturating_add(sz);
+            }
+        }
+        Ok((deleted, freed_bytes))
     }
 
     /// Returns diagnostic counters for Tools -> Synchronisation status.

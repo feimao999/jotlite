@@ -468,6 +468,25 @@ QSplitter::handle:hover {
     background-color: %18;
     border-color: %7;
 }
+#HeaderNotebookBtn {
+    background-color: %15;
+    color: %20;
+    border: 1px solid %5;
+    border-radius: 11px;
+    padding: 2px 9px;
+    font-size: 11.5px;
+    max-height: 22px;
+}
+#HeaderNotebookBtn:hover {
+    background-color: %6;
+    color: %3;
+    border-color: %17;
+}
+#BatchPaneCard {
+    background-color: %2;
+    border: 1px solid %5;
+    border-radius: 8px;
+}
 #EditorToolbar QToolButton::menu-indicator {
     width: 8px;
     subcontrol-position: right center;
@@ -818,13 +837,40 @@ hr {
 ul, ol {
     margin: 4px 0 12px 0;
 }
+.hl-kw { color: %17; font-weight: 600; }
+.hl-str { color: %18; }
+.hl-com { color: %19; font-style: italic; }
+.hl-num { color: %20; }
+.hl-typ { color: %21; }
+.hl-fn { color: %22; }
+.jot-math-inline {
+    font-family: "Cambria Math", "Times New Roman", serif;
+    font-style: italic;
+    background-color: %6;
+    padding: 1px 4px;
+}
+.jot-math-block {
+    font-family: "Cambria Math", "Times New Roman", serif;
+    font-size: 1.12em;
+    background-color: %6;
+    border: 1px solid %7;
+    padding: 8px 14px;
+    margin: 10px 0;
+    text-align: center;
+}
 )")
         .arg(px)
         .arg(p.fg, p.bg, p.border, p.accent, p.bgCode, p.borderCode, p.fgMuted, p.markBg, p.markFg)
         .arg(famCss, tableBg, tableBorder)
         .arg(bodyLinePx)
         .arg(cellLinePx)
-        .arg(paraMarginPx);
+        .arg(paraMarginPx)
+        .arg(p.isDark ? QStringLiteral("#ff7b72") : QStringLiteral("#cf222e"))
+        .arg(p.isDark ? QStringLiteral("#a5d6ff") : QStringLiteral("#0a3069"))
+        .arg(p.isDark ? QStringLiteral("#8b949e") : QStringLiteral("#6e7781"))
+        .arg(p.isDark ? QStringLiteral("#79c0ff") : QStringLiteral("#0550ae"))
+        .arg(p.isDark ? QStringLiteral("#ffa657") : QStringLiteral("#953800"))
+        .arg(p.isDark ? QStringLiteral("#d2a8ff") : QStringLiteral("#8250df"));
 
     if (!customStyleCss.trimmed().isEmpty()) {
         css += QStringLiteral("\n") + customStyleCss;

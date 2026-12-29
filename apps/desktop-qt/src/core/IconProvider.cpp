@@ -101,6 +101,22 @@ const char *svgBodyFor(const QString &name) {
                R"(<rect x="3.2" y="19.3" width="6.2" height="2.1" rx="0.6" fill="currentColor" stroke="none"/>)"
                R"(<rect x="14.6" y="19.3" width="6.2" height="2.1" rx="0.6" fill="currentColor" stroke="none"/>)";
     }
+    if (name == "sort-custom") {
+        return R"(<line x1="4" y1="6" x2="14" y2="6" stroke-width="2.2"/>)"
+               R"(<line x1="4" y1="12" x2="14" y2="12" stroke-width="2.2"/>)"
+               R"(<line x1="4" y1="18" x2="14" y2="18" stroke-width="2.2"/>)"
+               R"(<polyline points="16.5 9 19 6.5 21.5 9"/>)"
+               R"(<line x1="19" y1="6.5" x2="19" y2="17.5"/>)"
+               R"(<polyline points="16.5 15 19 17.5 21.5 15"/>)";
+    }
+    if (name == "help-circle") {
+        return R"(<circle cx="12" cy="12" r="9.5"/>)"
+               R"(<path d="M9.2 9.2a2.9 2.9 0 0 1 5.6 1c0 1.9-2.8 2.4-2.8 4.1"/>)"
+               R"(<circle cx="12" cy="17.3" r="0.9" fill="currentColor" stroke="none"/>)";
+    }
+    if (name == "filter") {
+        return R"(<polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>)";
+    }
     if (name == "arrow-up") {
         return R"(<line x1="12" y1="20" x2="12" y2="4.5" stroke-width="3.2"/><polyline points="6.2 10.2 12 4.2 17.8 10.2" stroke-width="3.2"/>)";
     }

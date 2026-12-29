@@ -2,6 +2,7 @@
 
 mod p2;
 mod p3;
+mod search_query;
 pub(crate) use p2::guess_mime_from_ext;
 
 use std::collections::{HashMap, HashSet};
@@ -410,6 +411,14 @@ pub struct NoteUpdate {
     pub is_todo: Option<bool>,
     pub todo_due: Option<Option<i64>>,
     pub todo_completed: Option<Option<i64>>,
+    #[serde(default)]
+    pub order: Option<f64>,
+    #[serde(default)]
+    pub source_url: Option<Option<String>>,
+    #[serde(default)]
+    pub user_created_time: Option<i64>,
+    #[serde(default)]
+    pub user_updated_time: Option<i64>,
 }
 
 /// A locally modified or deleted item waiting to be pushed to the server.
@@ -486,6 +495,11 @@ impl Store {
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "busy_timeout", 5000)?;
         conn.execute_batch(SCHEMA_SQL)?;
+        // Idempotent migration for existing databases created before `folders.sort_order`
+        let _ = conn.execute(
+            "ALTER TABLE folders ADD COLUMN sort_order REAL NOT NULL DEFAULT 0.0",
+            [],
+        );
         Ok(Self {
             conn: Mutex::new(conn),
             resources_dir,
@@ -524,28 +538,115 @@ impl Store {
         title: Option<String>,
         parent_id: Option<Option<JotId>>,
     ) -> CoreResult<Folder> {
+        self.update_folder_ex(id, title, parent_id, None, None)
+    }
+
+    pub fn update_folder_ex(
+        &self,
+        id: JotId,
+        title: Option<String>,
+        parent_id: Option<Option<JotId>>,
+        icon: Option<Option<String>>,
+        order: Option<f64>,
+    ) -> CoreResult<Folder> {
         let mut conn = self.lock()?;
         let tx = conn.transaction()?;
         let mut folder =
             get_folder_tx(&tx, id)?.ok_or_else(|| CoreError::NotFound(format!("folder {id}")))?;
+        let mut content_changed = false;
         if let Some(new_title) = title {
             folder.title = new_title;
+            content_changed = true;
         }
         if let Some(new_parent) = parent_id {
-            if new_parent == Some(id) {
-                return Err(CoreError::InvalidInput(
-                    "folder cannot be its own parent".to_string(),
-                ));
+            if let Some(pid) = new_parent {
+                if pid == id {
+                    return Err(CoreError::InvalidInput(
+                        "不能将笔记本移动到其自身下".to_string(),
+                    ));
+                }
+                // Guard against cycles: walk ancestor chain of `pid`.
+                let mut cur = Some(pid);
+                let mut depth = 0usize;
+                while let Some(ancestor_id) = cur {
+                    if ancestor_id == id {
+                        return Err(CoreError::InvalidInput(
+                            "不能将笔记本移动到其子笔记本下".to_string(),
+                        ));
+                    }
+                    depth += 1;
+                    if depth > 128 {
+                        break;
+                    }
+                    cur = get_folder_tx(&tx, ancestor_id)?.and_then(|f| f.parent_id);
+                }
             }
             folder.parent_id = new_parent;
+            content_changed = true;
+        }
+        if let Some(new_icon) = icon {
+            folder.icon = new_icon.filter(|s| !s.trim().is_empty());
+            content_changed = true;
+        }
+        if let Some(new_order) = order {
+            folder.order = new_order;
         }
         let now = now_ms();
         folder.updated_time = now;
-        folder.user_updated_time = now;
+        if content_changed {
+            folder.user_updated_time = now;
+        }
         upsert_folder_tx(&tx, &folder)?;
         mark_dirty_tx(&tx, folder.id, ItemType::Folder, false)?;
         tx.commit()?;
         Ok(folder)
+    }
+
+    /// Persists a custom display order for a list of folders in a single transaction.
+    pub fn reorder_folders(&self, ordered_ids: &[JotId]) -> CoreResult<()> {
+        if ordered_ids.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let now = now_ms();
+        for (idx, &fid) in ordered_ids.iter().enumerate() {
+            let new_order = ((idx + 1) * 1000) as f64;
+            let changed = tx.execute(
+                "UPDATE folders SET sort_order = ?1, updated_time = ?2
+                 WHERE id = ?3 AND (sort_order IS NULL OR ABS(sort_order - ?1) > 0.0001)",
+                params![new_order, now, fid.to_hex()],
+            )?;
+            if changed > 0 {
+                mark_dirty_tx(&tx, fid, ItemType::Folder, false)?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Persists a custom display order for a list of notes in a single transaction
+    /// without mutating `user_updated_time`.
+    pub fn reorder_notes(&self, ordered_ids: &[JotId]) -> CoreResult<()> {
+        if ordered_ids.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let now = now_ms();
+        for (idx, &nid) in ordered_ids.iter().enumerate() {
+            let new_order = ((idx + 1) * 1000) as f64;
+            let changed = tx.execute(
+                "UPDATE notes SET sort_order = ?1, updated_time = ?2
+                 WHERE id = ?3 AND (sort_order IS NULL OR ABS(sort_order - ?1) > 0.0001)",
+                params![new_order, now, nid.to_hex()],
+            )?;
+            if changed > 0 {
+                mark_dirty_tx(&tx, nid, ItemType::Note, false)?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     pub fn get_folder(&self, id: JotId) -> CoreResult<Option<Folder>> {
@@ -557,7 +658,8 @@ impl Store {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(
             "SELECT f.id, f.parent_id, f.title, f.updated_time, COUNT(n.id) AS note_count,
-                    COALESCE(MAX(n.user_updated_time), f.updated_time) AS last_note_updated_time
+                    COALESCE(MAX(n.user_updated_time), f.updated_time) AS last_note_updated_time,
+                    f.icon, COALESCE(f.sort_order, 0.0) AS sort_order
              FROM folders f
              LEFT JOIN notes n ON n.parent_id = f.id AND n.deleted_time IS NULL
              WHERE f.deleted_time IS NULL
@@ -571,6 +673,8 @@ impl Store {
             let updated_time: i64 = row.get(3)?;
             let note_count: i64 = row.get(4)?;
             let last_note_updated_time: i64 = row.get(5)?;
+            let icon: Option<String> = row.get(6)?;
+            let order: f64 = row.get(7)?;
             Ok((
                 id_str,
                 parent_str,
@@ -578,12 +682,23 @@ impl Store {
                 updated_time,
                 note_count,
                 last_note_updated_time,
+                icon,
+                order,
             ))
         })?;
 
         let mut out = Vec::new();
         for r in rows {
-            let (id_str, parent_str, title, updated_time, note_count, last_note_updated_time) = r?;
+            let (
+                id_str,
+                parent_str,
+                title,
+                updated_time,
+                note_count,
+                last_note_updated_time,
+                icon,
+                order,
+            ) = r?;
             out.push(FolderSummary {
                 id: parse_id(&id_str)?,
                 parent_id: parse_opt_id(parent_str)?,
@@ -591,6 +706,8 @@ impl Store {
                 note_count: note_count.max(0) as usize,
                 updated_time,
                 last_note_updated_time,
+                icon,
+                order,
             });
         }
         Ok(out)
@@ -742,6 +859,13 @@ impl Store {
             get_note_tx(&tx, id)?.ok_or_else(|| CoreError::NotFound(format!("note {id}")))?;
         let mut note = old_note.clone();
 
+        let content_edited = patch.title.is_some()
+            || patch.body.is_some()
+            || patch.is_todo.is_some()
+            || patch.todo_due.is_some()
+            || patch.todo_completed.is_some()
+            || patch.source_url.is_some();
+
         if let Some(parent_id) = patch.parent_id {
             note.parent_id = parent_id;
         }
@@ -760,12 +884,26 @@ impl Store {
         if let Some(todo_completed) = patch.todo_completed {
             note.todo_completed = todo_completed;
         }
+        if let Some(order) = patch.order {
+            note.order = order;
+        }
+        if let Some(src) = patch.source_url {
+            note.source_url = src.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        }
+        if let Some(uct) = patch.user_created_time {
+            note.user_created_time = uct;
+            note.created_time = uct;
+        }
 
         let now = now_ms();
         p3::maybe_record_note_revision_tx(&tx, &old_note, &note.title, &note.body, now)?;
 
         note.updated_time = now;
-        note.user_updated_time = now;
+        if let Some(uut) = patch.user_updated_time {
+            note.user_updated_time = uut;
+        } else if content_edited {
+            note.user_updated_time = now;
+        }
 
         upsert_note_tx(&tx, &note)?;
         mark_dirty_tx(&tx, note.id, ItemType::Note, false)?;
@@ -793,14 +931,14 @@ impl Store {
         let conn = self.lock()?;
         let order_clause = note_sort_clause(sort);
 
-        let limit_i64 = limit.min(1000) as i64;
+        let limit_i64 = limit.min(50_000) as i64;
         let offset_i64 = offset as i64;
 
         let mut out = Vec::new();
         if let Some(fid) = folder_id {
             let sql = format!(
                 "SELECT id, parent_id, title, substr(body, 1, 300), updated_time, user_updated_time,
-                        is_todo, todo_due, todo_completed, is_conflict
+                        is_todo, todo_due, todo_completed, is_conflict, sort_order
                  FROM notes
                  WHERE parent_id = ?1 AND deleted_time IS NULL
                  ORDER BY {order_clause}
@@ -814,7 +952,7 @@ impl Store {
         } else {
             let sql = format!(
                 "SELECT id, parent_id, title, substr(body, 1, 300), updated_time, user_updated_time,
-                        is_todo, todo_due, todo_completed, is_conflict
+                        is_todo, todo_due, todo_completed, is_conflict, sort_order
                  FROM notes
                  WHERE deleted_time IS NULL
                  ORDER BY {order_clause}
@@ -830,17 +968,25 @@ impl Store {
         Ok(out)
     }
 
-    /// Full-text search combining FTS5 trigram (>= 3-char tokens) and LIKE fallback (< 3-char CJK/short terms).
+    /// Full-text search supporting Joplin filter operators (`notebook:`, `tag:`, `title:`, `body:`,
+    /// `type:todo`, `iscompleted:`, `has:file/image/pdf`, `-exclude`, `"phrases"`, `any:1`,
+    /// `created:`, `updated:`) plus fast FTS5 trigram / CJK fallback for plain queries.
     pub fn search(&self, query: &str, limit: usize) -> CoreResult<Vec<SearchHit>> {
         let trimmed = query.trim();
         if trimmed.is_empty() {
             return Ok(Vec::new());
         }
 
+        let parsed = search_query::parse_search_query(trimmed);
+        let conn = self.lock()?;
+        if !parsed.is_simple_plain {
+            return search_query::run_advanced_search(&conn, &parsed, limit);
+        }
+
         let tokens: Vec<&str> = trimmed.split_whitespace().collect();
         let can_use_fts = !tokens.is_empty() && tokens.iter().all(|t| t.chars().count() >= 3);
         let limit_i64 = limit.clamp(1, 200) as i64;
-        let conn = self.lock()?;
+        let highlight_terms = parsed.highlight_terms;
 
         if can_use_fts {
             let fts_expr = tokens
@@ -852,12 +998,13 @@ impl Store {
             let mut stmt = conn.prepare(
                 "SELECT n.id, n.parent_id, n.title,
                         snippet(notes_fts, 1, '<mark>', '</mark>', '…', 24) AS snip,
-                        n.updated_time,
-                        bm25(notes_fts, 5.0, 1.0) AS rank
+                        n.user_updated_time,
+                        bm25(notes_fts, 5.0, 1.0) AS rank,
+                        n.is_todo, n.todo_due, n.todo_completed, n.is_conflict
                  FROM notes_fts
                  JOIN notes n ON n.rowid = notes_fts.rowid
                  WHERE notes_fts MATCH ?1 AND n.deleted_time IS NULL
-                 ORDER BY rank ASC, n.updated_time DESC
+                 ORDER BY rank ASC, n.user_updated_time DESC
                  LIMIT ?2",
             )?;
 
@@ -869,12 +1016,27 @@ impl Store {
                     row.get::<_, String>(3)?,
                     row.get::<_, i64>(4)?,
                     row.get::<_, f64>(5)?,
+                    row.get::<_, i64>(6)? != 0,
+                    row.get::<_, Option<i64>>(7)?,
+                    row.get::<_, Option<i64>>(8)?,
+                    row.get::<_, i64>(9)? != 0,
                 ))
             })?;
 
             let mut hits = Vec::new();
             for r in rows {
-                let (id_str, parent_str, title, snippet, updated_time, rank) = r?;
+                let (
+                    id_str,
+                    parent_str,
+                    title,
+                    snippet,
+                    updated_time,
+                    rank,
+                    is_todo,
+                    todo_due,
+                    todo_completed,
+                    is_conflict,
+                ) = r?;
                 hits.push(SearchHit {
                     note_id: parse_id(&id_str)?,
                     parent_id: parse_opt_id(parent_str)?,
@@ -882,6 +1044,11 @@ impl Store {
                     snippet,
                     updated_time,
                     rank,
+                    highlight_terms: highlight_terms.clone(),
+                    is_todo,
+                    todo_due,
+                    todo_completed,
+                    is_conflict,
                 });
             }
             Ok(hits)
@@ -902,10 +1069,11 @@ impl Store {
             sql_params.push(rusqlite::types::Value::Integer(limit_i64));
 
             let sql = format!(
-                "SELECT id, parent_id, title, body, updated_time
+                "SELECT id, parent_id, title, body, user_updated_time,
+                        is_todo, todo_due, todo_completed, is_conflict
                  FROM notes
                  WHERE deleted_time IS NULL AND {}
-                 ORDER BY updated_time DESC
+                 ORDER BY user_updated_time DESC
                  LIMIT ?{limit_idx}",
                 conditions.join(" AND ")
             );
@@ -918,13 +1086,27 @@ impl Store {
                     row.get::<_, String>(2)?,
                     row.get::<_, String>(3)?,
                     row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)? != 0,
+                    row.get::<_, Option<i64>>(6)?,
+                    row.get::<_, Option<i64>>(7)?,
+                    row.get::<_, i64>(8)? != 0,
                 ))
             })?;
 
             let primary_token = tokens[0];
             let mut hits = Vec::new();
             for r in rows {
-                let (id_str, parent_str, title, body, updated_time) = r?;
+                let (
+                    id_str,
+                    parent_str,
+                    title,
+                    body,
+                    updated_time,
+                    is_todo,
+                    todo_due,
+                    todo_completed,
+                    is_conflict,
+                ) = r?;
                 let snippet = build_fallback_snippet(&body, primary_token);
                 let title_match = title.to_lowercase().contains(&primary_token.to_lowercase());
                 hits.push(SearchHit {
@@ -934,6 +1116,11 @@ impl Store {
                     snippet,
                     updated_time,
                     rank: if title_match { -10.0 } else { -1.0 },
+                    highlight_terms: highlight_terms.clone(),
+                    is_todo,
+                    todo_due,
+                    todo_completed,
+                    is_conflict,
                 });
             }
             hits.sort_by(|a, b| {
@@ -1238,6 +1425,12 @@ pub(super) fn note_sort_clause(sort: NoteSort) -> &'static str {
         NoteSort::CreatedAsc => "user_created_time ASC, created_time ASC",
         NoteSort::TitleAsc => "title COLLATE NOCASE ASC",
         NoteSort::TitleDesc => "title COLLATE NOCASE DESC",
+        NoteSort::OrderAsc => {
+            "CASE WHEN sort_order = 0 THEN 1 ELSE 0 END ASC, sort_order ASC, user_updated_time DESC"
+        }
+        NoteSort::OrderDesc => {
+            "CASE WHEN sort_order = 0 THEN 1 ELSE 0 END ASC, sort_order DESC, user_updated_time DESC"
+        }
     }
 }
 
@@ -1318,8 +1511,8 @@ pub(super) fn upsert_folder_tx(tx: &Transaction<'_>, f: &Folder) -> CoreResult<(
     tx.execute(
         "INSERT INTO folders(
             id, parent_id, title, created_time, updated_time,
-            user_created_time, user_updated_time, icon, encryption_applied, deleted_time
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            user_created_time, user_updated_time, icon, sort_order, encryption_applied, deleted_time
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
          ON CONFLICT(id) DO UPDATE SET
             parent_id = excluded.parent_id,
             title = excluded.title,
@@ -1328,6 +1521,7 @@ pub(super) fn upsert_folder_tx(tx: &Transaction<'_>, f: &Folder) -> CoreResult<(
             user_created_time = excluded.user_created_time,
             user_updated_time = excluded.user_updated_time,
             icon = excluded.icon,
+            sort_order = excluded.sort_order,
             encryption_applied = excluded.encryption_applied,
             deleted_time = excluded.deleted_time",
         params![
@@ -1339,6 +1533,7 @@ pub(super) fn upsert_folder_tx(tx: &Transaction<'_>, f: &Folder) -> CoreResult<(
             f.user_created_time,
             f.user_updated_time,
             f.icon,
+            f.order,
             i64::from(f.encryption_applied),
             f.deleted_time,
         ],
@@ -1350,7 +1545,8 @@ pub(super) fn get_folder_tx(conn: &Connection, id: JotId) -> CoreResult<Option<F
     let row = conn
         .query_row(
             "SELECT id, parent_id, title, created_time, updated_time,
-                    user_created_time, user_updated_time, icon, encryption_applied, deleted_time
+                    user_created_time, user_updated_time, icon, COALESCE(sort_order, 0.0),
+                    encryption_applied, deleted_time
              FROM folders WHERE id = ?1",
             [id.to_hex()],
             |r| {
@@ -1363,8 +1559,9 @@ pub(super) fn get_folder_tx(conn: &Connection, id: JotId) -> CoreResult<Option<F
                     r.get::<_, i64>(5)?,
                     r.get::<_, i64>(6)?,
                     r.get::<_, Option<String>>(7)?,
-                    r.get::<_, i64>(8)? != 0,
-                    r.get::<_, Option<i64>>(9)?,
+                    r.get::<_, f64>(8)?,
+                    r.get::<_, i64>(9)? != 0,
+                    r.get::<_, Option<i64>>(10)?,
                 ))
             },
         )
@@ -1380,6 +1577,7 @@ pub(super) fn get_folder_tx(conn: &Connection, id: JotId) -> CoreResult<Option<F
             user_created_time,
             user_updated_time,
             icon,
+            order,
             encryption_applied,
             deleted_time,
         )) => Ok(Some(Folder {
@@ -1391,6 +1589,7 @@ pub(super) fn get_folder_tx(conn: &Connection, id: JotId) -> CoreResult<Option<F
             user_created_time,
             user_updated_time,
             icon,
+            order,
             encryption_applied,
             deleted_time,
         })),
@@ -1831,6 +2030,7 @@ pub(super) fn map_summary(row: &Row<'_>) -> rusqlite::Result<CoreResult<NoteSumm
     let todo_due: Option<i64> = row.get(7)?;
     let todo_completed: Option<i64> = row.get(8)?;
     let is_conflict: bool = row.get::<_, i64>(9)? != 0;
+    let order: f64 = row.get(10).unwrap_or(0.0);
 
     Ok((|| {
         Ok(NoteSummary {
@@ -1844,6 +2044,7 @@ pub(super) fn map_summary(row: &Row<'_>) -> rusqlite::Result<CoreResult<NoteSumm
             todo_due,
             todo_completed,
             is_conflict,
+            order,
         })
     })())
 }
@@ -2007,5 +2208,136 @@ mod tests {
 
         let conflicts_folder = store.get_folder(copy.parent_id.unwrap()).unwrap().unwrap();
         assert_eq!(conflicts_folder.title, CONFLICTS_FOLDER_TITLE);
+    }
+
+    #[test]
+    fn advanced_search_filters_and_highlight_terms() {
+        let store = Store::open_in_memory().unwrap();
+        let proj_a = store.create_folder("工作研发", None).unwrap();
+        let weekly_a = store.create_folder("周报", Some(proj_a.id)).unwrap();
+        let proj_b = store.create_folder("个人生活", None).unwrap();
+        let weekly_b = store.create_folder("周报", Some(proj_b.id)).unwrap();
+        let ops = store.create_folder("项目 A", None).unwrap();
+
+        let img = store
+            .create_resource("pic.png", "image/png", &[137, 80, 78, 71])
+            .unwrap();
+        let n1 = store
+            .create_note(
+                Some(weekly_a.id),
+                "架构评审纪要",
+                format!("里程碑 交付清单 ![](:/{})", img.id.to_hex()),
+            )
+            .unwrap();
+        store.add_tag_to_note(n1.id, "重点").unwrap();
+
+        let n_other = store
+            .create_note(Some(weekly_b.id), "读书计划", "周末阅读清单")
+            .unwrap();
+
+        let t1 = store
+            .create_todo(Some(ops.id), "备份检查任务", "验证每周自动归档流程", None)
+            .unwrap();
+        let t2 = store
+            .create_todo(Some(ops.id), "已归档任务", "已完成事项", None)
+            .unwrap();
+        store.toggle_todo_completed(t2.id).unwrap();
+
+        // notebook: matches parent AND nested sub-notebook
+        let r1 = store.search("notebook:工作研发 里程碑", 50).unwrap();
+        assert_eq!(r1.len(), 1);
+        assert_eq!(r1[0].note_id, n1.id);
+        assert_eq!(r1[0].highlight_terms, vec!["里程碑"]);
+
+        // Hierarchical notebook:父级/子级 disambiguates identically named sub-notebooks!
+        let r_path = store.search("notebook:个人生活/周报", 50).unwrap();
+        assert_eq!(r_path.len(), 1);
+        assert_eq!(r_path[0].note_id, n_other.id);
+
+        // tag: + has:image
+        let r2 = store.search("tag:重点 has:image", 50).unwrap();
+        assert_eq!(r2.len(), 1);
+        assert_eq!(r2[0].note_id, n1.id);
+
+        // type:todo iscompleted:0 carries todo metadata on SearchHit
+        let r3 = store.search("type:todo iscompleted:0", 50).unwrap();
+        assert_eq!(r3.len(), 1);
+        assert_eq!(r3[0].note_id, t1.id);
+        assert!(r3[0].is_todo);
+        assert!(r3[0].todo_completed.is_none());
+
+        // -exclude
+        let r4 = store.search("notebook:\"项目 A\" -已归档", 50).unwrap();
+        assert_eq!(r4.len(), 1);
+        assert_eq!(r4[0].note_id, t1.id);
+
+        // any:1 OR query
+        let r5 = store.search("any:1 里程碑 归档流程", 50).unwrap();
+        assert_eq!(r5.len(), 2);
+
+        // updated:day-7 matches fresh notes
+        let r6 = store.search("updated:day-7 title:架构评审", 50).unwrap();
+        assert_eq!(r6.len(), 1);
+        assert_eq!(r6[0].note_id, n1.id);
+    }
+
+    #[test]
+    fn custom_order_folder_cycle_guard_and_orphan_cleanup() {
+        let store = Store::open_in_memory().unwrap();
+        let f1 = store.create_folder("A", None).unwrap();
+        let f2 = store.create_folder("B", Some(f1.id)).unwrap();
+
+        // Moving parent into its own child must fail
+        assert!(store
+            .update_folder_ex(f1.id, None, Some(Some(f2.id)), None, None)
+            .is_err());
+
+        // Custom icon + custom folder order
+        let f1_upd = store
+            .update_folder_ex(
+                f1.id,
+                None,
+                None,
+                Some(Some(r#"{"type":1,"emoji":"📘"}"#.to_string())),
+                None,
+            )
+            .unwrap();
+        assert_eq!(f1_upd.icon.as_deref(), Some(r#"{"type":1,"emoji":"📘"}"#));
+        store.reorder_folders(&[f2.id, f1.id]).unwrap();
+        let folders = store.list_folders().unwrap();
+        let s1 = folders.iter().find(|f| f.id == f1.id).unwrap();
+        let s2 = folders.iter().find(|f| f.id == f2.id).unwrap();
+        assert!(s2.order < s1.order);
+        assert_eq!(s1.icon.as_deref(), Some(r#"{"type":1,"emoji":"📘"}"#));
+
+        // Custom note order
+        let n1 = store.create_note(Some(f1.id), "N1", "body1").unwrap();
+        let n2 = store.create_note(Some(f1.id), "N2", "body2").unwrap();
+        store.reorder_notes(&[n2.id, n1.id]).unwrap();
+        let ordered = store
+            .list_notes(Some(f1.id), NoteSort::OrderAsc, 0, 10)
+            .unwrap();
+        assert_eq!(ordered[0].id, n2.id);
+        assert_eq!(ordered[1].id, n1.id);
+
+        // Orphan resource cleanup preserves referenced & trashed note resources
+        let used = store
+            .create_resource("used.png", "image/png", &[1, 2, 3])
+            .unwrap();
+        let orphan = store
+            .create_resource("orphan.png", "image/png", &[4, 5, 6, 7])
+            .unwrap();
+        store
+            .create_note(
+                Some(f1.id),
+                "WithImg",
+                format!("![](:/{})", used.id.to_hex()),
+            )
+            .unwrap();
+        let (deleted, freed) = store.delete_unused_resources().unwrap();
+        assert_eq!(deleted, 1);
+        assert_eq!(freed, 4);
+        assert!(store.get_resource(used.id).unwrap().is_some());
+        assert!(store.get_resource(orphan.id).unwrap().is_none());
     }
 }

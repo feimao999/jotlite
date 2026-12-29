@@ -20,6 +20,9 @@ public:
     void resetForNewDocument();
     void clearImageCache();
 
+    static void trimProcessImageCache(bool dropScaled = false);
+    static int processImageCacheCostKb();
+
 signals:
     void imagesUpdated();
 
@@ -34,5 +37,6 @@ private:
     quint64 m_generation = 0;
     QHash<QString, quint64> m_inflightGen;
     QHash<QUrl, QImage> m_pendingResources;
+    QSet<QUrl> m_registeredResourceUrls;
     QTimer *m_repaintTimer = nullptr;
 };

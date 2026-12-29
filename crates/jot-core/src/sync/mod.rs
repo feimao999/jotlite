@@ -101,6 +101,96 @@ pub enum SyncProgress {
     Failed { message: String },
 }
 
+/// Result of checking GitHub Releases for a newer JotLite version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateCheckResult {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub release_url: String,
+    pub published_at: String,
+    pub body: String,
+}
+
+fn parse_semver_tuple(v: &str) -> (u64, u64, u64) {
+    let clean = v.trim().trim_start_matches(['v', 'V']);
+    let core = clean.split('-').next().unwrap_or(clean);
+    let mut parts = core.split('.');
+    let major = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let minor = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let patch = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    (major, minor, patch)
+}
+
+/// Checks `https://api.github.com/repos/<repo>/releases/latest` using user network/proxy settings.
+pub async fn check_github_latest_release(
+    repo: &str,
+    current_version: &str,
+    net: &NetOptions,
+) -> CoreResult<UpdateCheckResult> {
+    let mut short_net = net.clone();
+    short_net.timeout_secs = short_net.timeout_secs.min(12);
+    let client = short_net.build_http_client()?;
+    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let resp = client
+        .get(&url)
+        .header("User-Agent", format!("JotLite/{current_version}"))
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| CoreError::Sync(format!("检查更新网络请求失败: {e}")))?;
+
+    if !resp.status().is_success() {
+        return Err(CoreError::Sync(format!(
+            "GitHub API 返回状态 {}",
+            resp.status()
+        )));
+    }
+    let val: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| CoreError::Sync(format!("解析更新信息失败: {e}")))?;
+
+    let tag = val
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let latest_clean = tag.trim_start_matches(['v', 'V']).to_string();
+    let release_url = val
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("https://github.com/feimao999/jotlite/releases")
+        .to_string();
+    let published_at = val
+        .get("published_at")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let body = val
+        .get("body")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let has_update = !latest_clean.is_empty()
+        && parse_semver_tuple(&latest_clean) > parse_semver_tuple(current_version);
+
+    Ok(UpdateCheckResult {
+        current_version: current_version.trim_start_matches(['v', 'V']).to_string(),
+        latest_version: if latest_clean.is_empty() {
+            current_version.to_string()
+        } else {
+            latest_clean
+        },
+        has_update,
+        release_url,
+        published_at,
+        body,
+    })
+}
+
 pub(crate) fn validate_http_url(raw: &str, label: &str) -> CoreResult<String> {
     let normalized = raw.trim().trim_end_matches('/').to_string();
     if normalized.is_empty() {

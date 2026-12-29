@@ -8,6 +8,8 @@
 #include "core/ThemeManager.h"
 
 class QHBoxLayout;
+class QCompleter;
+class QStringListModel;
 
 class TagStatusBar : public QWidget {
     Q_OBJECT
@@ -31,6 +33,8 @@ private:
     QWidget *m_pillsContainer = nullptr;
     QHBoxLayout *m_pillsLayout = nullptr;
     QLineEdit *m_tagInput = nullptr;
+    QStringListModel *m_tagModel = nullptr;
+    QCompleter *m_tagCompleter = nullptr;
     QLabel *m_extBadge = nullptr;
     QLabel *m_statsLabel = nullptr;
     QLabel *m_saveDot = nullptr;

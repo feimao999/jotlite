@@ -7,6 +7,7 @@
 #include <QFontMetricsF>
 #include <QJsonObject>
 #include <QMenu>
+#include <QMessageBox>
 #include <QRegularExpression>
 #include <QResizeEvent>
 #include <QScrollBar>
@@ -112,6 +113,52 @@ void MarkdownPreview::setRenderedHtml(const QString &sanitizedHtml, bool resetSc
     applyJoplinTableFormatting();
     moveCursor(QTextCursor::Start);
     verticalScrollBar()->setValue(scrollVal);
+    applySearchHighlights(resetScroll && !m_searchTerms.isEmpty());
+}
+
+void MarkdownPreview::setSearchHighlightTerms(const QStringList &terms, bool scrollToFirst) {
+    m_searchTerms = terms;
+    applySearchHighlights(scrollToFirst);
+}
+
+void MarkdownPreview::applySearchHighlights(bool scrollToFirst) {
+    QList<QTextEdit::ExtraSelection> sels;
+    if (!m_searchTerms.isEmpty() && m_doc) {
+        const QColor hitBg = m_palette.isDark ? QColor(QStringLiteral("#854d0e"))
+                                              : QColor(QStringLiteral("#fde047"));
+        const QColor hitFg = m_palette.isDark ? QColor(QStringLiteral("#fef08a"))
+                                              : QColor(QStringLiteral("#111827"));
+        QTextCursor firstHit;
+        int totalHits = 0;
+        for (const QString &term : m_searchTerms) {
+            if (term.trimmed().isEmpty()) continue;
+            QTextCursor cur(m_doc);
+            while (totalHits < 400 && !(cur = m_doc->find(term, cur)).isNull()) {
+                if (firstHit.isNull()) firstHit = cur;
+                QTextEdit::ExtraSelection hs;
+                hs.cursor = cur;
+                hs.format.setBackground(hitBg);
+                hs.format.setForeground(hitFg);
+                sels.append(hs);
+                ++totalHits;
+            }
+        }
+        setExtraSelections(sels);
+        if (scrollToFirst && !firstHit.isNull()) {
+            setTextCursor(firstHit);
+            ensureCursorVisible();
+        }
+    } else {
+        setExtraSelections({});
+    }
+}
+
+void MarkdownPreview::releaseDocument() {
+    m_doc->resetForNewDocument();
+    m_doc->clear();
+    m_appliedRawHtml.clear();
+    m_lastRawHtml.clear();
+    m_lastTableViewportWidth = -1;
 }
 
 void MarkdownPreview::clearCache() {
@@ -180,10 +227,13 @@ void MarkdownPreview::contextMenuEvent(QContextMenuEvent *event) {
             if (defName.isEmpty()) defName = imgResId;
             const QString outPath = QFileDialog::getSaveFileName(this, L("图片另存为", "Save Image As"), defName);
             if (!outPath.isEmpty()) {
-                m_client->call(QStringLiteral("save_resource_as"), {
+                const JotResult sr = m_client->call(QStringLiteral("save_resource_as"), {
                     {QStringLiteral("id"), imgResId},
-                    {QStringLiteral("output_path"), outPath},
+                    {QStringLiteral("dest_path"), outPath},
                 });
+                if (!sr.ok) {
+                    QMessageBox::warning(this, L("保存失败", "Save failed"), sr.error);
+                }
             }
         });
         menu.addAction(L("复制图片", "Copy image"), [this, imgResId]() {
@@ -318,6 +368,85 @@ QString MarkdownPreview::adaptHtmlForQtDocument(const QString &html) const {
     }
     zebraOut += out.mid(pos);
     out = zebraOut;
+
+    // 5. Lightweight native LaTeX math typography for `data-math-style="inline|display"` (zero WebView)
+    if (out.contains(QStringLiteral("data-math-style="))) {
+        auto formatLatexToHtml = [](QString expr) -> QString {
+            expr.replace(QStringLiteral("\\alpha"), QStringLiteral("α"));
+            expr.replace(QStringLiteral("\\beta"), QStringLiteral("β"));
+            expr.replace(QStringLiteral("\\gamma"), QStringLiteral("γ"));
+            expr.replace(QStringLiteral("\\delta"), QStringLiteral("δ"));
+            expr.replace(QStringLiteral("\\epsilon"), QStringLiteral("ε"));
+            expr.replace(QStringLiteral("\\theta"), QStringLiteral("θ"));
+            expr.replace(QStringLiteral("\\lambda"), QStringLiteral("λ"));
+            expr.replace(QStringLiteral("\\mu"), QStringLiteral("μ"));
+            expr.replace(QStringLiteral("\\pi"), QStringLiteral("π"));
+            expr.replace(QStringLiteral("\\sigma"), QStringLiteral("σ"));
+            expr.replace(QStringLiteral("\\omega"), QStringLiteral("ω"));
+            expr.replace(QStringLiteral("\\Delta"), QStringLiteral("Δ"));
+            expr.replace(QStringLiteral("\\Sigma"), QStringLiteral("Σ"));
+            expr.replace(QStringLiteral("\\Omega"), QStringLiteral("Ω"));
+            expr.replace(QStringLiteral("\\sum"), QStringLiteral("∑"));
+            expr.replace(QStringLiteral("\\prod"), QStringLiteral("∏"));
+            expr.replace(QStringLiteral("\\int"), QStringLiteral("∫"));
+            expr.replace(QStringLiteral("\\infty"), QStringLiteral("∞"));
+            expr.replace(QStringLiteral("\\pm"), QStringLiteral("±"));
+            expr.replace(QStringLiteral("\\times"), QStringLiteral("×"));
+            expr.replace(QStringLiteral("\\div"), QStringLiteral("÷"));
+            expr.replace(QStringLiteral("\\cdot"), QStringLiteral("·"));
+            expr.replace(QStringLiteral("\\leq"), QStringLiteral("≤"));
+            expr.replace(QStringLiteral("\\le"), QStringLiteral("≤"));
+            expr.replace(QStringLiteral("\\geq"), QStringLiteral("≥"));
+            expr.replace(QStringLiteral("\\ge"), QStringLiteral("≥"));
+            expr.replace(QStringLiteral("\\neq"), QStringLiteral("≠"));
+            expr.replace(QStringLiteral("\\approx"), QStringLiteral("≈"));
+            expr.replace(QStringLiteral("\\equiv"), QStringLiteral("≡"));
+            expr.replace(QStringLiteral("\\rightarrow"), QStringLiteral("→"));
+            expr.replace(QStringLiteral("\\to"), QStringLiteral("→"));
+            expr.replace(QStringLiteral("\\Rightarrow"), QStringLiteral("⇒"));
+            expr.replace(QStringLiteral("\\leftrightarrow"), QStringLiteral("↔"));
+            expr.replace(QStringLiteral("\\in"), QStringLiteral("∈"));
+            expr.replace(QStringLiteral("\\forall"), QStringLiteral("∀"));
+            expr.replace(QStringLiteral("\\exists"), QStringLiteral("∃"));
+            expr.replace(QStringLiteral("\\partial"), QStringLiteral("∂"));
+            expr.replace(QStringLiteral("\\nabla"), QStringLiteral("∇"));
+            static const QRegularExpression fracRe(QStringLiteral("\\\\frac\\{([^{}]+)\\}\\{([^{}]+)\\}"));
+            expr.replace(fracRe, QStringLiteral("(\\1)/(\\2)"));
+            static const QRegularExpression sqrtRe(QStringLiteral("\\\\sqrt\\{([^{}]+)\\}"));
+            expr.replace(sqrtRe, QStringLiteral("√(\\1)"));
+            static const QRegularExpression supBraceRe(QStringLiteral("\\^\\{([^{}]+)\\}"));
+            expr.replace(supBraceRe, QStringLiteral("<sup>\\1</sup>"));
+            static const QRegularExpression subBraceRe(QStringLiteral("_\\{([^{}]+)\\}"));
+            expr.replace(subBraceRe, QStringLiteral("<sub>\\1</sub>"));
+            static const QRegularExpression supCharRe(QStringLiteral("\\^([A-Za-z0-9])"));
+            expr.replace(supCharRe, QStringLiteral("<sup>\\1</sup>"));
+            static const QRegularExpression subCharRe(QStringLiteral("_([A-Za-z0-9])"));
+            expr.replace(subCharRe, QStringLiteral("<sub>\\1</sub>"));
+            return expr;
+        };
+
+        static const QRegularExpression mathRe(
+            QStringLiteral("<(span|code)\\b[^>]*data-math-style=[\"'](inline|display)[\"'][^>]*>([\\s\\S]*?)</\\1>"),
+            QRegularExpression::CaseInsensitiveOption
+        );
+        QString mathOut;
+        int mPos = 0;
+        auto mIt = mathRe.globalMatch(out);
+        while (mIt.hasNext()) {
+            const auto mm = mIt.next();
+            mathOut += out.mid(mPos, mm.capturedStart() - mPos);
+            const bool isDisplay = (mm.captured(2).toLower() == QStringLiteral("display"));
+            const QString formatted = formatLatexToHtml(mm.captured(3));
+            if (isDisplay) {
+                mathOut += QStringLiteral("<div class=\"jot-math-block\">") + formatted + QStringLiteral("</div>");
+            } else {
+                mathOut += QStringLiteral("<span class=\"jot-math-inline\">") + formatted + QStringLiteral("</span>");
+            }
+            mPos = static_cast<int>(mm.capturedEnd());
+        }
+        mathOut += out.mid(mPos);
+        out = mathOut;
+    }
 
     return out;
 }

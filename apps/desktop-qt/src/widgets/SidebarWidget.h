@@ -36,8 +36,11 @@ signals:
     void folderSortChanged(const QString &field, bool reverse);
     void createFolderRequested(const QString &parentId);
     void renameFolderRequested(const QString &folderId, const QString &currentTitle);
+    void editFolderIconRequested(const QString &folderId, const QString &currentIcon);
     void deleteFolderRequested(const QString &folderId, const QString &title);
     void exportFolderRequested(const QString &folderId, const QString &title);
+    void moveFolderRequested(const QString &folderId, const QString &newParentId);
+    void foldersReordered(const QString &movedFolderId, const QString &newParentId, const QStringList &orderedSiblingIds);
     void renameTagRequested(const QString &tagId, const QString &currentTitle);
     void deleteTagRequested(const QString &tagId, const QString &title);
     void notesDroppedOnFolder(const QStringList &noteIds, const QString &folderId);

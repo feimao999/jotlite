@@ -37,7 +37,7 @@ inline bool isAsciiLatin(QChar ch) {
 // Exact Chromium/Electron ICU `Intl.Collator('zh-CN', { numeric: true, sensitivity: 'accent' })`:
 // On Windows, Qt's Win32 QCollator puts Latin before CJK, whereas Electron/ICU zh-CN puts CJK
 // (sorted by Pinyin) BEFORE Latin letters at any first differing non-numeric character
-// (e.g. `电脑 < 我的笔记 < FE`, `算数 < FE 预想2 < FE A`).
+// (e.g. `电脑 < 我的笔记 < Project`, `笔记 < Plan 预案2 < Plan A`).
 inline int compareNatural(const QString &a, const QString &b, const QCollator &collator, bool cjkBeforeLatin = isChineseLocale()) {
     if (cjkBeforeLatin) {
         const qsizetype n = qMin(a.size(), b.size());

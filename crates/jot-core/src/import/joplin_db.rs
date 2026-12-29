@@ -90,6 +90,7 @@ pub fn import_joplin_database(
                 user_created_time: if uct > 0 { uct } else { ct },
                 user_updated_time: if uut > 0 { uut } else { ut },
                 icon: icon.filter(|s| !s.is_empty()),
+                order: 0.0,
                 encryption_applied: false,
                 deleted_time: del.filter(|&v| v > 0),
             };

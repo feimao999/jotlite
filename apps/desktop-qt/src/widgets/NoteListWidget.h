@@ -2,10 +2,14 @@
 
 #include <QAbstractListModel>
 #include <QAction>
+#include <QFrame>
 #include <QJsonArray>
 #include <QJsonObject>
+#include <QLabel>
 #include <QLineEdit>
 #include <QListView>
+#include <QListWidget>
+#include <QPair>
 #include <QPushButton>
 #include <QToolButton>
 #include <QWidget>
@@ -24,6 +28,7 @@ struct NoteListEntry {
     bool isConflict = false;
     bool isTrash = false;
     bool isSearchHit = false;
+    double order = 0.0;
 };
 
 class NoteListModel : public QAbstractListModel {
@@ -41,6 +46,7 @@ public:
         IsConflictRole,
         IsTrashRole,
         IsSearchHitRole,
+        OrderRole,
     };
 
     explicit NoteListModel(QObject *parent = nullptr);
@@ -64,12 +70,16 @@ class NoteListWidget : public QWidget {
     Q_OBJECT
 public:
     explicit NoteListWidget(QWidget *parent = nullptr);
+    ~NoteListWidget() override;
 
     void setPaletteColors(const ThemePalette &p);
     void setDateFormat(const QString &dateFmt, const QString &timeFmt);
     void setCompactDensity(bool compact);
     void setTrashMode(bool isTrash);
     void setNotes(const QJsonArray &notes, bool isTrash = false, bool isSearch = false);
+    void setSearchContext(const QList<QPair<QString, QString>> &notebooks, const QStringList &tags);
+    void insertSearchTemplate(const QString &syntax);
+    bool isFilterPopupVisible() const;
     QString firstNoteId() const { return m_model->entries().isEmpty() ? QString() : m_model->entries().first().id; }
     bool containsNoteId(const QString &noteId) const { return !noteId.isEmpty() && m_model->indexOfId(noteId) >= 0; }
     void setSelectedNoteId(const QString &noteId);
@@ -83,13 +93,19 @@ public:
     void clearSearch();
     QString searchText() const;
 
+protected:
+    bool eventFilter(QObject *watched, QEvent *event) override;
+
 signals:
     void newNoteRequested();
     void newTodoRequested();
     void noteSelected(const QString &noteId);
+    void selectionIdsChanged(const QStringList &noteIds);
     void todoToggled(const QString &noteId);
     void searchChanged(const QString &query);
+    void searchHelpRequested();
     void sortChanged(const QString &field, bool ascending);
+    void notesReordered(const QStringList &orderedIds);
     void emptyTrashRequested();
     void restoreNoteRequested(const QString &noteId);
     void purgeNoteRequested(const QString &noteId);
@@ -98,12 +114,29 @@ signals:
 private:
     void updateSortButtons();
     void refreshIcons();
+    void buildFilterPopup();
+    void applyFilterPopupTheme();
+    void updateFilterPopup(bool forceAll);
+    void hideFilterPopup();
+    void applyFilterPopupItem(QListWidgetItem *item);
+    void applyFilterChoice(const QString &insertText, int cursorBack, bool keepOpen);
+    void emitEffectiveSearch();
 
     ThemePalette m_palette;
     QPushButton *m_newNoteBtn = nullptr;
     QPushButton *m_newTodoBtn = nullptr;
     QLineEdit *m_searchInput = nullptr;
     QAction *m_searchIconAct = nullptr;
+    QAction *m_searchHelpAct = nullptr;
+    QFrame *m_filterPopup = nullptr;
+    QLabel *m_filterHeader = nullptr;
+    QListWidget *m_filterList = nullptr;
+    int m_replaceStart = 0;
+    int m_replaceEnd = 0;
+    bool m_applyingPopup = false;
+    QList<QPair<QString, QString>> m_searchNotebooks;
+    QStringList m_searchTags;
+
     QToolButton *m_sortFieldBtn = nullptr;
     QToolButton *m_sortOrderBtn = nullptr;
     QWidget *m_trashBar = nullptr;

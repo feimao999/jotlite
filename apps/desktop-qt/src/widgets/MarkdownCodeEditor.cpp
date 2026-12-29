@@ -11,7 +11,9 @@
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QMenu>
+#include <QMessageBox>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QRegularExpression>
@@ -30,6 +32,8 @@ MarkdownCodeEditor::MarkdownCodeEditor(QWidget *parent) : QTextEdit(parent) {
     m_palette = ThemeManager::paletteFor(QStringLiteral("light"));
     setAcceptRichText(false);
     setAcceptDrops(true);
+    setMouseTracking(true);
+    if (viewport()) viewport()->setMouseTracking(true);
     setTabStopDistance(28.0);
     setWordWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
     document()->setDocumentMargin(15);
@@ -159,21 +163,31 @@ void MarkdownCodeEditor::contextMenuEvent(QContextMenuEvent *event) {
     }
 
     if (!hitResourceId.isEmpty() && m_client && m_client->isOpen()) {
-        menu.addAction(L("打开…", "Open…"), [this, hitResourceId]() {
-            m_client->call(QStringLiteral("open_resource_external"), {{QStringLiteral("id"), hitResourceId}});
+        bool isNoteTarget = false;
+        if (!hitIsImage) {
+            const JotResult noteCheck = m_client->call(QStringLiteral("get_note"), {{QStringLiteral("id"), hitResourceId}});
+            isNoteTarget = noteCheck.ok && !noteCheck.value.isNull();
+        }
+        menu.addAction(isNoteTarget ? L("打开笔记", "Open Note") : L("打开…", "Open…"), [this, hitResourceId]() {
+            emit internalLinkClicked(hitResourceId);
         });
-        menu.addAction(L("另存为…", "Save as…"), [this, hitResourceId]() {
-            const JotResult meta = m_client->call(QStringLiteral("get_resource_meta"), {{QStringLiteral("id"), hitResourceId}});
-            QString defName = meta.ok ? meta.value.toObject().value(QStringLiteral("filename")).toString() : hitResourceId;
-            if (defName.isEmpty()) defName = hitResourceId;
-            const QString outPath = QFileDialog::getSaveFileName(this, L("附件另存为", "Save Attachment As"), defName);
-            if (!outPath.isEmpty()) {
-                m_client->call(QStringLiteral("save_resource_as"), {
-                    {QStringLiteral("id"), hitResourceId},
-                    {QStringLiteral("output_path"), outPath},
-                });
-            }
-        });
+        if (!isNoteTarget) {
+            menu.addAction(L("另存为…", "Save as…"), [this, hitResourceId]() {
+                const JotResult meta = m_client->call(QStringLiteral("get_resource_meta"), {{QStringLiteral("id"), hitResourceId}});
+                QString defName = meta.ok ? meta.value.toObject().value(QStringLiteral("filename")).toString() : hitResourceId;
+                if (defName.isEmpty()) defName = hitResourceId;
+                const QString outPath = QFileDialog::getSaveFileName(this, L("附件另存为", "Save Attachment As"), defName);
+                if (!outPath.isEmpty()) {
+                    const JotResult sr = m_client->call(QStringLiteral("save_resource_as"), {
+                        {QStringLiteral("id"), hitResourceId},
+                        {QStringLiteral("dest_path"), outPath},
+                    });
+                    if (!sr.ok) {
+                        QMessageBox::warning(this, L("保存失败", "Save failed"), sr.error);
+                    }
+                }
+            });
+        }
         if (hitIsImage) {
             menu.addAction(L("复制图片", "Copy image"), [this, hitResourceId]() {
                 const ResourceBytes blob = m_client->readResourceBytes(hitResourceId);
@@ -230,6 +244,80 @@ void MarkdownCodeEditor::resizeEvent(QResizeEvent *event) {
     }
 }
 
+void MarkdownCodeEditor::setSearchHighlightTerms(const QStringList &terms, bool scrollToFirst) {
+    m_searchTerms = terms;
+    updateActiveLineHighlight();
+    if (scrollToFirst && !m_searchTerms.isEmpty()) {
+        QTextCursor first = document()->find(m_searchTerms.first(), 0);
+        if (!first.isNull()) {
+            setTextCursor(first);
+            ensureCursorVisible();
+        }
+    }
+}
+
+bool MarkdownCodeEditor::detectLinkAtPos(const QPoint &pos, QString *internalId, QString *externalUrl) const {
+    if (internalId) internalId->clear();
+    if (externalUrl) externalUrl->clear();
+    const QTextCursor clickCur = cursorForPosition(pos);
+    const QString lineText = clickCur.block().text();
+    const int col = clickCur.positionInBlock();
+
+    static const QRegularExpression resRe(QStringLiteral("(!?)\\[[^\\]]*\\]\\(:/([0-9a-fA-F-]{16,})\\)"));
+    auto rit = resRe.globalMatch(lineText);
+    while (rit.hasNext()) {
+        const auto m = rit.next();
+        if (col >= m.capturedStart() && col <= m.capturedEnd()) {
+            if (internalId) *internalId = m.captured(2);
+            return true;
+        }
+    }
+    static const QRegularExpression urlRe(QStringLiteral("https?://[^\\s)\\]>\"']+"));
+    auto uit = urlRe.globalMatch(lineText);
+    while (uit.hasNext()) {
+        const auto m = uit.next();
+        if (col >= m.capturedStart() && col <= m.capturedEnd()) {
+            if (externalUrl) *externalUrl = m.captured(0);
+            return true;
+        }
+    }
+    return false;
+}
+
+void MarkdownCodeEditor::mouseMoveEvent(QMouseEvent *event) {
+    if (event->modifiers() & Qt::ControlModifier) {
+        if (detectLinkAtPos(event->pos(), nullptr, nullptr)) {
+            viewport()->setCursor(Qt::PointingHandCursor);
+            QTextEdit::mouseMoveEvent(event);
+            return;
+        }
+    }
+    if (viewport()->cursor().shape() == Qt::PointingHandCursor) {
+        viewport()->setCursor(Qt::IBeamCursor);
+    }
+    QTextEdit::mouseMoveEvent(event);
+}
+
+void MarkdownCodeEditor::mousePressEvent(QMouseEvent *event) {
+    if (event->button() == Qt::LeftButton && (event->modifiers() & Qt::ControlModifier)) {
+        QString intId;
+        QString extUrl;
+        if (detectLinkAtPos(event->pos(), &intId, &extUrl)) {
+            if (!intId.isEmpty()) {
+                emit internalLinkClicked(intId);
+                event->accept();
+                return;
+            }
+            if (!extUrl.isEmpty()) {
+                emit externalUrlClicked(extUrl);
+                event->accept();
+                return;
+            }
+        }
+    }
+    QTextEdit::mousePressEvent(event);
+}
+
 void MarkdownCodeEditor::updateActiveLineHighlight() {
     QList<QTextEdit::ExtraSelection> sels;
     if (m_highlightActiveLine && !isReadOnly()) {
@@ -241,6 +329,25 @@ void MarkdownCodeEditor::updateActiveLineHighlight() {
         sel.cursor = textCursor();
         sel.cursor.clearSelection();
         sels.append(sel);
+    }
+    if (!m_searchTerms.isEmpty()) {
+        const QColor hitBg = m_palette.isDark ? QColor(QStringLiteral("#854d0e"))
+                                              : QColor(QStringLiteral("#fde047"));
+        const QColor hitFg = m_palette.isDark ? QColor(QStringLiteral("#fef08a"))
+                                              : QColor(QStringLiteral("#111827"));
+        int totalHits = 0;
+        for (const QString &term : m_searchTerms) {
+            if (term.trimmed().isEmpty()) continue;
+            QTextCursor cur(document());
+            while (totalHits < 400 && !(cur = document()->find(term, cur)).isNull()) {
+                QTextEdit::ExtraSelection hs;
+                hs.cursor = cur;
+                hs.format.setBackground(hitBg);
+                hs.format.setForeground(hitFg);
+                sels.append(hs);
+                ++totalHits;
+            }
+        }
     }
     setExtraSelections(sels);
 }
@@ -259,6 +366,7 @@ void MarkdownCodeEditor::setMarkdownQuietly(const QString &markdown) {
     setTextCursor(top);
     m_highlighter->setActiveBlockRange(0, 0);
     document()->setModified(false);
+    updateActiveLineHighlight();
     viewport()->update();
 }
 

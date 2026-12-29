@@ -337,6 +337,7 @@ pub fn html_to_markdown(html: &str) -> String {
                     }
                     "span" => {
                         if !is_closing && !is_self_closing {
+                            let in_link = link_href_stack.iter().any(Option::is_some);
                             let markers = if in_pre {
                                 Vec::new()
                             } else {
@@ -344,6 +345,7 @@ pub fn html_to_markdown(html: &str) -> String {
                                     body_tag,
                                     in_code,
                                     in_heading || in_table_header,
+                                    in_link,
                                     &fmt_state,
                                 )
                             };
@@ -528,8 +530,18 @@ pub fn html_to_markdown(html: &str) -> String {
                         let src =
                             normalize_jot_uri(&parse_attr(body_tag, "src").unwrap_or_default());
                         let alt = parse_attr(body_tag, "alt").unwrap_or_default();
+                        let explicit_w = parse_attr(body_tag, "width")
+                            .and_then(|w| w.trim_end_matches("px").trim().parse::<u32>().ok())
+                            .filter(|&w| w > 0);
                         if !src.is_empty() {
-                            dst.push_str(&format!("![{alt}]({src})"));
+                            if let Some(w) = explicit_w {
+                                let safe_alt = alt.replace('"', "&quot;");
+                                dst.push_str(&format!(
+                                    "<img src=\"{src}\" alt=\"{safe_alt}\" width=\"{w}\" />"
+                                ));
+                            } else {
+                                dst.push_str(&format!("![{alt}]({src})"));
+                            }
                         }
                     }
                     "table" => {
@@ -747,6 +759,7 @@ fn parse_span_style_markers(
     tag_body: &str,
     already_in_code: bool,
     suppress_bold: bool,
+    suppress_underline: bool,
     active: &ActiveInlineFormats,
 ) -> Vec<&'static str> {
     let Some(style) = parse_attr(tag_body, "style") else {
@@ -833,7 +846,7 @@ fn parse_span_style_markers(
     if is_italic && active.italic == 0 {
         markers.push("*");
     }
-    if is_underline && active.underline == 0 {
+    if is_underline && !suppress_underline && active.underline == 0 {
         markers.push("++");
     }
     if is_strike && active.strike == 0 {
@@ -1173,38 +1186,38 @@ mod tests {
         // Simulate Qt QTextDocument::toHtml() exporting a GFM table with shaded <th>,
         // zebra-striped <tr>, inline bold inside <td>, <br><br> line breaks, &nbsp;, and full-width spaces.
         let qt_table_html = r#"<!DOCTYPE HTML><html><body>
-<p>第一课</p>
+<p>第一章</p>
 <table>
   <tr>
-    <th style="background-color:#f7f7f7;"><p><span style=" font-weight:600; background-color:#f7f7f7;">汉字</span></p></th>
-    <th style="background-color:#f7f7f7;"><p><span style=" font-weight:700; background-color:#f4f5f6;">假名</span></p></th>
-    <th style="background-color:#f7f7f7;"><p><span style=" font-weight:600; background-color:rgb(247, 247, 247);">词性</span></p></th>
-    <th style="background-color:#f7f7f7;"><p><span style=" font-weight:600; background-color:#f7f7f7;">意思</span></p></th>
+    <th style="background-color:#f7f7f7;"><p><span style=" font-weight:600; background-color:#f7f7f7;">名称</span></p></th>
+    <th style="background-color:#f7f7f7;"><p><span style=" font-weight:700; background-color:#f4f5f6;">编码</span></p></th>
+    <th style="background-color:#f7f7f7;"><p><span style=" font-weight:600; background-color:rgb(247, 247, 247);">类型</span></p></th>
+    <th style="background-color:#f7f7f7;"><p><span style=" font-weight:600; background-color:#f7f7f7;">说明</span></p></th>
     <th style="background-color:#f7f7f7;"><p></p></th>
   </tr>
   <tr>
-    <td><p>出会い</p></td>
-    <td><p>で<span style=" font-weight:700;">あい</span></p></td>
-    <td><p>名</p></td>
-    <td><p>相遇</p></td>
-    <td><p>～<span style=" font-weight:700;">に</span>会う&nbsp; 偶然遇见<br /><br />～<span style=" font-weight:700;">と</span>会う　有预谋见面</p></td>
+    <td><p>模块A</p></td>
+    <td><p>も<span style=" font-weight:700;">じゅ</span></p></td>
+    <td><p>核心</p></td>
+    <td><p>连接层</p></td>
+    <td><p>示例<span style=" font-weight:700;">一</span>&nbsp; 第一段<br /><br />示例<span style=" font-weight:700;">二</span>　全角空格段</p></td>
   </tr>
   <tr style="background-color:#f7f7f7;">
-    <td style="background-color:#f7f7f7;"><p><span style="background-color:#f7f7f7;">助かる</span></p></td>
-    <td style="background-color:#f7f7f7;"><p>た<span style=" font-weight:700;">すか</span>る</p></td>
-    <td style="background-color:#f7f7f7;"><p>动1</p></td>
-    <td style="background-color:#f7f7f7;"><p>获得帮助；得救</p></td>
-    <td style="background-color:#f7f7f7;"><p>自动词　<span style=" font-weight:700;">が</span>助かる</p><p style="-qt-paragraph-type:empty;"><br /></p><p>他动词　<span style=" font-weight:700;">を</span>助ける</p></td>
+    <td style="background-color:#f7f7f7;"><p><span style="background-color:#f7f7f7;">模块B</span></p></td>
+    <td style="background-color:#f7f7f7;"><p>せ<span style=" font-weight:700;">って</span></p></td>
+    <td style="background-color:#f7f7f7;"><p>配置</p></td>
+    <td style="background-color:#f7f7f7;"><p>存储层</p></td>
+    <td style="background-color:#f7f7f7;"><p>自动项　<span style=" font-weight:700;">主</span>节点</p><p style="-qt-paragraph-type:empty;"><br /></p><p>手动项　<span style=" font-weight:700;">副</span>节点</p></td>
   </tr>
 </table>
 <p>&nbsp;</p>
 <hr />
-<p><span style=" font-weight:700;">audit</span></p>
+<p><span style=" font-weight:700;">summary</span></p>
 </body></html>"#;
 
         let md1 = html_to_markdown(qt_table_html);
         assert!(
-            md1.contains("| 汉字 | 假名 | 词性 | 意思 |  |"),
+            md1.contains("| 名称 | 编码 | 类型 | 说明 |  |"),
             "header corrupted: {md1}"
         );
         assert!(
@@ -1215,7 +1228,7 @@ mod tests {
             !md1.contains("****"),
             "bold markers must NOT multiply: {md1}"
         );
-        assert!(md1.contains("で**あい**"), "inline bold in td lost: {md1}");
+        assert!(md1.contains("も**じゅ**"), "inline bold in td lost: {md1}");
         assert!(md1.contains("<br><br>"), "<br><br> in td lost: {md1}");
         assert!(md1.contains('\u{3000}'), "full-width space lost: {md1}");
         assert!(

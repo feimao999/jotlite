@@ -1,12 +1,23 @@
 #include "NoteListWidget.h"
 
+#include <QApplication>
 #include <QDateTime>
+#include <QDragEnterEvent>
+#include <QDragLeaveEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
+#include <QGuiApplication>
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QPaintEvent>
 #include <QPainter>
+#include <QRegularExpression>
+#include <QScreen>
 #include <QStyledItemDelegate>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
 
@@ -14,6 +25,24 @@
 #include "core/I18n.h"
 #include "core/IconProvider.h"
 #include "core/JoplinSort.h"
+
+namespace {
+constexpr int RoleFilterInsert = Qt::UserRole + 1;
+constexpr int RoleFilterCursorBack = Qt::UserRole + 2;
+constexpr int RoleFilterKeepOpen = Qt::UserRole + 3;
+
+QString quoteSearchValue(const QString &val) {
+    QString clean = val.trimmed();
+    clean.replace(QLatin1Char('"'), QLatin1Char('\''));
+    if (clean.isEmpty()) return {};
+    for (const QChar ch : clean) {
+        if (ch.isSpace()) {
+            return QLatin1Char('"') + clean + QLatin1Char('"');
+        }
+    }
+    return clean;
+}
+} // namespace
 
 // ---------------- NoteListModel ----------------
 
@@ -41,6 +70,7 @@ QVariant NoteListModel::data(const QModelIndex &index, int role) const {
     case IsConflictRole: return e.isConflict;
     case IsTrashRole: return e.isTrash;
     case IsSearchHitRole: return e.isSearchHit;
+    case OrderRole: return e.order;
     default: return {};
     }
 }
@@ -100,12 +130,8 @@ public:
         return QRect(itemRect.left() + 18, itemRect.top() + (itemRect.height() - sz) / 2, sz, sz);
     }
 
-    QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &index) const override {
-        const bool isSearch = index.data(NoteListModel::IsSearchHitRole).toBool();
-        if (compact && !isSearch) {
-            return QSize(200, 34);
-        }
-        return QSize(200, 52);
+    QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const override {
+        return compact ? QSize(200, 34) : QSize(200, 52);
     }
 
     void paint(QPainter *p, const QStyleOptionViewItem &opt, const QModelIndex &index) const override {
@@ -132,7 +158,6 @@ public:
 
         const bool isTodo = index.data(NoteListModel::IsTodoRole).toBool();
         const bool completed = index.data(NoteListModel::TodoCompletedRole).toBool();
-        const bool isSearch = index.data(NoteListModel::IsSearchHitRole).toBool();
         const bool isConflict = index.data(NoteListModel::IsConflictRole).toBool();
         const qint64 todoDue = index.data(NoteListModel::TodoDueRole).toLongLong();
         const QString title = index.data(NoteListModel::TitleRole).toString();
@@ -208,7 +233,7 @@ public:
             rightLimit = alarmRect.left() - 6;
         }
 
-        if (compact && !isSearch) {
+        if (compact) {
             const QRect titleRect(textLeft, r.top(), qMax(10, rightLimit - textLeft), r.height());
             p->save();
             p->setClipRect(titleRect);
@@ -236,12 +261,19 @@ public:
     }
 };
 
-// ---------------- NoteListView with checkbox click handling ----------------
+// ---------------- NoteListView with checkbox click & internal drag reorder ----------------
 
 class NoteListViewImpl : public QListView {
 public:
-    explicit NoteListViewImpl(QWidget *parent = nullptr) : QListView(parent) {}
+    static constexpr const char *kNoteIdsMime = "application/x-jotlite-note-ids";
+
+    explicit NoteListViewImpl(QWidget *parent = nullptr) : QListView(parent) {
+        setAcceptDrops(true);
+    }
+    bool allowInternalReorder = true;
+    QColor dropAccent = QColor(QStringLiteral("#3b82f6"));
     std::function<void(const QString &)> onCheckboxClick;
+    std::function<void(const QStringList &, int)> onInternalReorderDrop;
 
 protected:
     void mousePressEvent(QMouseEvent *event) override {
@@ -260,6 +292,76 @@ protected:
         }
         QListView::mousePressEvent(event);
     }
+
+    int dropRowForPoint(const QPoint &pt) const {
+        if (!model() || model()->rowCount() == 0) return 0;
+        const QModelIndex idx = indexAt(pt);
+        if (!idx.isValid()) return model()->rowCount();
+        const QRect r = visualRect(idx);
+        return (pt.y() > r.center().y()) ? (idx.row() + 1) : idx.row();
+    }
+
+    void dragEnterEvent(QDragEnterEvent *event) override {
+        if (allowInternalReorder && event->source() == this &&
+            event->mimeData() && event->mimeData()->hasFormat(QString::fromLatin1(kNoteIdsMime))) {
+            event->acceptProposedAction();
+            return;
+        }
+        QListView::dragEnterEvent(event);
+    }
+
+    void dragLeaveEvent(QDragLeaveEvent *event) override {
+        m_dropRow = -1;
+        viewport()->update();
+        QListView::dragLeaveEvent(event);
+    }
+
+    void dragMoveEvent(QDragMoveEvent *event) override {
+        if (allowInternalReorder && event->source() == this &&
+            event->mimeData() && event->mimeData()->hasFormat(QString::fromLatin1(kNoteIdsMime))) {
+            m_dropRow = dropRowForPoint(event->position().toPoint());
+            event->acceptProposedAction();
+            viewport()->update();
+            return;
+        }
+        m_dropRow = -1;
+        viewport()->update();
+        QListView::dragMoveEvent(event);
+    }
+
+    void dropEvent(QDropEvent *event) override {
+        const int targetRow = m_dropRow;
+        m_dropRow = -1;
+        viewport()->update();
+        if (allowInternalReorder && event->source() == this &&
+            event->mimeData() && event->mimeData()->hasFormat(QString::fromLatin1(kNoteIdsMime))) {
+            const QString raw = QString::fromUtf8(event->mimeData()->data(QString::fromLatin1(kNoteIdsMime)));
+            const QStringList draggedIds = raw.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+            if (!draggedIds.isEmpty() && targetRow >= 0 && onInternalReorderDrop) {
+                onInternalReorderDrop(draggedIds, targetRow);
+                event->acceptProposedAction();
+                return;
+            }
+        }
+        QListView::dropEvent(event);
+    }
+
+    void paintEvent(QPaintEvent *event) override {
+        QListView::paintEvent(event);
+        if (m_dropRow < 0 || !model() || model()->rowCount() == 0) return;
+        int y = 2;
+        if (m_dropRow < model()->rowCount()) {
+            y = visualRect(model()->index(m_dropRow, 0)).top();
+        } else {
+            y = visualRect(model()->index(model()->rowCount() - 1, 0)).bottom();
+        }
+        QPainter p(viewport());
+        p.setPen(QPen(dropAccent, 2.2));
+        p.drawLine(8, y, viewport()->width() - 8, y);
+    }
+
+private:
+    int m_dropRow = -1;
 };
 
 // ---------------- NoteListWidget ----------------
@@ -303,10 +405,32 @@ NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
 
     m_searchInput = new QLineEdit(this);
     m_searchInput->setObjectName(QStringLiteral("SearchInput"));
-    m_searchInput->setPlaceholderText(L("搜索……", "Search…"));
+    m_searchInput->setPlaceholderText(L("搜索…… (输入 / 召唤筛选)", "Search… (type / for filters)"));
     m_searchInput->setClearButtonEnabled(true);
+    m_searchHelpAct = m_searchInput->addAction(QIcon(), QLineEdit::TrailingPosition);
+    m_searchHelpAct->setToolTip(L("快捷筛选模板 (输入 / 或按 Ctrl+Space 召唤)", "Quick search filters (type / or Ctrl+Space)"));
+    connect(m_searchHelpAct, &QAction::triggered, this, [this]() {
+        if (isFilterPopupVisible()) {
+            hideFilterPopup();
+        } else {
+            m_searchInput->setFocus();
+            updateFilterPopup(true);
+        }
+    });
     m_searchIconAct = m_searchInput->addAction(QIcon(), QLineEdit::TrailingPosition);
-    connect(m_searchInput, &QLineEdit::textChanged, this, &NoteListWidget::searchChanged);
+    m_searchInput->installEventFilter(this);
+    qApp->installEventFilter(this);
+    buildFilterPopup();
+    connect(m_searchInput, &QLineEdit::textChanged, this, [this](const QString &) {
+        if (m_applyingPopup) return;
+        updateFilterPopup(false);
+        emitEffectiveSearch();
+    });
+    connect(m_searchInput, &QLineEdit::cursorPositionChanged, this, [this](int, int) {
+        if (!m_applyingPopup && isFilterPopupVisible()) {
+            updateFilterPopup(false);
+        }
+    });
 
     // Joined flush Joplin sort pair (0px spacing between left and right!)
     auto *sortPair = new QHBoxLayout();
@@ -323,6 +447,9 @@ NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
             m_sortField = QStringLiteral("created_at");
         } else if (m_sortField == QStringLiteral("created_at")) {
             m_sortField = QStringLiteral("title");
+        } else if (m_sortField == QStringLiteral("title")) {
+            m_sortField = QStringLiteral("order");
+            m_sortAsc = true;
         } else {
             m_sortField = QStringLiteral("updated_at");
         }
@@ -373,12 +500,44 @@ NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
     lv->onCheckboxClick = [this](const QString &noteId) {
         emit todoToggled(noteId);
     };
+    lv->onInternalReorderDrop = [this](const QStringList &draggedIds, int targetRow) {
+        const auto curEntries = m_model->entries();
+        if (curEntries.isEmpty()) return;
+        QList<NoteListEntry> remaining;
+        QList<NoteListEntry> moved;
+        int adjustedTarget = targetRow;
+        for (int i = 0; i < curEntries.size(); ++i) {
+            if (draggedIds.contains(curEntries[i].id)) {
+                moved.append(curEntries[i]);
+                if (i < targetRow) --adjustedTarget;
+            } else {
+                remaining.append(curEntries[i]);
+            }
+        }
+        if (moved.isEmpty()) return;
+        adjustedTarget = qBound(0, adjustedTarget, remaining.size());
+        for (int i = 0; i < moved.size(); ++i) {
+            remaining.insert(adjustedTarget + i, moved[i]);
+        }
+        QStringList orderedIds;
+        orderedIds.reserve(remaining.size());
+        for (int i = 0; i < remaining.size(); ++i) {
+            remaining[i].order = static_cast<double>((i + 1) * 1000);
+            orderedIds.append(remaining[i].id);
+        }
+        m_model->setEntries(std::move(remaining));
+        m_sortField = QStringLiteral("order");
+        m_sortAsc = true;
+        updateSortButtons();
+        emit notesReordered(orderedIds);
+    };
     m_listView = lv;
     m_listView->setModel(m_model);
     m_listView->setItemDelegate(m_delegate);
     m_listView->setSelectionMode(QAbstractItemView::ExtendedSelection);
     m_listView->setDragEnabled(true);
-    m_listView->setDragDropMode(QAbstractItemView::DragOnly);
+    m_listView->setDragDropMode(QAbstractItemView::DragDrop);
+    m_listView->setDefaultDropAction(Qt::MoveAction);
     m_listView->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
     m_listView->setMouseTracking(true);
     m_listView->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -388,6 +547,10 @@ NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
                 if (current.isValid()) {
                     emit noteSelected(current.data(NoteListModel::IdRole).toString());
                 }
+            });
+    connect(m_listView->selectionModel(), &QItemSelectionModel::selectionChanged, this,
+            [this](const QItemSelection &, const QItemSelection &) {
+                emit selectionIdsChanged(selectedNoteIds());
             });
     connect(m_listView, &QListView::customContextMenuRequested, this, [this](const QPoint &pos) {
         const QModelIndex idx = m_listView->indexAt(pos);
@@ -407,9 +570,17 @@ NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
     updateSortButtons();
 }
 
+NoteListWidget::~NoteListWidget() {
+    if (qApp) {
+        qApp->removeEventFilter(this);
+    }
+}
+
 void NoteListWidget::setPaletteColors(const ThemePalette &p) {
     m_palette = p;
     m_delegate->palette = p;
+    static_cast<NoteListViewImpl *>(m_listView)->dropAccent = QColor(p.accent);
+    applyFilterPopupTheme();
     refreshIcons();
     updateSortButtons();
     m_listView->viewport()->update();
@@ -419,6 +590,9 @@ void NoteListWidget::refreshIcons() {
     m_newNoteBtn->setIcon(IconProvider::icon(QStringLiteral("plus-bold"), m_palette.accentFg, 11));
     m_newTodoBtn->setIcon(IconProvider::icon(QStringLiteral("plus-bold"), m_palette.accent, 11));
     m_searchIconAct->setIcon(IconProvider::icon(QStringLiteral("search"), m_palette.accent, 14));
+    if (m_searchHelpAct) {
+        m_searchHelpAct->setIcon(IconProvider::icon(QStringLiteral("filter"), m_palette.fgMuted, 12));
+    }
 }
 
 void NoteListWidget::setDateFormat(const QString &dateFmt, const QString &timeFmt) {
@@ -440,6 +614,7 @@ void NoteListWidget::setTrashMode(bool isTrash) {
 void NoteListWidget::setNotes(const QJsonArray &notes, bool isTrash, bool isSearch) {
     m_isTrash = isTrash;
     m_trashBar->setVisible(isTrash);
+    static_cast<NoteListViewImpl *>(m_listView)->allowInternalReorder = (!isTrash && !isSearch);
 
     QList<NoteListEntry> entries;
     entries.reserve(notes.size());
@@ -453,18 +628,25 @@ void NoteListWidget::setNotes(const QJsonArray &notes, bool isTrash, bool isSear
             snip.remove(QStringLiteral("<mark>")).remove(QStringLiteral("</mark>"));
             e.excerpt = snip;
             e.updatedAt = o.value(QStringLiteral("updated_time")).toInteger();
+            e.isTodo = o.value(QStringLiteral("is_todo")).toBool();
+            e.todoCompleted = o.value(QStringLiteral("todo_completed")).toInteger() > 0;
+            e.todoDue = o.value(QStringLiteral("todo_due")).toInteger();
+            e.isConflict = o.value(QStringLiteral("is_conflict")).toBool();
             e.isSearchHit = true;
         } else {
             e.id = o.value(QStringLiteral("id")).toString();
             e.title = o.value(QStringLiteral("title")).toString();
             e.excerpt = o.value(QStringLiteral("excerpt")).toString();
-            e.updatedAt = o.value(QStringLiteral("updated_time")).toInteger();
+            e.updatedAt = o.value(QStringLiteral("user_updated_time")).toInteger(
+                o.value(QStringLiteral("updated_time")).toInteger()
+            );
             e.deletedAt = o.value(QStringLiteral("deleted_time")).toInteger();
             e.isTodo = o.value(QStringLiteral("is_todo")).toBool();
             e.todoCompleted = o.value(QStringLiteral("todo_completed")).toInteger() > 0;
             e.todoDue = o.value(QStringLiteral("todo_due")).toInteger();
             e.isConflict = o.value(QStringLiteral("is_conflict")).toBool();
             e.isTrash = isTrash;
+            e.order = o.value(QStringLiteral("order")).toDouble(0.0);
         }
         if (!isTrash && !isSearch && !m_showCompletedTodos && e.isTodo && e.todoCompleted) {
             continue;
@@ -544,11 +726,474 @@ void NoteListWidget::focusSearch() {
 }
 
 void NoteListWidget::clearSearch() {
+    hideFilterPopup();
     m_searchInput->clear();
 }
 
 QString NoteListWidget::searchText() const {
     return m_searchInput->text();
+}
+
+void NoteListWidget::setSearchContext(const QList<QPair<QString, QString>> &notebooks, const QStringList &tags) {
+    m_searchNotebooks = notebooks;
+    m_searchTags = tags;
+}
+
+void NoteListWidget::insertSearchTemplate(const QString &syntax) {
+    if (syntax.isEmpty()) return;
+    QString cur = m_searchInput->text();
+    if (!cur.isEmpty() && !cur.endsWith(QLatin1Char(' '))) {
+        cur += QLatin1Char(' ');
+    }
+    const int baseLen = cur.length();
+    cur += syntax;
+    m_applyingPopup = true;
+    m_searchInput->setText(cur);
+    if (syntax == QStringLiteral("\"\"")) {
+        m_searchInput->setCursorPosition(baseLen + 1);
+    } else {
+        m_searchInput->setCursorPosition(cur.length());
+    }
+    m_applyingPopup = false;
+    m_searchInput->setFocus();
+    updateFilterPopup(false);
+    emitEffectiveSearch();
+}
+
+bool NoteListWidget::isFilterPopupVisible() const {
+    return m_filterPopup && m_filterPopup->isVisible();
+}
+
+void NoteListWidget::buildFilterPopup() {
+    m_filterPopup = new QFrame(this, Qt::ToolTip | Qt::FramelessWindowHint | Qt::WindowDoesNotAcceptFocus);
+    m_filterPopup->setAttribute(Qt::WA_ShowWithoutActivating, true);
+    m_filterPopup->setObjectName(QStringLiteral("SearchFilterPopup"));
+
+    auto *lay = new QVBoxLayout(m_filterPopup);
+    lay->setContentsMargins(6, 6, 6, 6);
+    lay->setSpacing(4);
+
+    m_filterHeader = new QLabel(m_filterPopup);
+    m_filterHeader->setStyleSheet(QStringLiteral("font-size: 11px; padding: 2px 6px;"));
+    lay->addWidget(m_filterHeader);
+
+    m_filterList = new QListWidget(m_filterPopup);
+    m_filterList->setFocusPolicy(Qt::NoFocus);
+    m_filterList->setMouseTracking(true);
+    m_filterList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_filterList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    m_filterList->setIconSize(QSize(13, 13));
+    connect(m_filterList, &QListWidget::itemClicked, this, &NoteListWidget::applyFilterPopupItem);
+    lay->addWidget(m_filterList, 1);
+
+    applyFilterPopupTheme();
+}
+
+void NoteListWidget::applyFilterPopupTheme() {
+    if (!m_filterPopup) return;
+    m_filterPopup->setStyleSheet(QStringLiteral(
+        "QFrame#SearchFilterPopup { background: %1; border: 1px solid %2; border-radius: 6px; }"
+        "QListWidget { background: transparent; color: %3; border: none; outline: none; font-size: 12px; }"
+        "QListWidget::item { padding: 5px 8px; border-radius: 4px; }"
+        "QListWidget::item:hover { background: %4; }"
+        "QListWidget::item:selected { background: %5; color: %3; }"
+    ).arg(m_palette.bg, m_palette.border, m_palette.fg, m_palette.bgHover, m_palette.bgSelected));
+    if (m_filterHeader) {
+        m_filterHeader->setStyleSheet(QStringLiteral("font-size: 11px; color: %1; padding: 2px 6px;").arg(m_palette.fgMuted));
+    }
+}
+
+void NoteListWidget::hideFilterPopup() {
+    if (m_filterPopup && m_filterPopup->isVisible()) {
+        m_filterPopup->hide();
+    }
+}
+
+void NoteListWidget::emitEffectiveSearch() {
+    QString raw = m_searchInput->text();
+    if (isFilterPopupVisible()) {
+        // While picking a `/` command or a bare `operator:` value in the popup, omit the incomplete trailing token
+        if (m_replaceStart >= 0 && m_replaceEnd <= raw.length() && m_replaceStart < m_replaceEnd) {
+            const QString tok = raw.mid(m_replaceStart, m_replaceEnd - m_replaceStart);
+            if (tok.startsWith(QLatin1Char('/')) || tok.endsWith(QLatin1Char(':')) || tok == QStringLiteral("-")) {
+                raw = (raw.left(m_replaceStart) + raw.mid(m_replaceEnd)).trimmed();
+            }
+        }
+    }
+    emit searchChanged(raw.trimmed());
+}
+
+void NoteListWidget::updateFilterPopup(bool forceAll) {
+    if (!m_filterPopup || !m_searchInput) return;
+
+    const QString text = m_searchInput->text();
+    const int curPos = qBound(0, m_searchInput->cursorPosition(), text.length());
+
+    // Locate whitespace-delimited token around cursor (respecting quotes)
+    int tokStart = 0;
+    int tokEnd = text.length();
+    bool inQuote = false;
+    for (int i = 0; i < text.length(); ++i) {
+        const QChar c = text.at(i);
+        if (c == QLatin1Char('"')) {
+            inQuote = !inQuote;
+        } else if (c.isSpace() && !inQuote) {
+            if (i < curPos) {
+                tokStart = i + 1;
+            } else {
+                tokEnd = i;
+                break;
+            }
+        }
+    }
+
+    const QString typedPrefix = text.mid(tokStart, curPos - tokStart);
+    const QColor icCol(m_palette.fgMuted);
+    const QColor accentCol(m_palette.accent);
+
+    m_filterList->clear();
+    auto addCandidate = [this](const QIcon &ic, const QString &label, const QString &insertText,
+                               int cursorBack = 0, bool keepOpen = false) {
+        auto *it = new QListWidgetItem(ic, label, m_filterList);
+        it->setData(RoleFilterInsert, insertText);
+        it->setData(RoleFilterCursorBack, cursorBack);
+        it->setData(RoleFilterKeepOpen, keepOpen);
+    };
+
+    // 1. Dynamic Notebook completion (`notebook:` / `-notebook:`)
+    static const QRegularExpression nbRe(QStringLiteral("^(-?)(?:notebook|folder):(.*)$"), QRegularExpression::CaseInsensitiveOption);
+    if (const auto m = nbRe.match(typedPrefix); m.hasMatch()) {
+        const QString neg = m.captured(1);
+        QString sub = m.captured(2).trimmed();
+        sub.remove(QLatin1Char('"'));
+        const QString subLow = sub.toLower();
+
+        m_replaceStart = tokStart;
+        m_replaceEnd = tokEnd;
+        m_filterHeader->setText(L("选择笔记本（点击直接筛选，支持父级/子级）：", "Select a notebook to filter:"));
+        const QIcon nbIc = IconProvider::icon(QStringLiteral("folder"), accentCol, 13);
+        for (const auto &nb : m_searchNotebooks) {
+            if (!subLow.isEmpty() && !nb.first.toLower().contains(subLow) && !nb.second.toLower().contains(subLow)) {
+                continue;
+            }
+            const QString ins = neg + QStringLiteral("notebook:") + quoteSearchValue(nb.second) + QLatin1Char(' ');
+            addCandidate(nbIc, nb.first, ins, 0, false);
+        }
+        if (m_filterList->count() == 0) {
+            hideFilterPopup();
+            return;
+        }
+    }
+    // 2. Dynamic Tag completion (`tag:` / `-tag:`)
+    else if (static const QRegularExpression tagRe(QStringLiteral("^(-?)tag:(.*)$"), QRegularExpression::CaseInsensitiveOption);
+             tagRe.match(typedPrefix).hasMatch()) {
+        const auto m = tagRe.match(typedPrefix);
+        const QString neg = m.captured(1);
+        QString sub = m.captured(2).trimmed();
+        sub.remove(QLatin1Char('"'));
+        const QString subLow = sub.toLower();
+
+        m_replaceStart = tokStart;
+        m_replaceEnd = tokEnd;
+        m_filterHeader->setText(L("选择标签（点击直接筛选）：", "Select a tag to filter:"));
+        const QIcon tagIc = IconProvider::icon(QStringLiteral("tag"), accentCol, 13);
+        if (neg.isEmpty() && (subLow.isEmpty() || QStringLiteral("*").contains(subLow))) {
+            addCandidate(tagIc, L("任意已打标签的笔记   (tag:*)", "Any tagged note   (tag:*)"), QStringLiteral("tag:* "), 0, false);
+            addCandidate(tagIc, L("未打任何标签的笔记   (-tag:*)", "Untagged notes   (-tag:*)"), QStringLiteral("-tag:* "), 0, false);
+        }
+        for (const QString &t : m_searchTags) {
+            if (!subLow.isEmpty() && !t.toLower().contains(subLow)) continue;
+            const QString ins = neg + QStringLiteral("tag:") + quoteSearchValue(t) + QLatin1Char(' ');
+            addCandidate(tagIc, QStringLiteral("#%1").arg(t), ins, 0, false);
+        }
+        if (m_filterList->count() == 0) {
+            hideFilterPopup();
+            return;
+        }
+    }
+    // 3. Dynamic Attachment Type completion (`has:` / `-has:`)
+    else if (static const QRegularExpression hasRe(QStringLiteral("^(-?)has:(.*)$"), QRegularExpression::CaseInsensitiveOption);
+             hasRe.match(typedPrefix).hasMatch()) {
+        const auto m = hasRe.match(typedPrefix);
+        const QString neg = m.captured(1);
+        const QString subLow = m.captured(2).trimmed().toLower();
+        m_replaceStart = tokStart;
+        m_replaceEnd = tokEnd;
+        m_filterHeader->setText(L("选择附件类型：", "Select attachment type:"));
+        const QIcon attIc = IconProvider::icon(QStringLiteral("attach"), accentCol, 13);
+        const QList<QPair<QString, QString>> kinds = {
+            {QStringLiteral("image"), L("包含图片的笔记   (has:image)", "Images   (has:image)")},
+            {QStringLiteral("file"), L("包含任意附件的笔记   (has:file)", "Any attachment   (has:file)")},
+            {QStringLiteral("pdf"), L("包含 PDF 的笔记   (has:pdf)", "PDF files   (has:pdf)")},
+            {QStringLiteral("audio"), L("包含音频的笔记   (has:audio)", "Audio files   (has:audio)")},
+            {QStringLiteral("video"), L("包含视频的笔记   (has:video)", "Video files   (has:video)")},
+        };
+        for (const auto &k : kinds) {
+            if (!subLow.isEmpty() && !k.first.contains(subLow) && !k.second.toLower().contains(subLow)) continue;
+            addCandidate(attIc, k.second, neg + QStringLiteral("has:") + k.first + QLatin1Char(' '), 0, false);
+        }
+        if (m_filterList->count() == 0) {
+            hideFilterPopup();
+            return;
+        }
+    }
+    // 4. Dynamic Date Range completion (`updated:` / `created:` / `due:`)
+    else if (static const QRegularExpression dtRe(QStringLiteral("^(-?)(updated|created|due):(.*)$"), QRegularExpression::CaseInsensitiveOption);
+             dtRe.match(typedPrefix).hasMatch()) {
+        const auto m = dtRe.match(typedPrefix);
+        const QString neg = m.captured(1);
+        const QString op = m.captured(2).toLower();
+        const QString subLow = m.captured(3).trimmed().toLower();
+        m_replaceStart = tokStart;
+        m_replaceEnd = tokEnd;
+        m_filterHeader->setText(L("选择时间范围（也可直接输入 YYYYMMDD）：", "Select date range (or type YYYYMMDD):"));
+        const QIcon calIc = IconProvider::icon(QStringLiteral("calendar"), accentCol, 13);
+        const QList<QPair<QString, QString>> ranges = {
+            {QStringLiteral("today"), L("今天之内   (%1:today)", "Today   (%1:today)").arg(op)},
+            {QStringLiteral("day-7"), L("最近 7 天   (%1:day-7)", "Last 7 days   (%1:day-7)").arg(op)},
+            {QStringLiteral("month-1"), L("最近 30 天   (%1:month-1)", "Last 30 days   (%1:month-1)").arg(op)},
+            {QStringLiteral("year-1"), L("最近 1 年   (%1:year-1)", "Last year   (%1:year-1)").arg(op)},
+        };
+        for (const auto &rg : ranges) {
+            if (!subLow.isEmpty() && !rg.first.contains(subLow) && !rg.second.toLower().contains(subLow)) continue;
+            addCandidate(calIc, rg.second, neg + op + QLatin1Char(':') + rg.first + QLatin1Char(' '), 0, false);
+        }
+        if (m_filterList->count() == 0) {
+            hideFilterPopup();
+            return;
+        }
+    }
+    // 5. `/` Special Trigger Key OR Explicit Button / Ctrl+Space Summon
+    else if (typedPrefix.startsWith(QLatin1Char('/')) || forceAll) {
+        const bool isSlash = typedPrefix.startsWith(QLatin1Char('/'));
+        const QString subLow = isSlash ? typedPrefix.mid(1).trimmed().toLower() : QString();
+        m_replaceStart = isSlash ? tokStart : curPos;
+        m_replaceEnd = isSlash ? tokEnd : curPos;
+
+        m_filterHeader->setText(L("快捷筛选模板（点击即用 · ↑↓ 回车选择）：", "Quick filter templates (click or press Enter):"));
+        struct TplDef {
+            QString icon;
+            QString label;
+            QString insert;
+            QString keywords;
+            int cursorBack;
+            bool keepOpen;
+        };
+        const QList<TplDef> templates = {
+            {QStringLiteral("folder"),
+             L("限定笔记本…   (notebook:)", "Filter by notebook…   (notebook:)"),
+             QStringLiteral("notebook:"), QStringLiteral("notebook folder 笔记本 目录 nb"), 0, true},
+            {QStringLiteral("tag"),
+             L("按标签筛选…   (tag:)", "Filter by tag…   (tag:)"),
+             QStringLiteral("tag:"), QStringLiteral("tag 标签 分类"), 0, true},
+            {QStringLiteral("todo"),
+             L("未完成的待办事项   (type:todo iscompleted:0)", "Uncompleted to-dos   (type:todo iscompleted:0)"),
+             QStringLiteral("type:todo iscompleted:0 "), QStringLiteral("todo uncompleted 未完成 待办 任务"), 0, false},
+            {QStringLiteral("todo"),
+             L("已完成的待办事项   (type:todo iscompleted:1)", "Completed to-dos   (type:todo iscompleted:1)"),
+             QStringLiteral("type:todo iscompleted:1 "), QStringLiteral("todo completed done 已完成 待办"), 0, false},
+            {QStringLiteral("attach"),
+             L("按附件 / 图片筛选…   (has:)", "Has image / attachment…   (has:)"),
+             QStringLiteral("has:"), QStringLiteral("has image file pdf 图片 附件"), 0, true},
+            {QStringLiteral("calendar"),
+             L("按修改时间筛选…   (updated:)", "Updated date range…   (updated:)"),
+             QStringLiteral("updated:"), QStringLiteral("updated date day 最近 更新 修改 时间"), 0, true},
+            {QStringLiteral("sort-created"),
+             L("按创建时间筛选…   (created:)", "Created date range…   (created:)"),
+             QStringLiteral("created:"), QStringLiteral("created 创建 时间 日期"), 0, true},
+            {QStringLiteral("all-notes"),
+             L("仅在标题中搜索…   (title:)", "Match in title only…   (title:)"),
+             QStringLiteral("title:"), QStringLiteral("title 标题"), 0, false},
+            {QStringLiteral("layout-edit"),
+             L("仅在正文中搜索…   (body:)", "Match in body only…   (body:)"),
+             QStringLiteral("body:"), QStringLiteral("body 正文 内容"), 0, false},
+            {QStringLiteral("clear-format"),
+             L("排除特定词或条件…   (-词)", "Exclude word or filter…   (-)"),
+             QStringLiteral("-"), QStringLiteral("exclude not 排除 减去"), 0, false},
+            {QStringLiteral("quote"),
+             L("精确短语匹配…   (\"完整短语\")", "Exact phrase…   (\"phrase\")"),
+             QStringLiteral("\"\""), QStringLiteral("quote phrase 短语 精确 引号"), 1, false},
+            {QStringLiteral("tag"),
+             L("未打任何标签的笔记   (-tag:*)", "Untagged notes   (-tag:*)"),
+             QStringLiteral("-tag:* "), QStringLiteral("untagged 无标签 未分类"), 0, false},
+            {QStringLiteral("sync"),
+             L("满足任意条件即可 (OR)   (any:1)", "Match ANY condition (OR)   (any:1)"),
+             QStringLiteral("any:1 "), QStringLiteral("any or 或者 任一"), 0, false},
+        };
+        for (const auto &t : templates) {
+            if (!subLow.isEmpty() &&
+                !t.label.toLower().contains(subLow) &&
+                !t.insert.toLower().contains(subLow) &&
+                !t.keywords.toLower().contains(subLow)) {
+                continue;
+            }
+            addCandidate(IconProvider::icon(t.icon, icCol, 13), t.label, t.insert, t.cursorBack, t.keepOpen);
+        }
+        if (subLow.isEmpty()) {
+            addCandidate(
+                IconProvider::icon(QStringLiteral("help-circle"), accentCol, 13),
+                L("查看完整搜索语法说明…", "Open full search syntax guide…"),
+                QStringLiteral("__HELP__"), 0, false
+            );
+        }
+        if (m_filterList->count() == 0) {
+            hideFilterPopup();
+            return;
+        }
+    } else {
+        hideFilterPopup();
+        return;
+    }
+
+    m_filterList->setCurrentRow(0);
+    const int visibleRows = qMin(10, m_filterList->count());
+    const int popupW = qMax(310, m_searchInput->width() + 64);
+    const int popupH = visibleRows * 28 + 38;
+    m_filterPopup->resize(popupW, popupH);
+
+    QPoint globalPos = m_searchInput->mapToGlobal(QPoint(0, m_searchInput->height() + 3));
+    if (QScreen *scr = QGuiApplication::screenAt(globalPos)) {
+        const QRect avail = scr->availableGeometry();
+        if (globalPos.x() + popupW > avail.right() - 4) {
+            globalPos.setX(qMax(avail.left() + 4, avail.right() - popupW - 4));
+        }
+        if (globalPos.y() + popupH > avail.bottom() - 4) {
+            globalPos.setY(m_searchInput->mapToGlobal(QPoint(0, -popupH - 3)).y());
+        }
+    }
+    m_filterPopup->move(globalPos);
+    if (!m_filterPopup->isVisible()) {
+        m_filterPopup->show();
+    }
+    m_filterPopup->raise();
+}
+
+void NoteListWidget::applyFilterPopupItem(QListWidgetItem *item) {
+    if (!item) return;
+    const QString insertText = item->data(RoleFilterInsert).toString();
+    const int cursorBack = item->data(RoleFilterCursorBack).toInt();
+    const bool keepOpen = item->data(RoleFilterKeepOpen).toBool();
+    // Defer out of QListWidget::mouseReleaseEvent before mutating/clearing m_filterList
+    QTimer::singleShot(0, this, [this, insertText, cursorBack, keepOpen]() {
+        applyFilterChoice(insertText, cursorBack, keepOpen);
+    });
+}
+
+void NoteListWidget::applyFilterChoice(const QString &insertText, int cursorBack, bool keepOpen) {
+    if (!m_searchInput) return;
+    const QString curText = m_searchInput->text();
+    const int start = qBound(0, m_replaceStart, curText.length());
+    const int end = qBound(start, m_replaceEnd, curText.length());
+
+    if (insertText == QStringLiteral("__HELP__")) {
+        if (start < end && curText.mid(start, end - start).startsWith(QLatin1Char('/'))) {
+            m_applyingPopup = true;
+            m_searchInput->setText((curText.left(start) + curText.mid(end)).trimmed());
+            m_applyingPopup = false;
+        }
+        hideFilterPopup();
+        emit searchHelpRequested();
+        return;
+    }
+
+    QString before = curText.left(start);
+    QString after = curText.mid(end);
+    if (!before.isEmpty() && !before.endsWith(QLatin1Char(' '))) {
+        before += QLatin1Char(' ');
+    }
+    if (insertText.endsWith(QLatin1Char(' ')) && after.startsWith(QLatin1Char(' '))) {
+        after.remove(0, 1);
+    }
+
+    const QString nextText = before + insertText + after;
+    const int nextCursor = qBound(0, static_cast<int>(before.length() + insertText.length()) - cursorBack, static_cast<int>(nextText.length()));
+
+    m_applyingPopup = true;
+    m_searchInput->setText(nextText);
+    m_searchInput->setCursorPosition(nextCursor);
+    m_applyingPopup = false;
+    if (QWidget *win = window()) {
+        if (win->isVisible() && !win->isActiveWindow()) {
+            win->activateWindow();
+        }
+    }
+    m_searchInput->setFocus();
+
+    if (keepOpen) {
+        updateFilterPopup(false);
+        emitEffectiveSearch();
+    } else {
+        hideFilterPopup();
+        emit searchChanged(m_searchInput->text().trimmed());
+    }
+}
+
+bool NoteListWidget::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == m_searchInput && event->type() == QEvent::KeyPress) {
+        auto *ke = static_cast<QKeyEvent *>(event);
+        if (ke->key() == Qt::Key_Space && (ke->modifiers() & Qt::ControlModifier)) {
+            updateFilterPopup(true);
+            return true;
+        }
+        if (isFilterPopupVisible()) {
+            const int cnt = m_filterList->count();
+            if (ke->key() == Qt::Key_Down && cnt > 0) {
+                m_filterList->setCurrentRow((m_filterList->currentRow() + 1) % cnt);
+                return true;
+            }
+            if (ke->key() == Qt::Key_Up && cnt > 0) {
+                m_filterList->setCurrentRow((m_filterList->currentRow() - 1 + cnt) % cnt);
+                return true;
+            }
+            if (ke->key() == Qt::Key_Return || ke->key() == Qt::Key_Enter || ke->key() == Qt::Key_Tab) {
+                if (auto *it = m_filterList->currentItem()) {
+                    applyFilterChoice(
+                        it->data(RoleFilterInsert).toString(),
+                        it->data(RoleFilterCursorBack).toInt(),
+                        it->data(RoleFilterKeepOpen).toBool()
+                    );
+                }
+                return true;
+            }
+            if (ke->key() == Qt::Key_Escape) {
+                hideFilterPopup();
+                emit searchChanged(m_searchInput->text().trimmed());
+                return true;
+            }
+        } else {
+            if (ke->key() == Qt::Key_Down && m_searchInput->text().trimmed().isEmpty()) {
+                updateFilterPopup(true);
+                return true;
+            }
+            if (ke->key() == Qt::Key_Escape && !m_searchInput->text().isEmpty()) {
+                clearSearch();
+                return true;
+            }
+        }
+    } else if (watched == m_searchInput && event->type() == QEvent::FocusOut) {
+        QTimer::singleShot(120, this, [this]() {
+            if (!isFilterPopupVisible() || !m_searchInput) return;
+            QWidget *fw = QApplication::focusWidget();
+            // Only hide if focus genuinely moved to another widget inside our app (e.g. editor/title),
+            // never when clicking an item inside m_filterPopup!
+            if (fw && fw != m_searchInput && !m_searchInput->isAncestorOf(fw) && !m_filterPopup->isAncestorOf(fw)) {
+                hideFilterPopup();
+            }
+        });
+    } else if (isFilterPopupVisible()) {
+        if (event->type() == QEvent::ApplicationDeactivate) {
+            hideFilterPopup();
+        } else if (event->type() == QEvent::MouseButtonPress) {
+            auto *me = static_cast<QMouseEvent *>(event);
+            const QPoint gp = me->globalPosition().toPoint();
+            const QRect inputRect(m_searchInput->mapToGlobal(QPoint(0, 0)), m_searchInput->size());
+            const QRect popupRect(m_filterPopup->mapToGlobal(QPoint(0, 0)), m_filterPopup->size());
+            if (!popupRect.contains(gp) && !inputRect.contains(gp)) {
+                hideFilterPopup();
+            }
+        }
+    }
+    return QWidget::eventFilter(watched, event);
 }
 
 void NoteListWidget::updateSortButtons() {
@@ -558,6 +1203,9 @@ void NoteListWidget::updateSortButtons() {
     } else if (m_sortField == QStringLiteral("title")) {
         m_sortFieldBtn->setIcon(IconProvider::icon(QStringLiteral("sort-title"), m_palette.accent, 15));
         m_sortFieldBtn->setToolTip(L("排序：标题", "Sort: Title"));
+    } else if (m_sortField == QStringLiteral("order")) {
+        m_sortFieldBtn->setIcon(IconProvider::icon(QStringLiteral("sort-custom"), m_palette.accent, 14));
+        m_sortFieldBtn->setToolTip(L("排序：自定义顺序（可拖拽列表排序）", "Sort: Custom order (drag to reorder)"));
     } else {
         m_sortFieldBtn->setIcon(IconProvider::icon(QStringLiteral("sort-updated"), m_palette.accent, 13));
         m_sortFieldBtn->setToolTip(L("排序：更新时间", "Sort: Updated"));

@@ -13,12 +13,12 @@ use std::sync::Arc;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use jot_core::{
-    export_all_markdown, export_all_markdown_frontmatter, export_html_dir, export_html_file,
-    export_jex, export_note_markdown, export_note_markdown_frontmatter, export_raw_dir,
-    html_to_markdown, import_enex, import_html, import_jex, import_joplin_database,
-    import_markdown, import_markdown_frontmatter, import_obsidian_vault, import_raw_dir,
-    import_txt, render_markdown_with_options, AppSettings, ExportScope, MarkdownRenderOptions,
-    NetOptions, NoteUpdate, Store, SyncClient, SyncDiagnostics,
+    check_github_latest_release, export_all_markdown, export_all_markdown_frontmatter,
+    export_html_dir, export_html_file, export_jex, export_note_markdown,
+    export_note_markdown_frontmatter, export_raw_dir, html_to_markdown, import_enex, import_html,
+    import_jex, import_joplin_database, import_markdown, import_markdown_frontmatter,
+    import_obsidian_vault, import_raw_dir, import_txt, render_markdown_with_options, AppSettings,
+    ExportScope, MarkdownRenderOptions, NetOptions, NoteUpdate, Store, SyncClient, SyncDiagnostics,
 };
 use jot_model::{
     extract_joplin_link_ids, CreateShareRequest, JotId, NoteSort, OidcPollResponse,
@@ -230,8 +230,12 @@ impl JotRuntime {
                     id: String,
                     #[serde(default)]
                     title: Option<String>,
-                    #[serde(default)]
+                    #[serde(default, deserialize_with = "deserialize_double_opt")]
                     parent_id: Option<Option<String>>,
+                    #[serde(default, deserialize_with = "deserialize_double_opt")]
+                    icon: Option<Option<String>>,
+                    #[serde(default)]
+                    order: Option<f64>,
                 }
                 let a: Args = from_val(params)?;
                 let fid = parse_id(&a.id)?;
@@ -241,10 +245,42 @@ impl JotRuntime {
                 };
                 let folder = self
                     .store
-                    .update_folder(fid, a.title, parsed_parent)
+                    .update_folder_ex(fid, a.title, parsed_parent, a.icon, a.order)
                     .map_err(|e| e.to_string())?;
                 self.edit_notify.notify_one();
                 to_ok(folder)
+            }
+            "reorder_folders" => {
+                #[derive(Deserialize)]
+                struct Args {
+                    ids: Vec<String>,
+                }
+                let a: Args = from_val(params)?;
+                let mut parsed = Vec::with_capacity(a.ids.len());
+                for s in a.ids {
+                    parsed.push(parse_id(&s)?);
+                }
+                self.store
+                    .reorder_folders(&parsed)
+                    .map_err(|e| e.to_string())?;
+                self.edit_notify.notify_one();
+                Ok(Value::Null)
+            }
+            "reorder_notes" => {
+                #[derive(Deserialize)]
+                struct Args {
+                    ids: Vec<String>,
+                }
+                let a: Args = from_val(params)?;
+                let mut parsed = Vec::with_capacity(a.ids.len());
+                for s in a.ids {
+                    parsed.push(parse_id(&s)?);
+                }
+                self.store
+                    .reorder_notes(&parsed)
+                    .map_err(|e| e.to_string())?;
+                self.edit_notify.notify_one();
+                Ok(Value::Null)
             }
             "delete_folder" => {
                 let id = req_str(&params, "id")?;
@@ -280,7 +316,7 @@ impl JotRuntime {
                     fid,
                     a.sort.unwrap_or_default(),
                     a.offset.unwrap_or(0),
-                    a.limit.unwrap_or(5000),
+                    a.limit.unwrap_or(50_000),
                 ))
             }
             "get_note" => {
@@ -355,7 +391,7 @@ impl JotRuntime {
                     a.include_completed.unwrap_or(true),
                     a.sort.unwrap_or_default(),
                     a.offset.unwrap_or(0),
-                    a.limit.unwrap_or(5000),
+                    a.limit.unwrap_or(50_000),
                 ))
             }
             "open_todo_count" => to_val(self.store.open_todo_count()),
@@ -375,6 +411,14 @@ impl JotRuntime {
                     todo_due: Option<Option<i64>>,
                     #[serde(default, deserialize_with = "deserialize_double_opt")]
                     todo_completed: Option<Option<i64>>,
+                    #[serde(default)]
+                    order: Option<f64>,
+                    #[serde(default, deserialize_with = "deserialize_double_opt")]
+                    source_url: Option<Option<String>>,
+                    #[serde(default)]
+                    user_created_time: Option<i64>,
+                    #[serde(default)]
+                    user_updated_time: Option<i64>,
                 }
                 let p: Payload = if params.get("payload").is_some() {
                     from_val(params["payload"].clone())?
@@ -397,6 +441,10 @@ impl JotRuntime {
                             is_todo: p.is_todo,
                             todo_due: p.todo_due,
                             todo_completed: p.todo_completed,
+                            order: p.order,
+                            source_url: p.source_url,
+                            user_created_time: p.user_created_time,
+                            user_updated_time: p.user_updated_time,
                         },
                     )
                     .map_err(|e| e.to_string())?;
@@ -540,7 +588,7 @@ impl JotRuntime {
                     tid,
                     a.sort.unwrap_or_default(),
                     a.offset.unwrap_or(0),
-                    a.limit.unwrap_or(5000),
+                    a.limit.unwrap_or(50_000),
                 ))
             }
 
@@ -617,7 +665,9 @@ impl JotRuntime {
             }
             "save_resource_as" => {
                 let rid = parse_id(&req_str(&params, "id")?)?;
-                let dest = req_str(&params, "dest_path")?;
+                let dest = opt_str(&params, "dest_path")
+                    .or_else(|| opt_str(&params, "output_path"))
+                    .ok_or_else(|| "缺少字符串参数: dest_path".to_string())?;
                 let Some((_, data)) = self
                     .store
                     .read_resource_blob(rid)
@@ -664,6 +714,108 @@ impl JotRuntime {
                 self.store.delete_resource(rid).map_err(|e| e.to_string())?;
                 self.edit_notify.notify_one();
                 Ok(Value::Null)
+            }
+            "delete_unused_resources" => {
+                let (deleted, freed_bytes) = self
+                    .store
+                    .delete_unused_resources()
+                    .map_err(|e| e.to_string())?;
+                if deleted > 0 {
+                    self.edit_notify.notify_one();
+                }
+                Ok(json!({ "deleted": deleted, "freed_bytes": freed_bytes }))
+            }
+
+            // ======================== Templates & Update Check ========================
+            "list_templates" => {
+                let dir = self.data_dir.join("templates");
+                let mut items = Vec::new();
+                if dir.is_dir() {
+                    if let Ok(entries) = std::fs::read_dir(&dir) {
+                        for entry in entries.flatten() {
+                            let path = entry.path();
+                            if !path.is_file() {
+                                continue;
+                            }
+                            let is_md = path
+                                .extension()
+                                .and_then(|e| e.to_str())
+                                .is_some_and(|e| e.eq_ignore_ascii_case("md"));
+                            if !is_md {
+                                continue;
+                            }
+                            let stem = path
+                                .file_stem()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("template")
+                                .to_string();
+                            let filename = path
+                                .file_name()
+                                .and_then(|s| s.to_str())
+                                .unwrap_or("template.md")
+                                .to_string();
+                            let body = std::fs::read_to_string(&path).unwrap_or_default();
+                            items.push(json!({
+                                "name": stem,
+                                "filename": filename,
+                                "path": path.to_string_lossy(),
+                                "body": body,
+                            }));
+                        }
+                    }
+                }
+                items.sort_by(|a, b| {
+                    let na = a["name"].as_str().unwrap_or("").to_lowercase();
+                    let nb = b["name"].as_str().unwrap_or("").to_lowercase();
+                    na.cmp(&nb)
+                });
+                Ok(Value::Array(items))
+            }
+            "save_template" => {
+                let raw_name = req_str(&params, "name")?;
+                let body = opt_str(&params, "body").unwrap_or_default();
+                let safe_name = sanitize_template_name(&raw_name);
+                if safe_name.is_empty() {
+                    return Err("模板名称不能为空".to_string());
+                }
+                let dir = self.data_dir.join("templates");
+                std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建模板目录: {e}"))?;
+                let target = dir.join(format!("{safe_name}.md"));
+                std::fs::write(&target, body.as_bytes())
+                    .map_err(|e| format!("保存模板失败: {e}"))?;
+                Ok(json!({
+                    "name": safe_name,
+                    "path": target.to_string_lossy(),
+                }))
+            }
+            "delete_template" => {
+                let raw_name = req_str(&params, "name")?;
+                let safe_name = sanitize_template_name(&raw_name);
+                let target = self
+                    .data_dir
+                    .join("templates")
+                    .join(format!("{safe_name}.md"));
+                if target.exists() {
+                    std::fs::remove_file(&target).map_err(|e| format!("删除模板失败: {e}"))?;
+                }
+                Ok(Value::Null)
+            }
+            "open_templates_dir" => {
+                let dir = self.data_dir.join("templates");
+                std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建模板目录: {e}"))?;
+                open_path_in_os(&dir)?;
+                to_ok(dir.to_string_lossy().to_string())
+            }
+            "check_for_updates" => {
+                let settings = self.store.get_settings().unwrap_or_default();
+                let net = NetOptions::from_settings(&settings);
+                let current_ver = opt_str(&params, "current_version")
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
+                let res = check_github_latest_release("feimao999/jotlite", &current_ver, &net)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                to_ok(res)
             }
 
             // ======================== Import / Export ========================
@@ -1273,6 +1425,22 @@ fn ensure_clipper_token(store: &Store) -> AppSettings {
 
 fn read_userstyle_css(data_dir: &Path) -> String {
     std::fs::read_to_string(data_dir.join("userstyle.css")).unwrap_or_default()
+}
+
+fn sanitize_template_name(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .strip_suffix(".md")
+        .or_else(|| raw.trim().strip_suffix(".MD"))
+        .unwrap_or(raw.trim());
+    let cleaned: String = trimmed
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            _ => c,
+        })
+        .collect();
+    cleaned.trim().trim_matches('.').to_string()
 }
 
 fn parse_id(raw: &str) -> Result<JotId, String> {

@@ -19,7 +19,9 @@ public:
         const QString &customFamily = QString()
     );
     void setRenderedHtml(const QString &sanitizedHtml, bool resetScroll = false);
+    void setSearchHighlightTerms(const QStringList &terms, bool scrollToFirst = false);
     void setContentMaxWidth(int maxWidthPx);
+    void releaseDocument();
     void clearCache();
 
 signals:
@@ -34,6 +36,7 @@ protected:
 private:
     QString adaptHtmlForQtDocument(const QString &html) const;
     void applyJoplinTableFormatting();
+    void applySearchHighlights(bool scrollToFirst);
 
     JotClient *m_client = nullptr;
     JotTextDocument *m_doc = nullptr;
@@ -46,4 +49,5 @@ private:
     QString m_lastRawHtml;
     QString m_appliedRawHtml;
     int m_appliedMaxImgWidth = -1;
+    QStringList m_searchTerms;
 };

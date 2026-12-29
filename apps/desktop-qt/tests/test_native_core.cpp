@@ -98,16 +98,16 @@ private slots:
         nl.setSortState(QStringLiteral("title"), true);
         QJsonArray notes;
         const QStringList rawTitles = {
-            QStringLiteral("高 第七课"),
-            QStringLiteral("高 第二十课"),
-            QStringLiteral("高 第九课"),
-            QStringLiteral("高 第二十二课"),
-            QStringLiteral("高 第八课"),
-            QStringLiteral("高 第六课"),
-            QStringLiteral("高 第二课"),
-            QStringLiteral("高 第二十三课"),
-            QStringLiteral("Lesson 10"),
-            QStringLiteral("Lesson 2"),
+            QStringLiteral("专题 第七章"),
+            QStringLiteral("专题 第二十章"),
+            QStringLiteral("专题 第九章"),
+            QStringLiteral("专题 第二十二章"),
+            QStringLiteral("专题 第八章"),
+            QStringLiteral("专题 第六章"),
+            QStringLiteral("专题 第二章"),
+            QStringLiteral("专题 第二十三章"),
+            QStringLiteral("Chapter 10"),
+            QStringLiteral("Chapter 2"),
         };
         int idx = 1;
         for (const QString &t : rawTitles) {
@@ -127,19 +127,19 @@ private slots:
         for (int r = 0; r < m->rowCount(); ++r) {
             got.append(m->index(r, 0).data(Qt::DisplayRole).toString());
         }
-        // Natural numeric: Lesson 2 before Lesson 10
-        QVERIFY2(got.indexOf(QStringLiteral("Lesson 2")) < got.indexOf(QStringLiteral("Lesson 10")),
+        // Natural numeric: Chapter 2 before Chapter 10
+        QVERIFY2(got.indexOf(QStringLiteral("Chapter 2")) < got.indexOf(QStringLiteral("Chapter 10")),
                  qPrintable(got.join(QStringLiteral(", "))));
-        // Chinese Pinyin: 八(b) < 二(e) < 九(j) < 六(l) < 七(q)
-        const int i8 = got.indexOf(QStringLiteral("高 第八课"));
-        const int i2 = got.indexOf(QStringLiteral("高 第二课"));
-        const int i22 = got.indexOf(QStringLiteral("高 第二十二课"));
-        const int i20 = got.indexOf(QStringLiteral("高 第二十课"));
-        const int i23 = got.indexOf(QStringLiteral("高 第二十三课"));
-        const int i9 = got.indexOf(QStringLiteral("高 第九课"));
-        const int i6 = got.indexOf(QStringLiteral("高 第六课"));
-        const int i7 = got.indexOf(QStringLiteral("高 第七课"));
-        QVERIFY2(i8 < i2 && i2 < i22 && i22 < i20 && i20 < i23 && i23 < i9 && i9 < i6 && i6 < i7,
+        // Chinese Pinyin: 八(ba) < 二(er): [二十二(er shi er) < 二十三(er shi san) < 二十章(er shi zhang) < 二章(er zhang)] < 九(jiu) < 六(liu) < 七(qi)
+        const int i8 = got.indexOf(QStringLiteral("专题 第八章"));
+        const int i22 = got.indexOf(QStringLiteral("专题 第二十二章"));
+        const int i23 = got.indexOf(QStringLiteral("专题 第二十三章"));
+        const int i20 = got.indexOf(QStringLiteral("专题 第二十章"));
+        const int i2 = got.indexOf(QStringLiteral("专题 第二章"));
+        const int i9 = got.indexOf(QStringLiteral("专题 第九章"));
+        const int i6 = got.indexOf(QStringLiteral("专题 第六章"));
+        const int i7 = got.indexOf(QStringLiteral("专题 第七章"));
+        QVERIFY2(i8 < i22 && i22 < i23 && i23 < i20 && i20 < i2 && i2 < i9 && i9 < i6 && i6 < i7,
                  qPrintable(QStringLiteral("Unexpected Pinyin sort order: ") + got.join(QStringLiteral(" | "))));
 
         // 2. Sidebar notebook sorting: switch between Title ASC, Title DESC, and Last Modified
@@ -174,12 +174,12 @@ private slots:
         sb.setFolderSort(QStringLiteral("last_note_updated_time"), true);
         QCOMPARE(folderOrder(), QStringList({QStringLiteral("电脑"), QStringLiteral("歌词"), QStringLiteral("手机")}));
 
-        // 3. Exact Joplin ICU zh-CN collation: CJK (Pinyin) before Latin at first diff (e.g. 电脑 < 我的笔记 < FE, 算数 < FE 预想2 < FE A)
+        // 3. Exact Joplin ICU zh-CN collation: CJK (Pinyin) before Latin at first diff (e.g. 电脑 < 我的笔记 < Plan, 笔记 < Plan 预案2 < Plan A)
         const QCollator zhCol = JoplinSort::makeCollator();
-        QVERIFY(JoplinSort::compareNatural(QStringLiteral("我的笔记"), QStringLiteral("FE"), zhCol, true) < 0);
-        QVERIFY(JoplinSort::compareNatural(QStringLiteral("算数"), QStringLiteral("FE A"), zhCol, true) < 0);
-        QVERIFY(JoplinSort::compareNatural(QStringLiteral("FE 预想2"), QStringLiteral("FE A"), zhCol, true) < 0);
-        QVERIFY(JoplinSort::compareNatural(QStringLiteral("FE A"), QStringLiteral("FE B"), zhCol, true) < 0);
+        QVERIFY(JoplinSort::compareNatural(QStringLiteral("我的笔记"), QStringLiteral("Plan"), zhCol, true) < 0);
+        QVERIFY(JoplinSort::compareNatural(QStringLiteral("笔记"), QStringLiteral("Plan A"), zhCol, true) < 0);
+        QVERIFY(JoplinSort::compareNatural(QStringLiteral("Plan 预案2"), QStringLiteral("Plan A"), zhCol, true) < 0);
+        QVERIFY(JoplinSort::compareNatural(QStringLiteral("Plan A"), QStringLiteral("Plan B"), zhCol, true) < 0);
 
         // 4. Uncompleted to-dos pinned on top (exact Joplin `uncompletedTodosOnTop` default=true)
         NoteListWidget todoNl;
@@ -261,7 +261,7 @@ private slots:
         QCOMPARE(ed.toPlainText(), inlineSample);
 
         // 7. Joplin `<br><br/>` syntax highlight: `<` / `/>` neutral gray, `br` olive-gold `#986801`, `&nbsp;` green `#3a9158`
-        mdDoc.setPlainText(QStringLiteral("チケット <br><br/> &nbsp;"));
+        mdDoc.setPlainText(QStringLiteral("示例文本 <br><br/> &nbsp;"));
         hl.rehighlight();
         const QTextBlock htmlBlk = mdDoc.findBlockByNumber(0);
         bool sawOliveTag = false;
@@ -301,9 +301,9 @@ private slots:
 
         // 9. Regression guard: switching cursor between lines on a 50-row inline-rendered table note
         //    must emit ZERO spurious textChanged() (no false autosaves) and complete 20 switches in < 80ms!
-        QString bigTableMd = QStringLiteral("**第一行粗体**\n**第二行粗体**\n\n| 汉字 | 假名 | 意思 |\n| --- | --- | --- |\n");
+        QString bigTableMd = QStringLiteral("**第一行粗体**\n**第二行粗体**\n\n| 名称 | 标识 | 说明 |\n| --- | --- | --- |\n");
         for (int r = 0; r < 50; ++r) {
-            bigTableMd += QStringLiteral("| 記念品%1 | き**ねんひ**ん | 纪念品 <br><br/> 例句 |\n").arg(r);
+            bigTableMd += QStringLiteral("| 模块项%1 | 编**码标**识 | 详细说明 <br><br/> 备注 |\n").arg(r);
         }
         ed.setInlineRenderingEnabled(true);
         ed.setMarkdownQuietly(bigTableMd);
@@ -366,17 +366,17 @@ private slots:
         QVERIFY2(exported.contains(QStringLiteral("- [x] 已完成任务")), qPrintable(exported));
         QVERIFY2(exported.contains(QStringLiteral("- [ ] 待办任务")), qPrintable(exported));
 
-        // 2b. Real Qt 6 WysiwygEditor 5x round-trip stress test on Japanese table (<br><br>, <th>, zebra rows)
-        //     and Audit note (&nbsp;, * * *, ###) — guarantees ZERO `==**汉字****==` growth!
-        const QString lesson1Md = QStringLiteral(
-            "第一课\n\n"
-            "| 汉字 | 假名 | 词性 | 意思 |  |\n"
+        // 2b. Real Qt 6 WysiwygEditor 5x round-trip stress test on CJK table (<br><br>, <th>, zebra rows)
+        //     and Audit note (&nbsp;, * * *, ###) — guarantees ZERO `==**...****==` growth!
+        const QString tableSampleMd = QStringLiteral(
+            "第一章\n\n"
+            "| 名称 | 读音 | 类别 | 释义 |  |\n"
             "| --- | --- | --- | --- | --- |\n"
-            "| 出会い | で**あい** | 名 | 相遇 | ～**に**会う\u00a0 偶然遇见<br><br>～**と**会う\u3000有预谋见面 |\n"
-            "| 助かる | た**すか**る | 动1 | 获得帮助；得救 | 自动词\u3000**が**助かる<br><br>他动词\u3000**を**助ける |\n"
-            "|  | す**っか**り | 副 | 完全，彻底 | すっかり忘れた |"
+            "| 模块A | も**じゅ**ーる | 核心 | 组件A | 示例**一**\u00a0 第一行<br><br>示例**二**\u3000全角空格行 |\n"
+            "| 模块B | せ**ってい** | 配置 | 组件B | 自动项\u3000**主**配置<br><br>手动项\u3000**副**配置 |\n"
+            "|  | つ**ーる** | 辅助 | 工具项 | 默认启用 |"
         );
-        QString curTable = lesson1Md;
+        QString curTable = tableSampleMd;
         for (int round = 0; round < 5; ++round) {
             wysiwyg.loadFromMarkdown(curTable);
             QVERIFY(!wysiwyg.hasUnsavedEdits());
@@ -385,9 +385,9 @@ private slots:
                      qPrintable(QStringLiteral("Round %1 corrupted table with ==:\n%2").arg(round).arg(next)));
             QVERIFY2(!next.contains(QStringLiteral("****")),
                      qPrintable(QStringLiteral("Round %1 multiplied bold ****:\n%2").arg(round).arg(next)));
-            QVERIFY2(next.contains(QStringLiteral("| 汉字 | 假名 | 词性 | 意思 |")),
+            QVERIFY2(next.contains(QStringLiteral("| 名称 | 读音 | 类别 | 释义 |")),
                      qPrintable(QStringLiteral("Round %1 corrupted header:\n%2").arg(round).arg(next)));
-            QVERIFY2(next.contains(QStringLiteral("で**あい**")),
+            QVERIFY2(next.contains(QStringLiteral("も**じゅ**ーる")),
                      qPrintable(QStringLiteral("Round %1 lost inline bold:\n%2").arg(round).arg(next)));
             QVERIFY2(next.contains(QStringLiteral("<br><br>")),
                      qPrintable(QStringLiteral("Round %1 lost <br><br>:\n%2").arg(round).arg(next)));
@@ -434,7 +434,7 @@ private slots:
         Q_UNUSED(subFolder);
         const JotResult todoNote = client.call(QStringLiteral("create_todo"), {
             {QStringLiteral("parent_id"), folderId},
-            {QStringLiteral("title"), QStringLiteral("Differential backup")},
+            {QStringLiteral("title"), QStringLiteral("Weekly backup task")},
             {QStringLiteral("body"), srcMd},
         });
         const QString todoId = todoNote.value.toObject().value(QStringLiteral("id")).toString();
@@ -454,10 +454,10 @@ private slots:
         client.call(QStringLiteral("toggle_todo_completed"), {
             {QStringLiteral("id"), doneTodo.value.toObject().value(QStringLiteral("id")).toString()},
         });
-        // Re-touch Differential backup with bilingual text so screenshot verifies left/right/WYSIWYG font parity
+        // Re-touch todo note with bilingual text so screenshot verifies left/right/WYSIWYG font parity
         const QString previewMd =
-            QStringLiteral("One Last You\n\nVery end of eternity永恒时光的尽头\n\n"
-                           "The final day has come to an end, it's gone for good最后一天一去不返\n\n") + srcMd;
+            QStringLiteral("Project Overview\n\nCross-platform native note taking原生跨平台笔记体验\n\n"
+                           "Fast full-text search and clean synchronization全文检索与云端同步\n\n") + srcMd;
         client.call(QStringLiteral("save_note"), {
             {QStringLiteral("id"), todoId},
             {QStringLiteral("body"), previewMd},
@@ -530,28 +530,21 @@ private slots:
             sObj.insert(QStringLiteral("markdown"), mdOpts);
             client.call(QStringLiteral("set_settings"), {{QStringLiteral("settings"), sObj}});
 
-            const QString lesson8Body = QStringLiteral(
-                "小册子\n纪念品\n影集-\n航空邮件-\n速递,快件-\n住址-\n面粉-\n筷子-\n勺子-\n傍晚-\n"
-                "见-\n做,制造-\n收到,送到-\n画-\n借出，借给-\n学习-\n(向别人)借-\n刚才\n刚刚-\n以前-\n\n"
-                "| 汉字 | 假名 | 词性 | 意思 |  |\n"
+            const QString sampleTableBody = QStringLiteral(
+                "摘要A\n摘要B\n条目C-\n条目D-\n条目E-\n条目F-\n条目G-\n条目H-\n条目I-\n条目J-\n"
+                "条目K-\n条目L-\n条目M-\n条目N-\n条目O-\n条目P-\n条目Q-\n条目R\n条目S-\n条目T-\n\n"
+                "| 名称 | 编号 | 类型 | 说明 |  |\n"
                 "| --- | --- | --- | --- | --- |\n"
-                "|  | プレゼント | 名 | 礼物 |  |\n"
-                "|  | チケット | 名 | 票 | チケット演唱会票之类的 <br><br/>切符 (车票) |\n"
-                "|  | パンフレット | 名 | 小册子 |  |\n"
-                "| 記念品 | きねんひん | 名 | 纪念品 |  |\n"
-                "| スケジュール表 | スケジュールひょう | 名 | 日程表 |  |\n"
-                "| 写真集 | しゃしんしゅう | 名 | 影集 | しん高音 |\n"
-                "| 花 | はな | 名 | 花 | はなは 花朵 2调 は降调 <br><br/>はなは 鼻子 0调 は升调 |\n"
-                "| お金 | おかね | 名 | 钱, 金钱 |  |\n"
-                "|  | ボールペン | 名 | 圆珠笔 |  |\n"
-                "| 宿題 | しゅくだい | 名 | 作业 |  |\n"
-                "| 航空便 | こうくうびん | 名 | 航空邮件 |  |\n"
-                "| 速達 | そくたつ | 名 | 速递, 快件 |  |"
+                "|  | Item-A | 核心 | 模块A |  |\n"
+                "|  | Item-B | 核心 | 模块B | 多行说明第一段 <br><br/>多行说明第二段 |\n"
+                "|  | Item-C | 辅助 | 模块C |  |\n"
+                "| 组件D | mod-d | 核心 | 组件说明 |  |\n"
+                "| 计划表 | plan-sheet | 文档 | 进度排期 |  |"
             );
             const JotResult l8Note = client.call(QStringLiteral("create_note"), {
                 {QStringLiteral("parent_id"), folderId},
-                {QStringLiteral("title"), QStringLiteral("第八课")},
-                {QStringLiteral("body"), lesson8Body},
+                {QStringLiteral("title"), QStringLiteral("架构模块表")},
+                {QStringLiteral("body"), sampleTableBody},
             });
             QVERIFY(l8Note.ok);
             const QString l8Id = l8Note.value.toObject().value(QStringLiteral("id")).toString();
@@ -561,7 +554,7 @@ private slots:
             if (auto *sp = l8Win.findChild<QSplitter *>()) {
                 sp->setSizes({248, 254, 1098});
             }
-            // Switch sort to Title ASC so `A` + `↓` sort buttons are also verified, and select `第八课`
+            // Switch sort to Title ASC so `A` + `↓` sort buttons are also verified
             for (QAction *a : l8Win.findChildren<QAction *>()) {
                 if (a->text() == QStringLiteral("标题") && a->isCheckable()) {
                     a->trigger();
@@ -609,9 +602,9 @@ private slots:
         QVERIFY2(bigAtt.ok, qPrintable(bigAtt.error));
         const QString bigRid = bigAtt.value.toObject().value(QStringLiteral("id")).toString();
 
-        QString heavyMd = QStringLiteral("词汇总表\n\n| 汉字 | 假名 | 词性 | 意思 | 例句 |\n| --- | --- | --- | --- | --- |\n");
+        QString heavyMd = QStringLiteral("模块清单总表\n\n| 名称 | 编码 | 类型 | 说明 | 备注 |\n| --- | --- | --- | --- | --- |\n");
         for (int row = 0; row < 45; ++row) {
-            heavyMd += QStringLiteral("| 記念品%1 | きねんひん | 名 | 纪念品 | チケット演唱会票之类的 <br><br/>切符 (车票) |\n").arg(row);
+            heavyMd += QStringLiteral("| 组件%1 | mod_%1 | 核心 | 模块说明 | 第一段说明 <br><br/>第二段补充说明 |\n").arg(row);
         }
         heavyMd += QStringLiteral("\n![large-scan.png](:/%1)\n").arg(bigRid);
 
@@ -652,6 +645,33 @@ private slots:
         QVERIFY2(!decodedAfterTable.isNull(), "Trailing image after 45-row table failed to load!");
         QCOMPARE(decodedAfterTable.pixelColor(decodedAfterTable.width() / 2, decodedAfterTable.height() / 2),
                  QColor(QStringLiteral("#dfe7f2")));
+
+        // 4b. Memory leak & cache budget regression guard:
+        //     - Process image cache must stay <= 40 MB
+        //     - Switching notes must release old QTextDocument::addResource() entries
+        //     - trimProcessImageCache(true) must drop cache cost to 0 KB
+        QVERIFY2(
+            JotTextDocument::processImageCacheCostKb() <= 40 * 1024,
+            qPrintable(QStringLiteral("Image cache exceeded 40 MB budget: %1 KB")
+                           .arg(JotTextDocument::processImageCacheCostKb()))
+        );
+        perfPreview.setRenderedHtml(QStringLiteral("<p>plain note without images</p>"), true);
+        JotTextDocument::trimProcessImageCache(true);
+        QCOMPARE(JotTextDocument::processImageCacheCostKb(), 0);
+        // Switching back to the heavy image note after trim must still reload & display cleanly
+        perfPreview.setRenderedHtml(heavyHtml, true);
+        QThreadPool::globalInstance()->waitForDone(3000);
+        QTest::qWait(80);
+        const QImage reloadedAfterTrim = perfPreview.document()->resource(
+            QTextDocument::ImageResource,
+            QUrl(QStringLiteral("jot://") + bigRid)
+        ).value<QImage>();
+        QVERIFY2(!reloadedAfterTrim.isNull(), "Image failed to reload after cache trim!");
+        QCOMPARE(reloadedAfterTrim.pixelColor(reloadedAfterTrim.width() / 2, reloadedAfterTrim.height() / 2),
+                 QColor(QStringLiteral("#dfe7f2")));
+        perfPreview.releaseDocument();
+        JotTextDocument::trimProcessImageCache(true);
+        QCOMPARE(JotTextDocument::processImageCacheCostKb(), 0);
 
         // 5. Verify new Joplin parity features: default image_resizing == "ask", duplicate_note, todo_due alarm,
         //    GotoAnythingDialog, and standalone NoteWindow
@@ -726,6 +746,202 @@ private slots:
         Q_UNUSED(nb2NoteId);
 
         win.close();
+        client.close();
+    }
+
+    void testNewJoplinParityFeatures() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        JotClient client;
+        QString err;
+        QVERIFY2(client.open(dir.path(), &err), qPrintable(err));
+
+        // 1. Folder emoji icon, cycle prevention, and custom folder order
+        const QString f1 = client.call(QStringLiteral("create_folder"), {{QStringLiteral("title"), QStringLiteral("工作研发")}})
+                               .value.toObject().value(QStringLiteral("id")).toString();
+        const QString f2 = client.call(QStringLiteral("create_folder"), {
+            {QStringLiteral("title"), QStringLiteral("项目周报")},
+            {QStringLiteral("parent_id"), f1},
+        }).value.toObject().value(QStringLiteral("id")).toString();
+        QVERIFY(!f1.isEmpty() && !f2.isEmpty());
+
+        // Cycle move must fail cleanly
+        const JotResult cyc = client.call(QStringLiteral("update_folder"), {
+            {QStringLiteral("id"), f1},
+            {QStringLiteral("parent_id"), f2},
+        });
+        QVERIFY(!cyc.ok);
+
+        const JotResult iconRes = client.call(QStringLiteral("update_folder"), {
+            {QStringLiteral("id"), f1},
+            {QStringLiteral("icon"), QStringLiteral("{\"type\":1,\"emoji\":\"📘\"}")},
+        });
+        QVERIFY(iconRes.ok);
+        QCOMPARE(iconRes.value.toObject().value(QStringLiteral("icon")).toString(),
+                 QStringLiteral("{\"type\":1,\"emoji\":\"📘\"}"));
+
+        QJsonArray fOrder;
+        fOrder.append(f2);
+        fOrder.append(f1);
+        QVERIFY(client.call(QStringLiteral("reorder_folders"), {{QStringLiteral("ids"), fOrder}}).ok);
+
+        // 2. Notes custom order, advanced search + highlight_terms, and syntax highlighting
+        const QString n1 = client.call(QStringLiteral("create_note"), {
+            {QStringLiteral("parent_id"), f2},
+            {QStringLiteral("title"), QStringLiteral("架构评审纪要")},
+            {QStringLiteral("body"), QStringLiteral("里程碑 交付清单\n\n```rust\nfn main() { let x = 1; }\n```")},
+        }).value.toObject().value(QStringLiteral("id")).toString();
+        const QString n2 = client.call(QStringLiteral("create_note"), {
+            {QStringLiteral("parent_id"), f2},
+            {QStringLiteral("title"), QStringLiteral("迭代总结")},
+            {QStringLiteral("body"), QStringLiteral("部署 监控")},
+        }).value.toObject().value(QStringLiteral("id")).toString();
+        QVERIFY(client.call(QStringLiteral("add_tag_to_note"), {{QStringLiteral("note_id"), n1}, {QStringLiteral("title"), QStringLiteral("重点")}}).ok);
+
+        QJsonArray nOrder;
+        nOrder.append(n2);
+        nOrder.append(n1);
+        QVERIFY(client.call(QStringLiteral("reorder_notes"), {{QStringLiteral("ids"), nOrder}}).ok);
+        const QJsonArray orderedNotes = client.call(QStringLiteral("list_notes"), {
+            {QStringLiteral("folder_id"), f2},
+            {QStringLiteral("sort"), QStringLiteral("order_asc")},
+        }).value.toArray();
+        QCOMPARE(orderedNotes.size(), 2);
+        QCOMPARE(orderedNotes[0].toObject().value(QStringLiteral("id")).toString(), n2);
+
+        const QJsonArray hits = client.call(QStringLiteral("search"), {
+            {QStringLiteral("query"), QStringLiteral("notebook:工作研发/项目周报 tag:重点 里程碑")},
+        }).value.toArray();
+        QCOMPARE(hits.size(), 1);
+        QCOMPARE(hits[0].toObject().value(QStringLiteral("note_id")).toString(), n1);
+        QCOMPARE(hits[0].toObject().value(QStringLiteral("highlight_terms")).toArray().first().toString(), QStringLiteral("里程碑"));
+
+        // Verify `/` keyboard AND filter-icon mouse-click chaining in NoteListWidget
+        NoteListWidget searchNl;
+        searchNl.show();
+        searchNl.setSearchContext({{QStringLiteral("工作研发 / 项目周报"), QStringLiteral("工作研发/项目周报")}}, {QStringLiteral("重点")});
+        auto *sInput = searchNl.findChild<QLineEdit *>(QStringLiteral("SearchInput"));
+        QVERIFY(sInput != nullptr);
+        sInput->setFocus();
+        QTest::keyClicks(sInput, QStringLiteral("/notebook"));
+        QVERIFY(searchNl.isFilterPopupVisible());
+        QTest::keyClick(sInput, Qt::Key_Return);
+        QCOMPARE(sInput->text(), QStringLiteral("notebook:"));
+        QVERIFY(searchNl.isFilterPopupVisible()); // transitions directly to live notebook list!
+        QTest::keyClick(sInput, Qt::Key_Return);
+        QCOMPARE(sInput->text(), QStringLiteral("notebook:工作研发/项目周报 "));
+        QVERIFY(!searchNl.isFilterPopupVisible());
+        QTest::keyClick(sInput, Qt::Key_Escape);
+        QCOMPARE(sInput->text(), QString());
+
+        // Mouse-click regression guard: click filter icon -> mouse-click `notebook:` -> wait 200ms (>120ms FocusOut timer!)
+        // -> notebook candidate popup MUST remain open and mouse-clicking notebook item MUST insert it!
+        QAction *filterAct = nullptr;
+        for (QAction *act : sInput->actions()) {
+            if (act->toolTip().contains(QStringLiteral("/"))) {
+                filterAct = act;
+                break;
+            }
+        }
+        QVERIFY(filterAct != nullptr);
+        filterAct->trigger();
+        QVERIFY(searchNl.isFilterPopupVisible());
+        auto *popupFrame = searchNl.findChild<QFrame *>(QStringLiteral("SearchFilterPopup"));
+        QVERIFY(popupFrame != nullptr);
+        auto *popupList = popupFrame->findChild<QListWidget *>();
+        QVERIFY(popupList != nullptr && popupList->count() > 0);
+        const QPoint firstItemPt = popupList->visualItemRect(popupList->item(0)).center();
+        QTest::mouseClick(popupList->viewport(), Qt::LeftButton, Qt::NoModifier, firstItemPt);
+        QTest::qWait(200);
+        QCOMPARE(sInput->text(), QStringLiteral("notebook:"));
+        QVERIFY2(searchNl.isFilterPopupVisible(), "Notebook candidates popup must stay open after mouse-clicking notebook:!");
+        QVERIFY(popupList->count() == 1);
+        const QPoint nbItemPt = popupList->visualItemRect(popupList->item(0)).center();
+        QTest::mouseClick(popupList->viewport(), Qt::LeftButton, Qt::NoModifier, nbItemPt);
+        QTest::qWait(40);
+        QCOMPARE(sInput->text(), QStringLiteral("notebook:工作研发/项目周报 "));
+        QVERIFY(!searchNl.isFilterPopupVisible());
+        searchNl.close();
+
+        // Verify syntax highlighting & search highlight ExtraSelections in editors
+        const QString html = client.call(QStringLiteral("render_markdown_cmd"), {
+            {QStringLiteral("markdown"), QStringLiteral("里程碑\n\n```rust\nfn main() { let x = 1; }\n```")},
+        }).value.toObject().value(QStringLiteral("html")).toString();
+        QVERIFY(html.contains(QStringLiteral("hl-kw")));
+        MarkdownPreview pv(&client);
+        pv.setRenderedHtml(html, true);
+        pv.setSearchHighlightTerms({QStringLiteral("里程碑")}, true);
+        QVERIFY(!pv.extraSelections().isEmpty());
+
+        // 3. WYSIWYG insertNoteLink round-trip & save_resource_as + delete_unused_resources
+        WysiwygEditor wy(&client);
+        wy.loadFromMarkdown(QString());
+        wy.insertNoteLink(QStringLiteral("架构评审纪要"), n1);
+        QVERIFY(wy.exportMarkdown().contains(QStringLiteral("[架构评审纪要](:/") + n1 + QStringLiteral(")")));
+
+        QImage pxImg(8, 8, QImage::Format_ARGB32);
+        pxImg.fill(Qt::blue);
+        QByteArray png;
+        QBuffer b(&png);
+        b.open(QIODevice::WriteOnly);
+        QVERIFY(pxImg.save(&b, "PNG"));
+        const QString orphanId = client.call(QStringLiteral("attach_bytes"), {
+            {QStringLiteral("filename"), QStringLiteral("orphan.png")},
+            {QStringLiteral("mime"), QStringLiteral("image/png")},
+            {QStringLiteral("data_base64"), QString::fromLatin1(png.toBase64())},
+        }).value.toObject().value(QStringLiteral("id")).toString();
+        const QString saveOut = dir.filePath(QStringLiteral("saved_orphan.png"));
+        QVERIFY(client.call(QStringLiteral("save_resource_as"), {
+            {QStringLiteral("id"), orphanId},
+            {QStringLiteral("dest_path"), saveOut},
+        }).ok);
+        QVERIFY(QFileInfo::exists(saveOut));
+        const JotResult cleanRes = client.call(QStringLiteral("delete_unused_resources"));
+        QVERIFY(cleanRes.ok);
+        QCOMPARE(cleanRes.value.toObject().value(QStringLiteral("deleted")).toInt(), 1);
+
+        // 4. Templates CRUD
+        QVERIFY(client.call(QStringLiteral("save_template"), {
+            {QStringLiteral("name"), QStringLiteral("项目会议模板")},
+            {QStringLiteral("body"), QStringLiteral("| 议题 | 负责人 | 状态 | 结论 |\n| --- | --- | --- | --- |\n|  |  |  |  |\n")},
+        }).ok);
+        const QJsonArray tpls = client.call(QStringLiteral("list_templates")).value.toArray();
+        QCOMPARE(tpls.size(), 1);
+        QCOMPARE(tpls[0].toObject().value(QStringLiteral("name")).toString(), QStringLiteral("项目会议模板"));
+        QVERIFY(client.call(QStringLiteral("delete_template"), {{QStringLiteral("name"), QStringLiteral("项目会议模板")}}).ok);
+        QCOMPARE(client.call(QStringLiteral("list_templates")).value.toArray().size(), 0);
+
+        // 5. Note metadata editing (source_url, user_created_time, user_updated_time) & SearchHit todo state
+        const qint64 customCreated = 1704067200000LL;
+        const qint64 customUpdated = 1704153600000LL;
+        const JotResult metaSave = client.call(QStringLiteral("save_note"), {
+            {QStringLiteral("id"), n1},
+            {QStringLiteral("is_todo"), true},
+            {QStringLiteral("source_url"), QStringLiteral("https://example.com/spec")},
+            {QStringLiteral("user_created_time"), customCreated},
+            {QStringLiteral("user_updated_time"), customUpdated},
+        });
+        QVERIFY2(metaSave.ok, qPrintable(metaSave.error));
+        QCOMPARE(metaSave.value.toObject().value(QStringLiteral("source_url")).toString(),
+                 QStringLiteral("https://example.com/spec"));
+        QCOMPARE(metaSave.value.toObject().value(QStringLiteral("user_created_time")).toInteger(), customCreated);
+        QCOMPARE(metaSave.value.toObject().value(QStringLiteral("user_updated_time")).toInteger(), customUpdated);
+
+        const QJsonArray todoSearchHits = client.call(QStringLiteral("search"), {
+            {QStringLiteral("query"), QStringLiteral("type:todo iscompleted:0")},
+        }).value.toArray();
+        QCOMPARE(todoSearchHits.size(), 1);
+        QVERIFY(todoSearchHits[0].toObject().value(QStringLiteral("is_todo")).toBool());
+        NoteListWidget hitList;
+        hitList.setCompactDensity(true);
+        hitList.setNotes(todoSearchHits, false, true);
+        auto *hitLv = hitList.findChild<QListView *>();
+        QVERIFY(hitLv != nullptr);
+        QVERIFY(hitLv->model()->index(0, 0).data(NoteListModel::IsTodoRole).toBool());
+        // Search results MUST respect compact density (34px single-line title, no 52px excerpt row!)
+        QCOMPARE(hitLv->visualRect(hitLv->model()->index(0, 0)).height(), 34);
+
         client.close();
     }
 };

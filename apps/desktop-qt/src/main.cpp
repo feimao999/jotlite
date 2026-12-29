@@ -1,6 +1,7 @@
 #include <QApplication>
 #include <QDir>
 #include <QMessageBox>
+#include <QPixmapCache>
 #include <QStandardPaths>
 
 #ifdef Q_OS_WIN
@@ -27,9 +28,10 @@ int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("JotLite"));
     app.setOrganizationName(QStringLiteral("JotLite"));
-    app.setApplicationVersion(QStringLiteral("0.3.10"));
+    app.setApplicationVersion(QStringLiteral("0.3.11"));
     app.setWindowIcon(QIcon(QStringLiteral(":/icon.png")));
     app.setQuitOnLastWindowClosed(false);
+    QPixmapCache::setCacheLimit(4096); // 4 MB cap instead of Qt's 10 MB default
     ThemeManager::registerBundledFonts();
     QFont uiFont = ThemeManager::editorFont(QString(), 12);
     app.setFont(uiFont);

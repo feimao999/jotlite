@@ -38,12 +38,21 @@ public:
 
 protected:
     void closeEvent(QCloseEvent *event) override;
+    void changeEvent(QEvent *event) override;
 
 private:
     enum EditorLayout { LayoutSplit, LayoutEditOnly, LayoutPreviewOnly, LayoutWysiwyg };
 
+    void trimMemory(bool aggressive);
+
     void buildMenus();
     void buildUi();
+    QWidget *buildBatchActionPane(QWidget *parent);
+    void updateBatchPaneState(const QStringList &selectedIds);
+    QString buildFolderDisplayPath(const QString &folderId) const;
+    void syncSearchContext();
+    void updateHeaderNotebookButton();
+    void applySearchHighlightToEditors(bool scrollToFirst);
     void applySettings(const QJsonObject &settings);
     void refreshHeaderIcons();
     void applyShortcuts();
@@ -79,8 +88,16 @@ private:
     void focusNewNoteTarget(bool isTodo);
     void handleNewNote();
     void handleNewTodo();
+    void handleNewFromTemplate(bool isTodo);
+    void handleSaveNoteAsTemplate();
+    void handleManageTemplates();
+    QString expandTemplateVariables(QString text) const;
     void handleNewFolder(const QString &parentId = QString());
     void handleRenameFolder(const QString &folderId, const QString &currentTitle);
+    void handleEditFolderIcon(const QString &folderId, const QString &currentIcon);
+    void handleMoveFolder(const QString &folderId, const QString &newParentId);
+    void handleReorderFolders(const QString &movedFolderId, const QString &newParentId, const QStringList &orderedSiblingIds);
+    void handleReorderNotes(const QStringList &orderedIds);
     void handleDeleteFolder(const QString &folderId, const QString &title);
     void handleRenameTag(const QString &tagId, const QString &currentTitle);
     void handleDeleteTag(const QString &tagId, const QString &title);
@@ -122,6 +139,7 @@ private:
     void handleOpenHistory();
     void handleOpenShare();
     void handleOpenProperties();
+    void handleCheckForUpdates();
 
     JotClient *m_client = nullptr;
     TrayAndHotkey *m_tray = nullptr;
@@ -135,12 +153,19 @@ private:
     QSplitter *m_mainSplitter = nullptr;
     SidebarWidget *m_sidebar = nullptr;
     NoteListWidget *m_noteList = nullptr;
+    QStackedWidget *m_rightPaneStack = nullptr;
+    QWidget *m_batchPane = nullptr;
+    QLabel *m_batchTitleLabel = nullptr;
+    QWidget *m_batchNormalBox = nullptr;
+    QWidget *m_batchTrashBox = nullptr;
+    QStringList m_batchSelectedIds;
 
     QWidget *m_e2eeBanner = nullptr;
     QLineEdit *m_e2eeQuickPass = nullptr;
     QWidget *m_conflictBanner = nullptr;
 
     QLineEdit *m_titleEdit = nullptr;
+    QPushButton *m_hdrNotebookBtn = nullptr;
     QLabel *m_updatedLabel = nullptr;
     QToolButton *m_hdrAlarmBtn = nullptr;
     QToolButton *m_hdrLayoutBtn = nullptr;
@@ -168,12 +193,14 @@ private:
     QAction *m_noteSortUpdatedAct = nullptr;
     QAction *m_noteSortCreatedAct = nullptr;
     QAction *m_noteSortTitleAct = nullptr;
+    QAction *m_noteSortOrderAct = nullptr;
     QAction *m_noteSortReverseAct = nullptr;
     QAction *m_uncompletedTodosOnTopAct = nullptr;
     QAction *m_showCompletedTodosAct = nullptr;
     QAction *m_showNoteCountsAct = nullptr;
     QAction *m_folderSortTitleAct = nullptr;
     QAction *m_folderSortModAct = nullptr;
+    QAction *m_folderSortOrderAct = nullptr;
     QAction *m_folderSortReverseAct = nullptr;
 
     // Active state
@@ -186,6 +213,7 @@ private:
     QString m_folderSortField = QStringLiteral("title");
     bool m_folderSortReverse = false;
     QString m_searchQuery;
+    QStringList m_searchHighlightTerms;
 
     QJsonObject m_activeNote;
     QString m_activeNoteId;
@@ -209,4 +237,5 @@ private:
     QTimer *m_previewTimer = nullptr;
     QTimer *m_searchTimer = nullptr;
     QTimer *m_alarmTimer = nullptr;
+    QTimer *m_memTrimTimer = nullptr;
 };

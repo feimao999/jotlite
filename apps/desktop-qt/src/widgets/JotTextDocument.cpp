@@ -15,13 +15,13 @@
 namespace {
 
 // Process-wide thread-safe LRU caches shared between MarkdownPreview & WysiwygEditor:
-// - `baseCache`: decoded image pre-capped to <= 1440px wide (saves 8x RAM vs 22MP raw PNGs)
+// - `baseCache`: decoded image pre-capped to <= 1280px wide for instant Split <-> WYSIWYG rescaling
 // - `scaledCache`: exact width-bucketed QImage ready for instant 0-ms QTextDocument painting
 struct SharedImageStore {
     QMutex mutex;
-    // Cost in KB: 192 MB budget for base images + 128 MB budget for pane-scaled images
-    QCache<QString, QImage> baseCache{192 * 1024};
-    QCache<QString, QImage> scaledCache{128 * 1024};
+    // Tight cost budgets in KB: 16 MB for base images + 24 MB for pane-scaled images (40 MB max total)
+    QCache<QString, QImage> baseCache{16 * 1024};
+    QCache<QString, QImage> scaledCache{24 * 1024};
 
     static int costKb(const QImage &img) {
         return qMax(1, static_cast<int>(img.sizeInBytes() / 1024));
@@ -45,14 +45,33 @@ struct SharedImageStore {
 
     void insertBase(const QString &resId, const QImage &img) {
         if (img.isNull()) return;
+        const int cost = costKb(img);
         QMutexLocker lock(&mutex);
-        baseCache.insert(resId, new QImage(img), costKb(img));
+        if (cost <= baseCache.maxCost()) {
+            baseCache.insert(resId, new QImage(img), cost);
+        }
     }
 
     void insertScaled(const QString &key, const QImage &img) {
         if (img.isNull()) return;
+        const int cost = costKb(img);
         QMutexLocker lock(&mutex);
-        scaledCache.insert(key, new QImage(img), costKb(img));
+        if (cost <= scaledCache.maxCost()) {
+            scaledCache.insert(key, new QImage(img), cost);
+        }
+    }
+
+    void trim(bool dropScaled) {
+        QMutexLocker lock(&mutex);
+        baseCache.clear();
+        if (dropScaled) {
+            scaledCache.clear();
+        }
+    }
+
+    int totalCostKb() {
+        QMutexLocker lock(&mutex);
+        return baseCache.totalCost() + scaledCache.totalCost();
     }
 
     void clear() {
@@ -94,7 +113,7 @@ QImage decodeAndCapBaseImage(const QByteArray &rawBytes) {
     QImageReader reader(&buf);
     reader.setAutoTransform(true);
     const QSize orig = reader.size();
-    constexpr int kMaxBaseWidth = 1440;
+    constexpr int kMaxBaseWidth = 1280;
     if (orig.isValid() && orig.width() > kMaxBaseWidth) {
         // Allows JPEG DCT hardware sub-sampling during decode
         const int scaledH = qMax(1, qRound(static_cast<double>(orig.height()) * kMaxBaseWidth / orig.width()));
@@ -118,6 +137,7 @@ JotTextDocument::JotTextDocument(JotClient *client, QObject *parent)
         if (m_pendingResources.isEmpty()) return;
         for (auto it = m_pendingResources.cbegin(); it != m_pendingResources.cend(); ++it) {
             addResource(QTextDocument::ImageResource, it.key(), it.value());
+            m_registeredResourceUrls.insert(it.key());
         }
         m_pendingResources.clear();
         markContentsDirty(0, qMax(1, characterCount()));
@@ -137,15 +157,27 @@ void JotTextDocument::resetForNewDocument() {
     if (m_repaintTimer) {
         m_repaintTimer->stop();
     }
+    // CRITICAL: QTextDocument::clear() / setHtml() only clears `cachedResources`, NOT user
+    // resources added via addResource(). Release every previously registered async QImage by
+    // resetting its slot to an invalid QVariant so old note bitmaps never leak across switches!
+    for (const QUrl &u : std::as_const(m_registeredResourceUrls)) {
+        addResource(QTextDocument::ImageResource, u, QVariant());
+    }
+    m_registeredResourceUrls.clear();
 }
 
 void JotTextDocument::clearImageCache() {
     sharedImages().clear();
     m_inflightGen.clear();
-    m_pendingResources.clear();
-    if (m_repaintTimer) {
-        m_repaintTimer->stop();
-    }
+    resetForNewDocument();
+}
+
+void JotTextDocument::trimProcessImageCache(bool dropScaled) {
+    sharedImages().trim(dropScaled);
+}
+
+int JotTextDocument::processImageCacheCostKb() {
+    return sharedImages().totalCostKb();
 }
 
 void JotTextDocument::onAsyncImageReady(const QUrl &url, const QString &scaledKey, const QImage &img) {
@@ -220,14 +252,15 @@ QVariant JotTextDocument::loadResource(int type, const QUrl &name) {
                 return {};
             }
 
-            // Large image: return instant exact-aspect-ratio placeholder so layout never blocks or jumps,
-            // and decode + downscale in parallel on global worker thread pool!
+            // Large image: return instant exact-aspect-ratio 8-bit indexed placeholder (4x less RAM
+            // than RGB32) so layout never blocks or jumps, and decode + downscale on worker thread pool!
             const int pw = origSize.isValid() ? qMin(origSize.width(), bucketW) : qMin(480, bucketW);
             const int ph = (origSize.isValid() && origSize.width() > 0)
                 ? qMax(1, qRound(static_cast<double>(origSize.height()) * pw / origSize.width()))
                 : 240;
-            QImage placeholder(qMax(1, pw), qMax(1, ph), QImage::Format_RGB32);
-            placeholder.fill(QColor(QStringLiteral("#f4f5f6")));
+            QImage placeholder(qMax(1, pw), qMax(1, ph), QImage::Format_Indexed8);
+            placeholder.setColorTable({qRgb(0xf4, 0xf5, 0xf6)});
+            placeholder.fill(0);
 
             const bool alreadyInflight = m_inflightGen.contains(scaledKey);
             m_inflightGen.insert(scaledKey, m_generation);

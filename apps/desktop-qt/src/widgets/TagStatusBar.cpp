@@ -5,6 +5,8 @@
 #include <QJsonObject>
 #include <QPushButton>
 #include <QRegularExpression>
+#include <QStringListModel>
+#include <QTimer>
 
 #include "core/I18n.h"
 #include "core/IconProvider.h"
@@ -33,6 +35,20 @@ TagStatusBar::TagStatusBar(QWidget *parent) : QWidget(parent) {
     m_tagInput->setMaximumWidth(170);
     m_tagInput->setFrame(false);
     m_tagInput->setStyleSheet(QStringLiteral("background: transparent; border: none; font-size: 12px; padding: 1px 4px; min-height: 0px;"));
+    m_tagModel = new QStringListModel(this);
+    m_tagCompleter = new QCompleter(m_tagModel, m_tagInput);
+    m_tagCompleter->setCaseSensitivity(Qt::CaseInsensitive);
+    m_tagCompleter->setFilterMode(Qt::MatchContains);
+    m_tagInput->setCompleter(m_tagCompleter);
+    connect(m_tagCompleter, QOverload<const QString &>::of(&QCompleter::activated), this, [this](const QString &chosen) {
+        const QString title = chosen.trimmed();
+        if (!title.isEmpty()) {
+            QTimer::singleShot(0, this, [this, title]() {
+                if (m_tagInput) m_tagInput->clear();
+                emit addTagRequested(title);
+            });
+        }
+    });
     connect(m_tagInput, &QLineEdit::returnPressed, this, [this]() {
         const QString title = m_tagInput->text().trimmed();
         if (!title.isEmpty()) {
@@ -90,9 +106,9 @@ void TagStatusBar::setNoteTags(const QJsonArray &tags) {
 }
 
 void TagStatusBar::setAllTagSuggestions(const QStringList &allTags) {
-    auto *completer = new QCompleter(allTags, m_tagInput);
-    completer->setCaseSensitivity(Qt::CaseInsensitive);
-    m_tagInput->setCompleter(completer);
+    if (m_tagModel) {
+        m_tagModel->setStringList(allTags);
+    }
 }
 
 void TagStatusBar::setTextStats(const QString &markdown) {

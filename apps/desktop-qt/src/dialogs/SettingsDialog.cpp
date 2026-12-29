@@ -584,6 +584,7 @@ QWidget *SettingsDialog::buildNotePage() {
     m_sortFieldCombo->addItem(L("更新时间", "Updated date"), QStringLiteral("updated_at"));
     m_sortFieldCombo->addItem(L("创建时间", "Created date"), QStringLiteral("created_at"));
     m_sortFieldCombo->addItem(L("标题", "Title"), QStringLiteral("title"));
+    m_sortFieldCombo->addItem(L("自定义顺序（拖拽排序）", "Custom order"), QStringLiteral("order"));
 
     m_sortOrderCombo = new QComboBox(w);
     m_sortOrderCombo->addItem(L("降序（最新在前）", "Descending"), QStringLiteral("desc"));
@@ -657,6 +658,14 @@ QWidget *SettingsDialog::buildMarkdownPage() {
         m_mdChecks.insert(pair.first, cb);
         c1->addWidget(cb);
     }
+    auto *nativeNote = new QLabel(
+        L("说明：代码块已内置纯原生语法高亮，数学公式在原生预览中采用轻量符号排版；如需渲染 Mermaid 流程图或完整 KaTeX，可点击菜单「笔记 → 在系统浏览器中预览」（保持零 WebView 极低内存）。",
+          "Note: Code blocks use native syntax highlighting and math uses lightweight native formatting. For Mermaid diagrams or full KaTeX, use Note → Preview in System Browser (keeps zero-WebView low RAM)."),
+        w
+    );
+    nativeNote->setObjectName(QStringLiteral("SettingsFieldHint"));
+    nativeNote->setWordWrap(true);
+    c1->addWidget(nativeNote);
     return w;
 }
 

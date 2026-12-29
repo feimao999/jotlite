@@ -1,9 +1,12 @@
 #include "GotoAnythingDialog.h"
 
 #include <QEvent>
+#include <QHash>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QPair>
 #include <QVBoxLayout>
 
 #include "core/I18n.h"
@@ -14,6 +17,30 @@ namespace {
 constexpr int kRoleKind = Qt::UserRole + 1;
 constexpr int kRoleId = Qt::UserRole + 2;
 constexpr int kRoleLabel = Qt::UserRole + 3;
+
+QHash<QString, QString> buildFolderPathsMap(const QJsonArray &folders) {
+    QHash<QString, QPair<QString, QString>> raw;
+    for (const QJsonValue &v : folders) {
+        const QJsonObject f = v.toObject();
+        raw.insert(
+            f.value(QStringLiteral("id")).toString(),
+            {f.value(QStringLiteral("title")).toString(), f.value(QStringLiteral("parent_id")).toString()}
+        );
+    }
+    QHash<QString, QString> out;
+    for (auto it = raw.constBegin(); it != raw.constEnd(); ++it) {
+        QStringList parts;
+        QString cur = it.key();
+        int guard = 0;
+        while (!cur.isEmpty() && raw.contains(cur) && guard++ < 16) {
+            const auto &info = raw.value(cur);
+            parts.prepend(info.first);
+            cur = info.second;
+        }
+        out.insert(it.key(), parts.join(QStringLiteral(" / ")));
+    }
+    return out;
+}
 }
 
 GotoAnythingDialog::GotoAnythingDialog(
@@ -120,16 +147,20 @@ void GotoAnythingDialog::refreshResults() {
         item->setData(kRoleLabel, label);
     };
 
+    const auto folderPaths = buildFolderPathsMap(m_folders);
+
     // #notebook search
     if (raw.startsWith(QLatin1Char('#'))) {
         const QString q = raw.mid(1).trimmed().toLower();
         for (const QJsonValue &v : m_folders) {
             const QJsonObject f = v.toObject();
+            const QString fid = f.value(QStringLiteral("id")).toString();
             const QString title = f.value(QStringLiteral("title")).toString();
-            if (!q.isEmpty() && !title.toLower().contains(q)) continue;
+            const QString fullPath = folderPaths.value(fid, title);
+            if (!q.isEmpty() && !fullPath.toLower().contains(q)) continue;
             const int cnt = f.value(QStringLiteral("note_count")).toInt();
-            addItem(Folder, f.value(QStringLiteral("id")).toString(), title,
-                    QStringLiteral("%1  (%2)").arg(title).arg(cnt), QStringLiteral("book"));
+            addItem(Folder, fid, title,
+                    QStringLiteral("%1  (%2)").arg(fullPath).arg(cnt), QStringLiteral("book"));
         }
     } else if (raw.startsWith(QLatin1Char('@'))) {
         // @tag search
@@ -152,10 +183,12 @@ void GotoAnythingDialog::refreshResults() {
             const QString id = n.value(QStringLiteral("id")).toString();
             QString title = n.value(QStringLiteral("title")).toString().trimmed();
             if (title.isEmpty()) title = L("无标题", "Untitled");
-            if (!q.isEmpty() && !title.toLower().contains(q)) continue;
+            const QString nbPath = folderPaths.value(n.value(QStringLiteral("parent_id")).toString());
+            if (!q.isEmpty() && !title.toLower().contains(q) && !nbPath.toLower().contains(q)) continue;
             seen.insert(id);
             const bool isTodo = n.value(QStringLiteral("is_todo")).toBool();
-            addItem(Note, id, title, title, isTodo ? QStringLiteral("todo-list") : QStringLiteral("all-notes"));
+            const QString disp = nbPath.isEmpty() ? title : QStringLiteral("%1   [%2]").arg(title, nbPath);
+            addItem(Note, id, title, disp, isTodo ? QStringLiteral("todo-list") : QStringLiteral("all-notes"));
             if (++added >= 50) break;
         }
         if (!q.isEmpty() && added < 50 && m_client && m_client->isOpen()) {
@@ -168,7 +201,9 @@ void GotoAnythingDialog::refreshResults() {
                     seen.insert(id);
                     QString title = o.value(QStringLiteral("title")).toString().trimmed();
                     if (title.isEmpty()) title = L("无标题", "Untitled");
-                    addItem(Note, id, title, title, QStringLiteral("all-notes"));
+                    const QString nbPath = folderPaths.value(o.value(QStringLiteral("parent_id")).toString());
+                    const QString disp = nbPath.isEmpty() ? title : QStringLiteral("%1   [%2]").arg(title, nbPath);
+                    addItem(Note, id, title, disp, QStringLiteral("all-notes"));
                     if (++added >= 50) break;
                 }
             }

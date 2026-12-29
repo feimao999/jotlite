@@ -1,13 +1,17 @@
 #include "SidebarWidget.h"
 
+#include <QApplication>
+#include <QDrag>
 #include <QDragEnterEvent>
 #include <QDragLeaveEvent>
 #include <QDragMoveEvent>
 #include <QDropEvent>
 #include <QHBoxLayout>
+#include <QJsonDocument>
 #include <QMenu>
 #include <QMimeData>
 #include <QMouseEvent>
+#include <QPaintEvent>
 #include <QPainter>
 #include <QPolygonF>
 #include <QScrollBar>
@@ -31,6 +35,23 @@ constexpr int RoleExpandable = Qt::UserRole + 8;
 constexpr int RoleExpanded = Qt::UserRole + 9;
 constexpr int RoleHasPlusBtn = Qt::UserRole + 10;
 constexpr int RoleHasCollapseBtn = Qt::UserRole + 11;
+constexpr int RoleEmoji = Qt::UserRole + 12;
+constexpr int RoleRawIcon = Qt::UserRole + 13;
+constexpr int RoleParentId = Qt::UserRole + 14;
+
+QString extractEmojiFromIcon(const QString &raw) {
+    const QString trimmed = raw.trimmed();
+    if (trimmed.isEmpty()) return {};
+    if (trimmed.startsWith(QLatin1Char('{'))) {
+        const QJsonDocument doc = QJsonDocument::fromJson(trimmed.toUtf8());
+        if (doc.isObject()) {
+            const QString e = doc.object().value(QStringLiteral("emoji")).toString().trimmed();
+            if (!e.isEmpty()) return e;
+        }
+        return {};
+    }
+    return trimmed;
+}
 
 // Unified Joplin FolderAndTagList delegate: exact Joplin Desktop order —
 // Notebooks header ([collapse-all] [+]) → All Notes → To-dos → nested folders →
@@ -117,8 +138,16 @@ public:
             x += 15;
         }
 
-        // Leading Joplin monochrome icon
-        if (!iconName.isEmpty()) {
+        // Leading Joplin monochrome icon OR custom folder emoji
+        const QString customEmoji = index.data(RoleEmoji).toString();
+        if (!customEmoji.isEmpty()) {
+            QFont ef = opt.font;
+            ef.setPixelSize(13);
+            p->setFont(ef);
+            p->setPen(QColor(palette.fgSidebar));
+            p->drawText(QRect(x, r.top(), 18, r.height()), Qt::AlignVCenter | Qt::AlignLeft, customEmoji);
+            x += 20;
+        } else if (!iconName.isEmpty()) {
             QColor iconCol = isHeader ? QColor(palette.fgSidebar)
                            : (kind == QStringLiteral("conflicts")) ? QColor(palette.warning)
                                                                    : QColor(palette.fgSidebarMuted);
@@ -180,47 +209,106 @@ public:
     }
 };
 
-// Custom QTreeWidget capturing clicks on inline [collapse-all]/[+]/chevron buttons & note drops
+// Custom QTreeWidget capturing clicks on inline [collapse-all]/[+]/chevron buttons,
+// note drops, AND folder drag-and-drop reparenting / custom reordering.
 class UnifiedSidebarTree : public QTreeWidget {
 public:
     static constexpr const char *kNoteIdsMime = "application/x-jotlite-note-ids";
+    static constexpr const char *kFolderIdMime = "application/x-jotlite-folder-id";
+
+    enum DropZone { DropNone, DropAbove, DropInside, DropBelow };
 
     explicit UnifiedSidebarTree(QWidget *parent = nullptr) : QTreeWidget(parent) {
         setAcceptDrops(true);
     }
+    QColor dropAccent = QColor(QStringLiteral("#3b82f6"));
     std::function<void()> onNewNotebookClick;
     std::function<void()> onCollapseAllClick;
     std::function<void(const QString &)> onFolderChevronClick;
     std::function<void(const QStringList &, const QString &)> onNotesDroppedOnFolder;
     std::function<void(const QStringList &, const QString &)> onNotesDroppedOnTag;
     std::function<void(const QStringList &)> onNotesDroppedOnTrash;
+    std::function<void(const QString &, const QString &)> onFolderMoved;
+    std::function<void(const QString &, const QString &, const QString &, bool)> onFolderReordered;
+    std::function<void(const QString &, const QString &)> onFolderDroppedOnTrash;
 
 protected:
     void dragEnterEvent(QDragEnterEvent *event) override {
-        if (event->mimeData() && event->mimeData()->hasFormat(QString::fromLatin1(kNoteIdsMime))) {
+        if (event->mimeData() &&
+            (event->mimeData()->hasFormat(QString::fromLatin1(kNoteIdsMime)) ||
+             event->mimeData()->hasFormat(QString::fromLatin1(kFolderIdMime)))) {
             event->acceptProposedAction();
             return;
         }
         QTreeWidget::dragEnterEvent(event);
     }
 
+    void dragLeaveEvent(QDragLeaveEvent *event) override {
+        m_dropTarget = nullptr;
+        m_dropZone = DropNone;
+        viewport()->update();
+        QTreeWidget::dragLeaveEvent(event);
+    }
+
     void dragMoveEvent(QDragMoveEvent *event) override {
+        m_dropTarget = nullptr;
+        m_dropZone = DropNone;
         if (event->mimeData() && event->mimeData()->hasFormat(QString::fromLatin1(kNoteIdsMime))) {
             QTreeWidgetItem *item = itemAt(event->position().toPoint());
             const QString kind = item ? item->data(0, RoleKind).toString() : QString();
             if (kind == QStringLiteral("folder") || kind == QStringLiteral("tag") || kind == QStringLiteral("trash")) {
+                m_dropTarget = item;
+                m_dropZone = DropInside;
                 event->acceptProposedAction();
             } else {
                 event->ignore();
             }
+            viewport()->update();
+            return;
+        }
+        if (event->mimeData() && event->mimeData()->hasFormat(QString::fromLatin1(kFolderIdMime))) {
+            const QStringList payload = QString::fromUtf8(event->mimeData()->data(QString::fromLatin1(kFolderIdMime))).split(QLatin1Char('\n'));
+            const QString draggedId = payload.isEmpty() ? QString() : payload.first();
+            const QPoint pt = event->position().toPoint();
+            QTreeWidgetItem *item = itemAt(pt);
+            const QString kind = item ? item->data(0, RoleKind).toString() : QString();
+            if (kind == QStringLiteral("folder")) {
+                const QString targetId = item->data(0, RoleId).toString();
+                if (!draggedId.isEmpty() && targetId != draggedId) {
+                    const QRect r = visualItemRect(item);
+                    const int relY = pt.y() - r.top();
+                    const int edge = qMax(6, r.height() / 4);
+                    m_dropTarget = item;
+                    if (relY < edge) m_dropZone = DropAbove;
+                    else if (relY > r.height() - edge) m_dropZone = DropBelow;
+                    else m_dropZone = DropInside;
+                    event->acceptProposedAction();
+                    viewport()->update();
+                    return;
+                }
+            } else if (kind == QStringLiteral("header_notebooks") || kind == QStringLiteral("all") || kind == QStringLiteral("trash")) {
+                m_dropTarget = item;
+                m_dropZone = DropInside;
+                event->acceptProposedAction();
+                viewport()->update();
+                return;
+            }
+            event->ignore();
+            viewport()->update();
             return;
         }
         QTreeWidget::dragMoveEvent(event);
     }
 
     void dropEvent(QDropEvent *event) override {
+        QTreeWidgetItem *targetItem = m_dropTarget;
+        const DropZone zone = m_dropZone;
+        m_dropTarget = nullptr;
+        m_dropZone = DropNone;
+        viewport()->update();
+
         if (event->mimeData() && event->mimeData()->hasFormat(QString::fromLatin1(kNoteIdsMime))) {
-            QTreeWidgetItem *item = itemAt(event->position().toPoint());
+            QTreeWidgetItem *item = targetItem ? targetItem : itemAt(event->position().toPoint());
             if (!item) return;
             const QString raw = QString::fromUtf8(event->mimeData()->data(QString::fromLatin1(kNoteIdsMime)));
             const QStringList ids = raw.split(QLatin1Char('\n'), Qt::SkipEmptyParts);
@@ -238,10 +326,61 @@ protected:
             }
             return;
         }
+
+        if (event->mimeData() && event->mimeData()->hasFormat(QString::fromLatin1(kFolderIdMime))) {
+            const QStringList payload = QString::fromUtf8(event->mimeData()->data(QString::fromLatin1(kFolderIdMime))).split(QLatin1Char('\n'));
+            if (payload.isEmpty() || payload.first().isEmpty()) return;
+            const QString draggedId = payload.first();
+            const QString draggedTitle = payload.size() > 1 ? payload.at(1) : QString();
+            QTreeWidgetItem *item = targetItem ? targetItem : itemAt(event->position().toPoint());
+            if (!item) return;
+            const QString kind = item->data(0, RoleKind).toString();
+            if (kind == QStringLiteral("header_notebooks") || kind == QStringLiteral("all")) {
+                if (onFolderMoved) onFolderMoved(draggedId, QString());
+                event->acceptProposedAction();
+            } else if (kind == QStringLiteral("trash")) {
+                if (onFolderDroppedOnTrash) onFolderDroppedOnTrash(draggedId, draggedTitle);
+                event->acceptProposedAction();
+            } else if (kind == QStringLiteral("folder")) {
+                const QString targetId = item->data(0, RoleId).toString();
+                if (targetId == draggedId) return;
+                if (zone == DropInside) {
+                    if (onFolderMoved) onFolderMoved(draggedId, targetId);
+                } else if (zone == DropAbove || zone == DropBelow) {
+                    const QString targetParent = item->data(0, RoleParentId).toString();
+                    if (onFolderReordered) onFolderReordered(draggedId, targetId, targetParent, zone == DropAbove);
+                }
+                event->acceptProposedAction();
+            }
+            return;
+        }
         QTreeWidget::dropEvent(event);
     }
 
+    void paintEvent(QPaintEvent *event) override {
+        QTreeWidget::paintEvent(event);
+        if (!m_dropTarget || m_dropZone == DropNone) return;
+        const QRect r = visualItemRect(m_dropTarget);
+        if (!r.isValid()) return;
+        QPainter p(viewport());
+        p.setRenderHint(QPainter::Antialiasing, true);
+        if (m_dropZone == DropInside) {
+            QColor fill = dropAccent;
+            fill.setAlpha(42);
+            p.fillRect(r.adjusted(2, 1, -2, -1), fill);
+            p.setPen(QPen(dropAccent, 1.5));
+            p.setBrush(Qt::NoBrush);
+            p.drawRoundedRect(r.adjusted(2, 1, -2, -1), 3, 3);
+        } else {
+            const int y = (m_dropZone == DropAbove) ? (r.top() + 1) : (r.bottom() - 1);
+            p.setPen(QPen(dropAccent, 2.2));
+            p.drawLine(r.left() + 8, y, r.right() - 8, y);
+        }
+    }
+
     void mousePressEvent(QMouseEvent *event) override {
+        m_dragFolderId.clear();
+        m_dragFolderTitle.clear();
         if (event->button() == Qt::LeftButton) {
             QTreeWidgetItem *item = itemAt(event->pos());
             if (item) {
@@ -268,10 +407,38 @@ protected:
                         return;
                     }
                 }
+                if (item->data(0, RoleKind).toString() == QStringLiteral("folder")) {
+                    m_dragStartPos = event->pos();
+                    m_dragFolderId = item->data(0, RoleId).toString();
+                    m_dragFolderTitle = item->data(0, RoleTitle).toString();
+                }
             }
         }
         QTreeWidget::mousePressEvent(event);
     }
+
+    void mouseMoveEvent(QMouseEvent *event) override {
+        if ((event->buttons() & Qt::LeftButton) && !m_dragFolderId.isEmpty()) {
+            if ((event->pos() - m_dragStartPos).manhattanLength() >= QApplication::startDragDistance()) {
+                auto *drag = new QDrag(this);
+                auto *md = new QMimeData();
+                md->setData(QString::fromLatin1(kFolderIdMime),
+                            (m_dragFolderId + QLatin1Char('\n') + m_dragFolderTitle).toUtf8());
+                drag->setMimeData(md);
+                m_dragFolderId.clear();
+                drag->exec(Qt::MoveAction);
+                return;
+            }
+        }
+        QTreeWidget::mouseMoveEvent(event);
+    }
+
+private:
+    QPoint m_dragStartPos;
+    QString m_dragFolderId;
+    QString m_dragFolderTitle;
+    QTreeWidgetItem *m_dropTarget = nullptr;
+    DropZone m_dropZone = DropNone;
 };
 
 } // namespace
@@ -313,6 +480,32 @@ SidebarWidget::SidebarWidget(QWidget *parent) : QWidget(parent) {
     };
     tree->onNotesDroppedOnTrash = [this](const QStringList &ids) {
         emit notesDroppedOnTrash(ids);
+    };
+    tree->onFolderMoved = [this](const QString &draggedId, const QString &newParentId) {
+        emit moveFolderRequested(draggedId, newParentId);
+    };
+    tree->onFolderDroppedOnTrash = [this](const QString &draggedId, const QString &draggedTitle) {
+        emit deleteFolderRequested(draggedId, draggedTitle);
+    };
+    tree->onFolderReordered = [this](const QString &draggedId, const QString &targetId, const QString &targetParentId, bool placeAbove) {
+        // Collect siblings currently under `targetParentId` in displayed order
+        QStringList siblings;
+        for (int i = 0; i < m_navTree->topLevelItemCount(); ++i) {
+            QTreeWidgetItem *it = m_navTree->topLevelItem(i);
+            if (it->data(0, RoleKind).toString() != QStringLiteral("folder")) continue;
+            if (it->data(0, RoleParentId).toString() != targetParentId) continue;
+            const QString fid = it->data(0, RoleId).toString();
+            if (fid != draggedId) siblings.append(fid);
+        }
+        int insertIdx = siblings.indexOf(targetId);
+        if (insertIdx < 0) insertIdx = siblings.size();
+        else if (!placeAbove) ++insertIdx;
+        siblings.insert(insertIdx, draggedId);
+
+        m_folderSortField = QStringLiteral("order");
+        m_folderSortReverse = false;
+        emit folderSortChanged(m_folderSortField, m_folderSortReverse);
+        emit foldersReordered(draggedId, targetParentId, siblings);
     };
     m_navTree = tree;
     m_navTree->setHeaderHidden(true);
@@ -373,6 +566,7 @@ SidebarWidget::SidebarWidget(QWidget *parent) : QWidget(parent) {
 void SidebarWidget::setTheme(const ThemePalette &palette) {
     m_palette = palette;
     static_cast<UnifiedSidebarDelegate *>(m_navTree->itemDelegate())->palette = palette;
+    static_cast<UnifiedSidebarTree *>(m_navTree)->dropAccent = QColor(palette.accent);
     refreshIcons();
     m_navTree->viewport()->update();
 }
@@ -419,9 +613,13 @@ void SidebarWidget::setSyncStatus(const QString &shortText, const QString &detai
 }
 
 void SidebarWidget::setFolderSort(const QString &field, bool reverse) {
-    m_folderSortField = (field == QStringLiteral("last_note_updated_time"))
-        ? QStringLiteral("last_note_updated_time")
-        : QStringLiteral("title");
+    if (field == QStringLiteral("last_note_updated_time")) {
+        m_folderSortField = QStringLiteral("last_note_updated_time");
+    } else if (field == QStringLiteral("order")) {
+        m_folderSortField = QStringLiteral("order");
+    } else {
+        m_folderSortField = QStringLiteral("title");
+    }
     m_folderSortReverse = reverse;
     rebuildNavTree();
 }
@@ -473,9 +671,12 @@ void SidebarWidget::rebuildNavTree() {
             QString id;
             QString parentId;
             QString title;
+            QString rawIcon;
+            QString emoji;
             int count = 0;
             qint64 updatedTime = 0;
             qint64 effectiveTime = 0;
+            double order = 0.0;
         };
         QList<FolderInfo> allFolders;
         QHash<QString, QList<int>> childrenOf;
@@ -484,13 +685,17 @@ void SidebarWidget::rebuildNavTree() {
             const QJsonObject f = v.toObject();
             const qint64 upd = f.value(QStringLiteral("updated_time")).toInteger();
             const qint64 lastNoteUpd = f.value(QStringLiteral("last_note_updated_time")).toInteger(upd);
+            const QString rawIcon = f.value(QStringLiteral("icon")).toString();
             FolderInfo info{
                 f.value(QStringLiteral("id")).toString(),
                 f.value(QStringLiteral("parent_id")).toString(),
                 f.value(QStringLiteral("title")).toString(),
+                rawIcon,
+                extractEmojiFromIcon(rawIcon),
                 f.value(QStringLiteral("note_count")).toInt(),
                 upd,
-                qMax(upd, lastNoteUpd)
+                qMax(upd, lastNoteUpd),
+                f.value(QStringLiteral("order")).toDouble(0.0)
             };
             idSet.insert(info.id);
             allFolders.append(info);
@@ -520,12 +725,20 @@ void SidebarWidget::rebuildNavTree() {
 
         const QCollator collator = JoplinSort::makeCollator();
         const bool byLastModified = (m_folderSortField == QStringLiteral("last_note_updated_time"));
+        const bool byCustomOrder = (m_folderSortField == QStringLiteral("order"));
         const bool reverse = m_folderSortReverse;
         auto sortIndices = [&](QList<int> &indices) {
             std::stable_sort(indices.begin(), indices.end(), [&](int a, int b) {
                 const auto &fa = allFolders[a];
                 const auto &fb = allFolders[b];
-                if (byLastModified) {
+                if (byCustomOrder) {
+                    const bool aHas = fa.order > 0.0;
+                    const bool bHas = fb.order > 0.0;
+                    if (aHas != bHas) return aHas;
+                    if (aHas && qAbs(fa.order - fb.order) > 0.0001) {
+                        return reverse ? (fa.order > fb.order) : (fa.order < fb.order);
+                    }
+                } else if (byLastModified) {
                     if (fa.effectiveTime != fb.effectiveTime) {
                         return reverse ? (fa.effectiveTime < fb.effectiveTime)
                                        : (fa.effectiveTime > fb.effectiveTime);
@@ -547,7 +760,10 @@ void SidebarWidget::rebuildNavTree() {
             const auto &fi = allFolders[idx];
             const bool hasKids = !childrenOf.value(fi.id).isEmpty();
             const bool isExp = !m_collapsedFolders.contains(fi.id);
-            addRow("folder", fi.id, fi.title, {}, depth, m_showNoteCounts && fi.count > 0, fi.count, hasKids, isExp, false);
+            auto *row = addRow("folder", fi.id, fi.title, {}, depth, m_showNoteCounts && fi.count > 0, fi.count, hasKids, isExp, false);
+            row->setData(0, RoleEmoji, fi.emoji);
+            row->setData(0, RoleRawIcon, fi.rawIcon);
+            row->setData(0, RoleParentId, idSet.contains(fi.parentId) ? fi.parentId : QString());
             if (hasKids && isExp) {
                 for (int childIdx : childrenOf.value(fi.id)) {
                     emitFolder(childIdx, depth + 1);
@@ -669,6 +885,13 @@ void SidebarWidget::onTreeContextMenu(const QPoint &pos) {
             setFolderSort(QStringLiteral("last_note_updated_time"), m_folderSortReverse);
             emit folderSortChanged(m_folderSortField, m_folderSortReverse);
         });
+        QAction *byCustom = menu.addAction(L("自定义顺序（可拖拽排序）", "Custom order (drag to reorder)"));
+        byCustom->setCheckable(true);
+        byCustom->setChecked(m_folderSortField == QStringLiteral("order"));
+        connect(byCustom, &QAction::triggered, this, [this]() {
+            setFolderSort(QStringLiteral("order"), m_folderSortReverse);
+            emit folderSortChanged(m_folderSortField, m_folderSortReverse);
+        });
         menu.addSeparator();
         QAction *revAct = menu.addAction(L("反向排序", "Reverse sort order"));
         revAct->setCheckable(true);
@@ -699,6 +922,15 @@ void SidebarWidget::onTreeContextMenu(const QPoint &pos) {
         menu.addAction(L("重命名笔记本", "Rename"), [this, id, title]() {
             emit renameFolderRequested(id, title);
         });
+        const QString rawIcon = item->data(0, RoleRawIcon).toString();
+        menu.addAction(L("设置图标…", "Edit icon…"), [this, id, rawIcon]() {
+            emit editFolderIconRequested(id, rawIcon);
+        });
+        if (!item->data(0, RoleParentId).toString().isEmpty()) {
+            menu.addAction(L("移至顶层", "Move to top level"), [this, id]() {
+                emit moveFolderRequested(id, QString());
+            });
+        }
         menu.addAction(L("导出笔记本…", "Export notebook…"), [this, id, title]() {
             emit exportFolderRequested(id, title);
         });

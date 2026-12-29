@@ -1,8 +1,10 @@
 #pragma once
 
 #include <QDialog>
+#include <QLabel>
 #include <QListWidget>
-#include <QPlainTextEdit>
+#include <QPushButton>
+#include <QTextBrowser>
 
 class JotClient;
 
@@ -17,9 +19,17 @@ signals:
 private:
     void reload();
     void showSelectedRevision();
+    QString buildDiffHtml(const QString &oldText, const QString &newText) const;
 
     JotClient *m_client = nullptr;
     QString m_noteId;
+    QString m_currentTitle;
+    QString m_currentBody;
+    bool m_diffMode = true;
+
     QListWidget *m_list = nullptr;
-    QPlainTextEdit *m_preview = nullptr;
+    QPushButton *m_diffBtn = nullptr;
+    QPushButton *m_rawBtn = nullptr;
+    QLabel *m_legendLabel = nullptr;
+    QTextBrowser *m_preview = nullptr;
 };

@@ -11,15 +11,20 @@
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QImageReader>
 #include <QInputDialog>
 #include <QJsonDocument>
+#include <QKeyEvent>
+#include <QListWidget>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QPageSize>
 #include <QPainter>
+#include <QPixmapCache>
+#include <QPlainTextEdit>
 #include <QPrintDialog>
 #include <QPrinter>
 #include <QPushButton>
@@ -34,9 +39,15 @@
 #include <QToolButton>
 #include <QVBoxLayout>
 
+#ifdef Q_OS_WIN
+#include <malloc.h>
+#include <windows.h>
+#endif
+
 #include "core/DateFormatter.h"
 #include "core/I18n.h"
 #include "core/IconProvider.h"
+#include "core/JoplinSort.h"
 #include "core/JotClient.h"
 #include "dialogs/AttachmentsDialog.h"
 #include "dialogs/GotoAnythingDialog.h"
@@ -50,6 +61,7 @@
 #include "platform/TrayAndHotkey.h"
 #include "widgets/EditorToolbar.h"
 #include "widgets/FindReplaceBar.h"
+#include "widgets/JotTextDocument.h"
 #include "widgets/MarkdownCodeEditor.h"
 #include "widgets/MarkdownHighlighter.h"
 #include "widgets/MarkdownPreview.h"
@@ -82,6 +94,11 @@ MainWindow::MainWindow(JotClient *client, QWidget *parent)
     m_alarmTimer->setInterval(30000);
     connect(m_alarmTimer, &QTimer::timeout, this, &MainWindow::checkDueTodoAlarms);
     m_alarmTimer->start();
+
+    m_memTrimTimer = new QTimer(this);
+    m_memTrimTimer->setSingleShot(true);
+    m_memTrimTimer->setInterval(45000);
+    connect(m_memTrimTimer, &QTimer::timeout, this, [this]() { trimMemory(false); });
 
     // Load initial settings before building UI
     const JotResult sRes = m_client->call(QStringLiteral("get_settings"));
@@ -167,10 +184,29 @@ void MainWindow::closeEvent(QCloseEvent *event) {
     saveWindowLayout();
     if (!m_forceQuit && m_settings.value(QStringLiteral("show_tray_icon")).toBool(false) && m_tray->isTrayVisible()) {
         hide();
+        trimMemory(true);
         event->ignore();
         return;
     }
     QMainWindow::closeEvent(event);
+}
+
+void MainWindow::changeEvent(QEvent *event) {
+    QMainWindow::changeEvent(event);
+    if (event && event->type() == QEvent::WindowStateChange && isMinimized()) {
+        trimMemory(true);
+    }
+}
+
+void MainWindow::trimMemory(bool aggressive) {
+    JotTextDocument::trimProcessImageCache(aggressive);
+    QPixmapCache::clear();
+#ifdef Q_OS_WIN
+    if (aggressive) {
+        _heapmin();
+        SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1), static_cast<SIZE_T>(-1));
+    }
+#endif
 }
 
 void MainWindow::buildUi() {
@@ -188,10 +224,14 @@ void MainWindow::buildUi() {
         m_searchQuery.clear();
         m_pendingRestoreNoteId.clear();
         loadCurrentNoteList(changed);
+        updateHeaderNotebookButton();
         if (changed) saveWindowLayout();
     });
     connect(m_sidebar, &SidebarWidget::createFolderRequested, this, &MainWindow::handleNewFolder);
     connect(m_sidebar, &SidebarWidget::renameFolderRequested, this, &MainWindow::handleRenameFolder);
+    connect(m_sidebar, &SidebarWidget::editFolderIconRequested, this, &MainWindow::handleEditFolderIcon);
+    connect(m_sidebar, &SidebarWidget::moveFolderRequested, this, &MainWindow::handleMoveFolder);
+    connect(m_sidebar, &SidebarWidget::foldersReordered, this, &MainWindow::handleReorderFolders);
     connect(m_sidebar, &SidebarWidget::deleteFolderRequested, this, &MainWindow::handleDeleteFolder);
     connect(m_sidebar, &SidebarWidget::exportFolderRequested, this, [this](const QString &fid, const QString &) {
         handleExportAll(QStringLiteral("jex"), fid);
@@ -208,6 +248,7 @@ void MainWindow::buildUi() {
         m_folderSortReverse = reverse;
         if (m_folderSortTitleAct) m_folderSortTitleAct->setChecked(field == QStringLiteral("title"));
         if (m_folderSortModAct) m_folderSortModAct->setChecked(field == QStringLiteral("last_note_updated_time"));
+        if (m_folderSortOrderAct) m_folderSortOrderAct->setChecked(field == QStringLiteral("order"));
         if (m_folderSortReverseAct) m_folderSortReverseAct->setChecked(reverse);
         saveWindowLayout();
     });
@@ -219,10 +260,22 @@ void MainWindow::buildUi() {
     connect(m_noteList, &NoteListWidget::noteSelected, this, [this](const QString &id) {
         selectNote(id, true);
     });
+    connect(m_noteList, &NoteListWidget::selectionIdsChanged, this, &MainWindow::updateBatchPaneState);
     connect(m_noteList, &NoteListWidget::todoToggled, this, &MainWindow::handleToggleTodo);
     connect(m_noteList, &NoteListWidget::searchChanged, this, [this](const QString &q) {
         m_searchQuery = q.trimmed();
+        if (m_searchQuery.isEmpty()) {
+            m_searchHighlightTerms.clear();
+            applySearchHighlightToEditors(false);
+            updateHeaderNotebookButton();
+        }
         m_searchTimer->start();
+    });
+    connect(m_noteList, &NoteListWidget::searchHelpRequested, this, [this]() {
+        InfoDialog::showSearchHelp(this, [this](const QString &syntax) {
+            if (!m_noteList->isVisible()) m_noteList->setVisible(true);
+            m_noteList->insertSearchTemplate(syntax);
+        });
     });
     connect(m_noteList, &NoteListWidget::sortChanged, this, [this](const QString &field, bool asc) {
         m_sortField = field;
@@ -230,15 +283,18 @@ void MainWindow::buildUi() {
         if (m_noteSortUpdatedAct) m_noteSortUpdatedAct->setChecked(field == QStringLiteral("updated_at"));
         if (m_noteSortCreatedAct) m_noteSortCreatedAct->setChecked(field == QStringLiteral("created_at"));
         if (m_noteSortTitleAct) m_noteSortTitleAct->setChecked(field == QStringLiteral("title"));
+        if (m_noteSortOrderAct) m_noteSortOrderAct->setChecked(field == QStringLiteral("order"));
         if (m_noteSortReverseAct) m_noteSortReverseAct->setChecked(!asc);
         saveWindowLayout();
         loadCurrentNoteList();
     });
+    connect(m_noteList, &NoteListWidget::notesReordered, this, &MainWindow::handleReorderNotes);
     connect(m_noteList, &NoteListWidget::emptyTrashRequested, this, &MainWindow::handleEmptyTrash);
     connect(m_noteList, &NoteListWidget::noteContextMenuRequested, this, &MainWindow::handleNoteContextMenu);
 
-    // 3. Editor Pane
-    auto *editorPane = new QWidget(m_mainSplitter);
+    // 3. Right Pane Stack (index 0 = Single Note Editor, index 1 = Multi-Select Batch Action Panel)
+    m_rightPaneStack = new QStackedWidget(m_mainSplitter);
+    auto *editorPane = new QWidget(m_rightPaneStack);
     auto *edLayout = new QVBoxLayout(editorPane);
     edLayout->setContentsMargins(0, 0, 0, 0);
     edLayout->setSpacing(0);
@@ -317,7 +373,29 @@ void MainWindow::buildUi() {
         return b;
     };
 
+    m_hdrNotebookBtn = new QPushButton(headerBar);
+    m_hdrNotebookBtn->setObjectName(QStringLiteral("HeaderNotebookBtn"));
+    m_hdrNotebookBtn->setIconSize(QSize(12, 12));
+    m_hdrNotebookBtn->setCursor(Qt::PointingHandCursor);
+    m_hdrNotebookBtn->setVisible(false);
+    connect(m_hdrNotebookBtn, &QPushButton::clicked, this, [this]() {
+        if (m_activeNoteId.isEmpty()) return;
+        QMenu menu(this);
+        const QString fid = m_activeNote.value(QStringLiteral("parent_id")).toString();
+        const QString path = buildFolderDisplayPath(fid);
+        if (!fid.isEmpty()) {
+            menu.addAction(L("在「%1」中显示", "Reveal in \"%1\"").arg(path), [this]() {
+                handleRevealInNotebook(m_activeNoteId);
+            });
+        }
+        menu.addAction(L("移动到其他笔记本…", "Move to another notebook…"), [this]() {
+            promptMoveNotesToFolder({m_activeNoteId});
+        });
+        menu.exec(m_hdrNotebookBtn->mapToGlobal(QPoint(0, m_hdrNotebookBtn->height() + 2)));
+    });
+
     hdrLayout->addWidget(m_titleEdit, 1);
+    hdrLayout->addWidget(m_hdrNotebookBtn);
     hdrLayout->addWidget(m_updatedLabel);
     m_hdrAlarmBtn = addHdrBtn(L("设置待办提醒", "Set to-do alarm"), [this]() {
         if (!m_activeNoteId.isEmpty()) handleSetTodoAlarm(m_activeNoteId);
@@ -406,6 +484,10 @@ void MainWindow::buildUi() {
     });
     connect(m_codeEditor, &MarkdownCodeEditor::imagePasted, this, &MainWindow::handleAttachImage);
     connect(m_codeEditor, &MarkdownCodeEditor::filesDropped, this, &MainWindow::handleAttachFiles);
+    connect(m_codeEditor, &MarkdownCodeEditor::internalLinkClicked, this, &MainWindow::handleInternalLink);
+    connect(m_codeEditor, &MarkdownCodeEditor::externalUrlClicked, this, [this](const QString &url) {
+        m_client->call(QStringLiteral("open_external_url"), {{QStringLiteral("url"), url}});
+    });
 
     connect(m_preview, &MarkdownPreview::internalLinkClicked, this, &MainWindow::handleInternalLink);
     connect(m_preview, &MarkdownPreview::taskCheckboxToggled, this, &MainWindow::handlePreviewCheckboxToggle);
@@ -424,6 +506,10 @@ void MainWindow::buildUi() {
     });
     connect(m_wysiwyg, &WysiwygEditor::imagePasted, this, &MainWindow::handleAttachImage);
     connect(m_wysiwyg, &WysiwygEditor::filesDropped, this, &MainWindow::handleAttachFiles);
+    connect(m_wysiwyg, &WysiwygEditor::internalLinkClicked, this, &MainWindow::handleInternalLink);
+    connect(m_wysiwyg, &WysiwygEditor::externalUrlClicked, this, [this](const QString &url) {
+        m_client->call(QStringLiteral("open_external_url"), {{QStringLiteral("url"), url}});
+    });
 
     m_editorStack->addWidget(m_mdSplit);
     m_editorStack->addWidget(m_wysiwyg);
@@ -444,6 +530,7 @@ void MainWindow::buildUi() {
             if (allT.ok) {
                 m_tags = allT.value.toArray();
                 m_sidebar->setTags(m_tags);
+                syncSearchContext();
             }
         }
     });
@@ -460,14 +547,20 @@ void MainWindow::buildUi() {
             if (allT.ok) {
                 m_tags = allT.value.toArray();
                 m_sidebar->setTags(m_tags);
+                syncSearchContext();
             }
         }
     });
     edLayout->addWidget(m_tagStatusBar);
 
+    m_batchPane = buildBatchActionPane(m_rightPaneStack);
+    m_rightPaneStack->addWidget(editorPane);
+    m_rightPaneStack->addWidget(m_batchPane);
+    m_rightPaneStack->setCurrentIndex(0);
+
     m_mainSplitter->addWidget(m_sidebar);
     m_mainSplitter->addWidget(m_noteList);
-    m_mainSplitter->addWidget(editorPane);
+    m_mainSplitter->addWidget(m_rightPaneStack);
     m_mainSplitter->setSizes({210, 230, 840});
 
     // Alt+Left / Alt+Right navigation shortcuts
@@ -490,6 +583,16 @@ void MainWindow::buildMenus() {
     reg(fileMenu, "newNote", L("新建笔记", "New Note"), [this]() { handleNewNote(); });
     reg(fileMenu, "newTodo", L("新建待办", "New To-Do"), [this]() { handleNewTodo(); });
     reg(fileMenu, "newNotebook", L("新建笔记本", "New Notebook"), [this]() { handleNewFolder(); });
+
+    QMenu *tplMenu = fileMenu->addMenu(L("模板", "Templates"));
+    tplMenu->addAction(L("从模板新建笔记…", "Create Note from Template…"), [this]() { handleNewFromTemplate(false); });
+    tplMenu->addAction(L("从模板新建待办…", "Create To-Do from Template…"), [this]() { handleNewFromTemplate(true); });
+    tplMenu->addSeparator();
+    tplMenu->addAction(L("将当前笔记保存为模板…", "Save Current Note as Template…"), [this]() { handleSaveNoteAsTemplate(); });
+    tplMenu->addAction(L("管理模板…", "Manage Templates…"), [this]() { handleManageTemplates(); });
+    tplMenu->addAction(L("打开模板文件夹", "Open Templates Directory"), [this]() {
+        m_client->call(QStringLiteral("open_templates_dir"));
+    });
     fileMenu->addSeparator();
 
     QMenu *importMenu = fileMenu->addMenu(L("导入", "Import"));
@@ -618,7 +721,8 @@ void MainWindow::buildMenus() {
     m_noteSortUpdatedAct = sortNotesMenu->addAction(L("更新时间", "Updated date"));
     m_noteSortCreatedAct = sortNotesMenu->addAction(L("创建时间", "Created date"));
     m_noteSortTitleAct = sortNotesMenu->addAction(L("标题", "Title"));
-    for (QAction *a : {m_noteSortUpdatedAct, m_noteSortCreatedAct, m_noteSortTitleAct}) {
+    m_noteSortOrderAct = sortNotesMenu->addAction(L("自定义顺序（拖拽排序）", "Custom order"));
+    for (QAction *a : {m_noteSortUpdatedAct, m_noteSortCreatedAct, m_noteSortTitleAct, m_noteSortOrderAct}) {
         a->setCheckable(true);
         noteSortGroup->addAction(a);
     }
@@ -663,6 +767,7 @@ void MainWindow::buildMenus() {
         if (m_noteSortUpdatedAct) m_noteSortUpdatedAct->setChecked(m_sortField == QStringLiteral("updated_at"));
         if (m_noteSortCreatedAct) m_noteSortCreatedAct->setChecked(m_sortField == QStringLiteral("created_at"));
         if (m_noteSortTitleAct) m_noteSortTitleAct->setChecked(m_sortField == QStringLiteral("title"));
+        if (m_noteSortOrderAct) m_noteSortOrderAct->setChecked(m_sortField == QStringLiteral("order"));
         if (m_noteSortReverseAct) m_noteSortReverseAct->setChecked(!m_sortAsc);
         saveWindowLayout();
         loadCurrentNoteList();
@@ -670,13 +775,15 @@ void MainWindow::buildMenus() {
     connect(m_noteSortUpdatedAct, &QAction::triggered, this, [applyNoteSort, this]() { applyNoteSort(QStringLiteral("updated_at"), m_sortAsc); });
     connect(m_noteSortCreatedAct, &QAction::triggered, this, [applyNoteSort, this]() { applyNoteSort(QStringLiteral("created_at"), m_sortAsc); });
     connect(m_noteSortTitleAct, &QAction::triggered, this, [applyNoteSort, this]() { applyNoteSort(QStringLiteral("title"), m_sortAsc); });
+    connect(m_noteSortOrderAct, &QAction::triggered, this, [applyNoteSort]() { applyNoteSort(QStringLiteral("order"), true); });
     connect(m_noteSortReverseAct, &QAction::triggered, this, [applyNoteSort, this]() { applyNoteSort(m_sortField, !m_sortAsc); });
 
     QMenu *sortFoldersMenu = viewMenu->addMenu(L("排序笔记本方式", "Sort notebooks by"));
     auto *folderSortGroup = new QActionGroup(this);
     m_folderSortTitleAct = sortFoldersMenu->addAction(L("标题", "Title"));
     m_folderSortModAct = sortFoldersMenu->addAction(L("最后修改时间", "Last modified"));
-    for (QAction *a : {m_folderSortTitleAct, m_folderSortModAct}) {
+    m_folderSortOrderAct = sortFoldersMenu->addAction(L("自定义顺序（拖拽排序）", "Custom order"));
+    for (QAction *a : {m_folderSortTitleAct, m_folderSortModAct, m_folderSortOrderAct}) {
         a->setCheckable(true);
         folderSortGroup->addAction(a);
     }
@@ -690,11 +797,13 @@ void MainWindow::buildMenus() {
         m_sidebar->setFolderSort(m_folderSortField, m_folderSortReverse);
         if (m_folderSortTitleAct) m_folderSortTitleAct->setChecked(m_folderSortField == QStringLiteral("title"));
         if (m_folderSortModAct) m_folderSortModAct->setChecked(m_folderSortField == QStringLiteral("last_note_updated_time"));
+        if (m_folderSortOrderAct) m_folderSortOrderAct->setChecked(m_folderSortField == QStringLiteral("order"));
         if (m_folderSortReverseAct) m_folderSortReverseAct->setChecked(m_folderSortReverse);
         saveWindowLayout();
     };
     connect(m_folderSortTitleAct, &QAction::triggered, this, [applyFolderSort, this]() { applyFolderSort(QStringLiteral("title"), m_folderSortReverse); });
     connect(m_folderSortModAct, &QAction::triggered, this, [applyFolderSort, this]() { applyFolderSort(QStringLiteral("last_note_updated_time"), m_folderSortReverse); });
+    connect(m_folderSortOrderAct, &QAction::triggered, this, [applyFolderSort, this]() { applyFolderSort(QStringLiteral("order"), m_folderSortReverse); });
     connect(m_folderSortReverseAct, &QAction::triggered, this, [applyFolderSort, this]() { applyFolderSort(m_folderSortField, !m_folderSortReverse); });
 
     viewMenu->addSeparator();
@@ -744,6 +853,19 @@ void MainWindow::buildMenus() {
     notebookMenu->addAction(L("重命名当前笔记本…", "Rename Current Notebook…"), [this]() {
         if (m_filter.kind == SidebarFilter::Folder && !m_filter.id.isEmpty()) {
             handleRenameFolder(m_filter.id, m_filter.label);
+        }
+    });
+    notebookMenu->addAction(L("设置当前笔记本图标…", "Edit Current Notebook Icon…"), [this]() {
+        if (m_filter.kind == SidebarFilter::Folder && !m_filter.id.isEmpty()) {
+            QString curIcon;
+            for (const QJsonValue &v : m_folders) {
+                const QJsonObject f = v.toObject();
+                if (f.value(QStringLiteral("id")).toString() == m_filter.id) {
+                    curIcon = f.value(QStringLiteral("icon")).toString();
+                    break;
+                }
+            }
+            handleEditFolderIcon(m_filter.id, curIcon);
         }
     });
     notebookMenu->addAction(L("删除当前笔记本…", "Delete Current Notebook…"), [this]() {
@@ -812,7 +934,15 @@ void MainWindow::buildMenus() {
 
     // 6. Help
     QMenu *helpMenu = menuBar()->addMenu(L("帮助", "&Help"));
+    helpMenu->addAction(L("搜索语法说明…", "Search Syntax Guide…"), [this]() {
+        InfoDialog::showSearchHelp(this, [this](const QString &syntax) {
+            if (!m_noteList->isVisible()) m_noteList->setVisible(true);
+            m_noteList->insertSearchTemplate(syntax);
+        });
+    });
     helpMenu->addAction(L("键盘快捷键", "Keyboard Shortcuts"), [this]() { InfoDialog::showShortcuts(m_keymap, this); });
+    helpMenu->addSeparator();
+    helpMenu->addAction(L("检查更新…", "Check for Updates…"), [this]() { handleCheckForUpdates(); });
     helpMenu->addAction(L("关于 JotLite", "About JotLite"), [this]() { InfoDialog::showAbout(this); });
 }
 
@@ -878,6 +1008,7 @@ void MainWindow::applySettings(const QJsonObject &settings) {
     if (m_noteSortUpdatedAct) m_noteSortUpdatedAct->setChecked(m_sortField == QStringLiteral("updated_at"));
     if (m_noteSortCreatedAct) m_noteSortCreatedAct->setChecked(m_sortField == QStringLiteral("created_at"));
     if (m_noteSortTitleAct) m_noteSortTitleAct->setChecked(m_sortField == QStringLiteral("title"));
+    if (m_noteSortOrderAct) m_noteSortOrderAct->setChecked(m_sortField == QStringLiteral("order"));
     if (m_noteSortReverseAct) m_noteSortReverseAct->setChecked(!m_sortAsc);
 
     const QString defMode = settings.value(QStringLiteral("default_editor_mode")).toString(QStringLiteral("split"));
@@ -938,6 +1069,8 @@ void MainWindow::refreshHeaderIcons() {
     if (m_hdrShareBtn) m_hdrShareBtn->setIcon(IconProvider::icon(QStringLiteral("share"), ic, 14));
     if (m_hdrInfoBtn) m_hdrInfoBtn->setIcon(IconProvider::icon(QStringLiteral("info"), ic, 14));
     if (m_hdrDeleteBtn) m_hdrDeleteBtn->setIcon(IconProvider::icon(QStringLiteral("trash"), ic, 14));
+    if (m_hdrNotebookBtn) m_hdrNotebookBtn->setIcon(IconProvider::icon(QStringLiteral("folder"), ic, 12));
+    updateHeaderNotebookButton();
 }
 
 void MainWindow::applyShortcuts() {
@@ -961,6 +1094,7 @@ void MainWindow::restoreWindowLayout() {
         if (m_noteSortUpdatedAct) m_noteSortUpdatedAct->setChecked(m_sortField == QStringLiteral("updated_at"));
         if (m_noteSortCreatedAct) m_noteSortCreatedAct->setChecked(m_sortField == QStringLiteral("created_at"));
         if (m_noteSortTitleAct) m_noteSortTitleAct->setChecked(m_sortField == QStringLiteral("title"));
+        if (m_noteSortOrderAct) m_noteSortOrderAct->setChecked(m_sortField == QStringLiteral("order"));
         if (m_noteSortReverseAct) m_noteSortReverseAct->setChecked(!m_sortAsc);
     }
     m_uncompletedTodosOnTop = qs.value(QStringLiteral("uncompletedTodosOnTop"), true).toBool();
@@ -971,6 +1105,7 @@ void MainWindow::restoreWindowLayout() {
     m_sidebar->setFolderSort(m_folderSortField, m_folderSortReverse);
     if (m_folderSortTitleAct) m_folderSortTitleAct->setChecked(m_folderSortField == QStringLiteral("title"));
     if (m_folderSortModAct) m_folderSortModAct->setChecked(m_folderSortField == QStringLiteral("last_note_updated_time"));
+    if (m_folderSortOrderAct) m_folderSortOrderAct->setChecked(m_folderSortField == QStringLiteral("order"));
     if (m_folderSortReverseAct) m_folderSortReverseAct->setChecked(m_folderSortReverse);
 
     // Load last session filter & active note ID (validated against live DB in restoreLastSession())
@@ -1013,12 +1148,8 @@ void MainWindow::restoreLastSession() {
     if (tRes.ok) {
         m_tags = tRes.value.toArray();
         m_sidebar->setTags(m_tags);
-        QStringList tagNames;
-        for (const QJsonValue &v : m_tags) {
-            tagNames.append(v.toObject().value(QStringLiteral("title")).toString());
-        }
-        m_tagStatusBar->setAllTagSuggestions(tagNames);
     }
+    syncSearchContext();
 
     int allCount = 0;
     for (const QJsonValue &v : m_folders) {
@@ -1073,12 +1204,8 @@ void MainWindow::refreshAll(bool keepSelection) {
     if (tRes.ok) {
         m_tags = tRes.value.toArray();
         m_sidebar->setTags(m_tags);
-        QStringList tagNames;
-        for (const QJsonValue &v : m_tags) {
-            tagNames.append(v.toObject().value(QStringLiteral("title")).toString());
-        }
-        m_tagStatusBar->setAllTagSuggestions(tagNames);
     }
+    syncSearchContext();
 
     int allCount = 0;
     for (const QJsonValue &v : m_folders) {
@@ -1099,7 +1226,27 @@ void MainWindow::refreshAll(bool keepSelection) {
 void MainWindow::loadCurrentNoteList(bool selectFirstOnSwitch) {
     if (!m_searchQuery.isEmpty()) {
         const JotResult r = m_client->call(QStringLiteral("search"), {{QStringLiteral("query"), m_searchQuery}});
-        if (r.ok) m_noteList->setNotes(r.value.toArray(), false, true);
+        if (r.ok) {
+            const QJsonArray hits = r.value.toArray();
+            QStringList terms;
+            if (!hits.isEmpty()) {
+                const QJsonArray ht = hits.first().toObject().value(QStringLiteral("highlight_terms")).toArray();
+                for (const QJsonValue &tv : ht) {
+                    const QString t = tv.toString().trimmed();
+                    if (!t.isEmpty() && !terms.contains(t, Qt::CaseInsensitive)) terms.append(t);
+                }
+            }
+            m_searchHighlightTerms = terms;
+            m_noteList->setNotes(hits, false, true);
+            updateHeaderNotebookButton();
+            applySearchHighlightToEditors(true);
+            if (!hits.isEmpty()) {
+                const QString firstId = m_noteList->firstNoteId();
+                if (!firstId.isEmpty() && !m_noteList->containsNoteId(m_activeNoteId)) {
+                    selectNote(firstId, false);
+                }
+            }
+        }
         return;
     }
 
@@ -1110,6 +1257,8 @@ void MainWindow::loadCurrentNoteList(bool selectFirstOnSwitch) {
         sortKey = m_sortAsc ? QStringLiteral("created_asc") : QStringLiteral("created_desc");
     } else if (m_sortField == QStringLiteral("title")) {
         sortKey = m_sortAsc ? QStringLiteral("title_asc") : QStringLiteral("title_desc");
+    } else if (m_sortField == QStringLiteral("order")) {
+        sortKey = m_sortAsc ? QStringLiteral("order_asc") : QStringLiteral("order_desc");
     }
 
     JotResult r;
@@ -1188,7 +1337,9 @@ void MainWindow::selectNote(const QString &noteId, bool recordHistory) {
 
     m_titleEdit->setText(m_activeNote.value(QStringLiteral("title")).toString());
     m_updatedLabel->setText(DateFormatter::formatDateTime(
-        m_activeNote.value(QStringLiteral("updated_time")).toInteger(),
+        m_activeNote.value(QStringLiteral("user_updated_time")).toInteger(
+            m_activeNote.value(QStringLiteral("updated_time")).toInteger()
+        ),
         m_settings.value(QStringLiteral("date_format")).toString(QStringLiteral("YYYY/MM/DD")),
         m_settings.value(QStringLiteral("time_format")).toString(QStringLiteral("HH:mm"))
     ));
@@ -1197,10 +1348,17 @@ void MainWindow::selectNote(const QString &noteId, bool recordHistory) {
 
     m_codeEditor->setMarkdownQuietly(m_currentMarkdown);
     if (m_layout == LayoutWysiwyg) {
+        m_preview->releaseDocument();
         m_wysiwyg->loadFromMarkdown(m_currentMarkdown);
+    } else if (m_layout == LayoutEditOnly) {
+        m_preview->releaseDocument();
+        m_wysiwyg->releaseDocument();
     } else {
+        m_wysiwyg->releaseDocument();
         updatePreviewNow(true);
     }
+    if (m_memTrimTimer) m_memTrimTimer->start();
+    applySearchHighlightToEditors(!m_searchHighlightTerms.isEmpty());
 
     m_tagStatusBar->setTextStats(m_currentMarkdown);
     m_tagStatusBar->setSaveState({});
@@ -1244,6 +1402,7 @@ void MainWindow::clearEditor() {
     m_dirty = false;
     m_conflictBanner->setVisible(false);
     m_titleEdit->clear();
+    if (m_hdrNotebookBtn) m_hdrNotebookBtn->setVisible(false);
     m_updatedLabel->clear();
     m_codeEditor->setMarkdownQuietly({});
     m_preview->setRenderedHtml({});
@@ -1516,12 +1675,18 @@ void MainWindow::setEditorLayout(EditorLayout layout) {
         m_wysiwyg->loadFromMarkdown(m_currentMarkdown);
         m_toolbar->setWysiwygMode(true);
     } else {
+        m_wysiwyg->releaseDocument();
         m_editorStack->setCurrentIndex(0);
         m_codeEditor->setVisible(layout != LayoutPreviewOnly);
         m_preview->setVisible(layout != LayoutEditOnly);
         m_toolbar->setWysiwygMode(false);
-        updatePreviewNow(true);
+        if (layout == LayoutEditOnly) {
+            m_preview->releaseDocument();
+        } else {
+            updatePreviewNow(true);
+        }
     }
+    if (m_memTrimTimer) m_memTrimTimer->start();
 
     if (m_layoutSplitAct) m_layoutSplitAct->setChecked(layout == LayoutSplit);
     if (m_layoutEditAct) m_layoutEditAct->setChecked(layout == LayoutEditOnly);
@@ -1975,24 +2140,69 @@ void MainWindow::handleMoveNotesToFolder(const QStringList &noteIds, const QStri
 
 void MainWindow::promptMoveNotesToFolder(const QStringList &noteIds) {
     if (noteIds.isEmpty() || m_folders.isEmpty()) return;
-    QStringList names;
-    QStringList ids;
+
+    struct FolderEntry {
+        QString id;
+        QString path;
+        int count;
+    };
+    QList<FolderEntry> entries;
+    entries.reserve(m_folders.size());
     for (const QJsonValue &v : m_folders) {
         const QJsonObject f = v.toObject();
-        names << f.value(QStringLiteral("title")).toString();
-        ids << f.value(QStringLiteral("id")).toString();
+        const QString fid = f.value(QStringLiteral("id")).toString();
+        if (fid.isEmpty()) continue;
+        QString path = buildFolderDisplayPath(fid);
+        if (path.isEmpty()) path = f.value(QStringLiteral("title")).toString();
+        entries.append({fid, path, f.value(QStringLiteral("note_count")).toInt()});
     }
-    bool ok = false;
-    const QString chosen = QInputDialog::getItem(
-        this,
-        L("移动到笔记本", "Move to Notebook"),
-        L("选择目标笔记本：", "Target notebook:"),
-        names, 0, false, &ok
-    );
-    if (!ok) return;
-    const int idx = names.indexOf(chosen);
-    if (idx >= 0 && idx < ids.size()) {
-        handleMoveNotesToFolder(noteIds, ids.at(idx));
+    const QCollator col = JoplinSort::makeCollator();
+    std::stable_sort(entries.begin(), entries.end(), [&](const FolderEntry &a, const FolderEntry &b) {
+        return JoplinSort::compareNatural(a.path, b.path, col) < 0;
+    });
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(L("移动到笔记本", "Move to Notebook"));
+    dlg.resize(440, 380);
+    auto *lay = new QVBoxLayout(&dlg);
+    lay->setSpacing(8);
+
+    auto *filterEdit = new QLineEdit(&dlg);
+    filterEdit->setPlaceholderText(L("输入关键词筛选笔记本（支持父级 / 子级）…", "Filter notebooks by path…"));
+    filterEdit->setClearButtonEnabled(true);
+    lay->addWidget(filterEdit);
+
+    auto *list = new QListWidget(&dlg);
+    list->setIconSize(QSize(14, 14));
+    const QIcon folderIc = IconProvider::icon(QStringLiteral("folder"), QColor(m_palette.accent), 14);
+    auto populate = [&](const QString &q) {
+        list->clear();
+        const QString low = q.trimmed().toLower();
+        for (const auto &e : entries) {
+            if (!low.isEmpty() && !e.path.toLower().contains(low)) continue;
+            auto *it = new QListWidgetItem(folderIc, QStringLiteral("%1   (%2)").arg(e.path).arg(e.count), list);
+            it->setData(Qt::UserRole, e.id);
+        }
+        if (list->count() > 0) list->setCurrentRow(0);
+    };
+    populate({});
+    connect(filterEdit, &QLineEdit::textChanged, &dlg, populate);
+    connect(filterEdit, &QLineEdit::returnPressed, &dlg, &QDialog::accept);
+    connect(list, &QListWidget::itemDoubleClicked, &dlg, [&dlg](QListWidgetItem *) { dlg.accept(); });
+    lay->addWidget(list, 1);
+
+    auto *btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    btns->button(QDialogButtonBox::Ok)->setText(L("移动", "Move"));
+    btns->button(QDialogButtonBox::Ok)->setProperty("primary", true);
+    btns->button(QDialogButtonBox::Cancel)->setText(L("取消", "Cancel"));
+    connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    lay->addWidget(btns);
+
+    filterEdit->setFocus();
+    if (dlg.exec() != QDialog::Accepted) return;
+    if (auto *cur = list->currentItem()) {
+        handleMoveNotesToFolder(noteIds, cur->data(Qt::UserRole).toString());
     }
 }
 
@@ -2014,15 +2224,84 @@ void MainWindow::handleAddTagToNotes(const QStringList &noteIds, const QString &
 
 void MainWindow::promptAddTagToNotes(const QStringList &noteIds) {
     if (noteIds.isEmpty()) return;
-    bool ok = false;
-    const QString tag = QInputDialog::getText(
-        this,
-        L("批量添加标签", "Add Tag to Notes"),
-        L("标签名称：", "Tag name:"),
-        QLineEdit::Normal, {}, &ok
-    );
-    if (ok && !tag.trimmed().isEmpty()) {
-        handleAddTagToNotes(noteIds, tag.trimmed());
+
+    struct TagEntry {
+        QString title;
+        int count;
+    };
+    QList<TagEntry> tags;
+    tags.reserve(m_tags.size());
+    for (const QJsonValue &v : m_tags) {
+        const QJsonObject t = v.toObject();
+        const QString title = t.value(QStringLiteral("title")).toString().trimmed();
+        if (!title.isEmpty()) {
+            tags.append({title, t.value(QStringLiteral("note_count")).toInt()});
+        }
+    }
+    const QCollator col = JoplinSort::makeCollator();
+    std::stable_sort(tags.begin(), tags.end(), [&](const TagEntry &a, const TagEntry &b) {
+        return JoplinSort::compareNatural(a.title, b.title, col) < 0;
+    });
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(noteIds.size() > 1 ? L("批量添加标签", "Add Tag to Notes") : L("添加标签", "Add Tag"));
+    dlg.resize(400, 360);
+    auto *lay = new QVBoxLayout(&dlg);
+    lay->setSpacing(8);
+
+    auto *input = new QLineEdit(&dlg);
+    input->setPlaceholderText(L("输入已有标签筛选，或直接输入新标签名回车…", "Filter existing tags or type a new tag name…"));
+    input->setClearButtonEnabled(true);
+    lay->addWidget(input);
+
+    auto *list = new QListWidget(&dlg);
+    list->setIconSize(QSize(13, 13));
+    const QIcon tagIc = IconProvider::icon(QStringLiteral("tag"), QColor(m_palette.accent), 13);
+    auto populate = [&](const QString &q) {
+        list->clear();
+        const QString trimmed = q.trimmed();
+        const QString low = trimmed.toLower();
+        bool exactExists = false;
+        for (const auto &t : tags) {
+            if (t.title.compare(trimmed, Qt::CaseInsensitive) == 0) exactExists = true;
+            if (!low.isEmpty() && !t.title.toLower().contains(low)) continue;
+            auto *it = new QListWidgetItem(tagIc, QStringLiteral("#%1   (%2)").arg(t.title).arg(t.count), list);
+            it->setData(Qt::UserRole, t.title);
+        }
+        if (!trimmed.isEmpty() && !exactExists) {
+            auto *newIt = new QListWidgetItem(
+                IconProvider::icon(QStringLiteral("plus"), QColor(m_palette.accent), 13),
+                L("新建并添加标签「%1」", "Create & add tag \"%1\"").arg(trimmed)
+            );
+            newIt->setData(Qt::UserRole, trimmed);
+            list->insertItem(0, newIt);
+        }
+        if (list->count() > 0) list->setCurrentRow(0);
+    };
+    populate({});
+    connect(input, &QLineEdit::textChanged, &dlg, populate);
+    connect(input, &QLineEdit::returnPressed, &dlg, &QDialog::accept);
+    connect(list, &QListWidget::itemDoubleClicked, &dlg, [&dlg](QListWidgetItem *) { dlg.accept(); });
+    lay->addWidget(list, 1);
+
+    auto *btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    btns->button(QDialogButtonBox::Ok)->setText(L("添加", "Add"));
+    btns->button(QDialogButtonBox::Ok)->setProperty("primary", true);
+    btns->button(QDialogButtonBox::Cancel)->setText(L("取消", "Cancel"));
+    connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    lay->addWidget(btns);
+
+    input->setFocus();
+    if (dlg.exec() != QDialog::Accepted) return;
+    QString chosen;
+    if (auto *cur = list->currentItem()) {
+        chosen = cur->data(Qt::UserRole).toString().trimmed();
+    } else {
+        chosen = input->text().trimmed();
+    }
+    if (!chosen.isEmpty()) {
+        handleAddTagToNotes(noteIds, chosen);
     }
 }
 
@@ -2033,17 +2312,9 @@ void MainWindow::handleExportNotesBatch(const QStringList &noteIds) {
     flushPendingSave();
     int exported = 0;
     for (const QString &nid : noteIds) {
-        const JotResult gr = m_client->call(QStringLiteral("get_note"), {{QStringLiteral("id"), nid}});
-        QString base = gr.ok ? gr.value.toObject().value(QStringLiteral("title")).toString().trimmed() : nid.left(8);
-        if (base.isEmpty()) base = nid.left(8);
-        base.replace(QRegularExpression(QStringLiteral("[\\\\/:*?\"<>|]")), QStringLiteral("_"));
-        QString outPath = QDir(dir).filePath(base + QStringLiteral(".md"));
-        if (QFile::exists(outPath)) {
-            outPath = QDir(dir).filePath(base + QStringLiteral("_") + nid.left(6) + QStringLiteral(".md"));
-        }
         const JotResult er = m_client->call(QStringLiteral("export_note_md_cmd"), {
             {QStringLiteral("note_id"), nid},
-            {QStringLiteral("output_path"), outPath},
+            {QStringLiteral("output_dir"), dir},
         });
         if (er.ok) ++exported;
     }
@@ -2217,6 +2488,24 @@ void MainWindow::handleOpenInNewWindow(const QString &noteId) {
             selectNote(id, false);
         }
     });
+    connect(nw, &NoteWindow::openNoteRequested, this, [this](const QString &targetNoteId) {
+        showNormal();
+        raise();
+        activateWindow();
+        selectNote(targetNoteId, true);
+    });
+    connect(nw, &NoteWindow::tagsChanged, this, [this](const QString &changedNoteId) {
+        const JotResult allT = m_client->call(QStringLiteral("list_tags"));
+        if (allT.ok) {
+            m_tags = allT.value.toArray();
+            m_sidebar->setTags(m_tags);
+            syncSearchContext();
+        }
+        if (changedNoteId == m_activeNoteId) {
+            const JotResult nt = m_client->call(QStringLiteral("get_note_tags"), {{QStringLiteral("note_id"), m_activeNoteId}});
+            if (nt.ok) m_tagStatusBar->setNoteTags(nt.value.toArray());
+        }
+    });
     nw->show();
 }
 
@@ -2229,39 +2518,114 @@ void MainWindow::handleCopyMarkdownLink(const QString &noteId, const QString &ti
 void MainWindow::handleLinkToNote() {
     if (m_activeNoteId.isEmpty()) return;
     const JotResult r = m_client->call(QStringLiteral("list_notes"), {
-        {QStringLiteral("include_deleted"), false},
-        {QStringLiteral("limit"), 500},
+        {QStringLiteral("sort"), QStringLiteral("updated_desc")},
+        {QStringLiteral("limit"), 50000},
     });
     if (!r.ok) return;
     const QJsonArray arr = r.value.toArray();
-    QStringList items;
-    QList<QPair<QString, QString>> targets;
+
+    struct NoteTarget {
+        QString id;
+        QString title;
+        QString nbPath;
+        bool isTodo;
+    };
+    QList<NoteTarget> targets;
+    targets.reserve(arr.size());
     for (const QJsonValue &v : arr) {
         const QJsonObject n = v.toObject();
         const QString id = n.value(QStringLiteral("id")).toString();
         if (id.isEmpty() || id == m_activeNoteId) continue;
         QString title = n.value(QStringLiteral("title")).toString().trimmed();
         if (title.isEmpty()) title = L("无标题", "Untitled");
-        items << QStringLiteral("%1  (%2)").arg(title, id.left(8));
-        targets.append({id, title});
+        const QString nbPath = buildFolderDisplayPath(n.value(QStringLiteral("parent_id")).toString());
+        targets.append({id, title, nbPath, n.value(QStringLiteral("is_todo")).toBool()});
     }
-    if (items.isEmpty()) {
+    if (targets.isEmpty()) {
         QMessageBox::information(this, L("链接到笔记", "Link to note"), L("暂无其他可链接的笔记。", "No other notes available."));
         return;
     }
-    bool ok = false;
-    const QString chosen = QInputDialog::getItem(this, L("链接到笔记", "Link to note"),
-                                                 L("选择目标笔记：", "Select target note:"), items, 0, false, &ok);
-    if (!ok) return;
-    const int idx = items.indexOf(chosen);
-    if (idx < 0 || idx >= targets.size()) return;
-    const auto &target = targets.at(idx);
-    const QString mdLink = QStringLiteral("[%1](:/%2)").arg(target.second, target.first);
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(L("链接到笔记", "Link to Note"));
+    dlg.resize(500, 420);
+    auto *lay = new QVBoxLayout(&dlg);
+    lay->setSpacing(8);
+
+    auto *searchEdit = new QLineEdit(&dlg);
+    searchEdit->setPlaceholderText(L("输入笔记标题、笔记本路径或正文关键词搜索…", "Filter by note title, notebook, or body text…"));
+    searchEdit->setClearButtonEnabled(true);
+    lay->addWidget(searchEdit);
+
+    auto *list = new QListWidget(&dlg);
+    list->setIconSize(QSize(14, 14));
+    const QIcon noteIc = IconProvider::icon(QStringLiteral("all-notes"), QColor(m_palette.fgMuted), 14);
+    const QIcon todoIc = IconProvider::icon(QStringLiteral("todo"), QColor(m_palette.accent), 14);
+
+    auto populate = [&](const QString &q) {
+        list->clear();
+        const QString low = q.trimmed().toLower();
+        QSet<QString> seen;
+        int added = 0;
+        for (const auto &t : targets) {
+            if (!low.isEmpty() && !t.title.toLower().contains(low) && !t.nbPath.toLower().contains(low)) continue;
+            seen.insert(t.id);
+            const QString disp = t.nbPath.isEmpty() ? t.title : QStringLiteral("%1   [%2]").arg(t.title, t.nbPath);
+            auto *it = new QListWidgetItem(t.isTodo ? todoIc : noteIc, disp, list);
+            it->setData(Qt::UserRole, t.id);
+            it->setData(Qt::UserRole + 1, t.title);
+            if (++added >= 200) break;
+        }
+        if (!low.isEmpty() && added < 100) {
+            const JotResult sr = m_client->call(QStringLiteral("search"), {{QStringLiteral("query"), q.trimmed()}});
+            if (sr.ok) {
+                for (const QJsonValue &v : sr.value.toArray()) {
+                    const QJsonObject o = v.toObject();
+                    const QString id = o.value(QStringLiteral("note_id")).toString();
+                    if (id.isEmpty() || id == m_activeNoteId || seen.contains(id)) continue;
+                    seen.insert(id);
+                    QString title = o.value(QStringLiteral("title")).toString().trimmed();
+                    if (title.isEmpty()) title = L("无标题", "Untitled");
+                    const QString nbPath = buildFolderDisplayPath(o.value(QStringLiteral("parent_id")).toString());
+                    const QString disp = nbPath.isEmpty() ? title : QStringLiteral("%1   [%2]").arg(title, nbPath);
+                    auto *it = new QListWidgetItem(o.value(QStringLiteral("is_todo")).toBool() ? todoIc : noteIc, disp, list);
+                    it->setData(Qt::UserRole, id);
+                    it->setData(Qt::UserRole + 1, title);
+                    if (++added >= 200) break;
+                }
+            }
+        }
+        if (list->count() > 0) list->setCurrentRow(0);
+    };
+    populate({});
+    connect(searchEdit, &QLineEdit::textChanged, &dlg, populate);
+    connect(searchEdit, &QLineEdit::returnPressed, &dlg, &QDialog::accept);
+    connect(list, &QListWidget::itemDoubleClicked, &dlg, [&dlg](QListWidgetItem *) { dlg.accept(); });
+    lay->addWidget(list, 1);
+
+    auto *btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    btns->button(QDialogButtonBox::Ok)->setText(L("插入链接", "Insert Link"));
+    btns->button(QDialogButtonBox::Ok)->setProperty("primary", true);
+    btns->button(QDialogButtonBox::Cancel)->setText(L("取消", "Cancel"));
+    connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    lay->addWidget(btns);
+
+    searchEdit->setFocus();
+    if (dlg.exec() != QDialog::Accepted) return;
+    auto *cur = list->currentItem();
+    if (!cur) return;
+    const QString targetId = cur->data(Qt::UserRole).toString();
+    const QString targetTitle = cur->data(Qt::UserRole + 1).toString();
+
     if (m_layout == LayoutWysiwyg) {
-        m_wysiwyg->insertPlainText(mdLink);
+        const QString sel = m_wysiwyg->textCursor().selectedText().replace(QChar(0x2029), QLatin1Char(' ')).trimmed();
+        m_wysiwyg->insertNoteLink(sel.isEmpty() ? targetTitle : sel, targetId);
     } else {
         if (m_layout == LayoutPreviewOnly) setEditorLayout(LayoutSplit);
-        m_codeEditor->textCursor().insertText(mdLink);
+        const QString sel = m_codeEditor->textCursor().selectedText().replace(QChar(0x2029), QLatin1Char(' ')).trimmed();
+        const QString label = sel.isEmpty() ? targetTitle : sel;
+        m_codeEditor->textCursor().insertText(QStringLiteral("[%1](:/%2)").arg(label, targetId));
         m_codeEditor->setFocus();
     }
 }
@@ -2514,17 +2878,645 @@ void MainWindow::handleOpenProperties() {
         m_folders,
         m_settings.value(QStringLiteral("date_format")).toString(QStringLiteral("YYYY/MM/DD")),
         m_settings.value(QStringLiteral("time_format")).toString(QStringLiteral("HH:mm")),
+        m_client,
         this
     );
     if (dlg.exec() == QDialog::Accepted) {
-        const JotResult r = m_client->call(QStringLiteral("save_note"), {
+        QJsonObject payload{
             {QStringLiteral("id"), m_activeNoteId},
             {QStringLiteral("parent_id"), dlg.selectedFolderId()},
             {QStringLiteral("is_todo"), dlg.isTodoChecked()},
-        });
+        };
+        const QString src = dlg.sourceUrl();
+        if (src.isEmpty()) {
+            payload.insert(QStringLiteral("source_url"), QJsonValue::Null);
+        } else {
+            payload.insert(QStringLiteral("source_url"), src);
+        }
+        if (dlg.createdTimeChanged()) {
+            payload.insert(QStringLiteral("user_created_time"), dlg.userCreatedTimeMs());
+        }
+        if (dlg.updatedTimeChanged()) {
+            payload.insert(QStringLiteral("user_updated_time"), dlg.userUpdatedTimeMs());
+        }
+        const JotResult r = m_client->call(QStringLiteral("save_note"), payload);
         if (r.ok) {
             m_activeNote = r.value.toObject();
+            m_updatedLabel->setText(DateFormatter::formatDateTime(
+                m_activeNote.value(QStringLiteral("user_updated_time")).toInteger(
+                    m_activeNote.value(QStringLiteral("updated_time")).toInteger()
+                ),
+                m_settings.value(QStringLiteral("date_format")).toString(QStringLiteral("YYYY/MM/DD")),
+                m_settings.value(QStringLiteral("time_format")).toString(QStringLiteral("HH:mm"))
+            ));
+            refreshHeaderIcons();
             refreshAll(true);
         }
     }
+}
+
+QWidget *MainWindow::buildBatchActionPane(QWidget *parent) {
+    auto *container = new QWidget(parent);
+    auto *outer = new QVBoxLayout(container);
+    outer->setContentsMargins(32, 32, 32, 32);
+    outer->addStretch(1);
+
+    auto *card = new QWidget(container);
+    card->setObjectName(QStringLiteral("BatchPaneCard"));
+    card->setAttribute(Qt::WA_StyledBackground, true);
+    card->setMaximumWidth(380);
+    card->setMinimumWidth(300);
+
+    auto *lay = new QVBoxLayout(card);
+    lay->setContentsMargins(24, 24, 24, 24);
+    lay->setSpacing(10);
+
+    m_batchTitleLabel = new QLabel(L("已选中多篇笔记", "Multiple notes selected"), card);
+    m_batchTitleLabel->setAlignment(Qt::AlignCenter);
+    m_batchTitleLabel->setStyleSheet(QStringLiteral("font-size: 16px; font-weight: 700; margin-bottom: 6px;"));
+    lay->addWidget(m_batchTitleLabel);
+
+    // Normal notes batch actions
+    m_batchNormalBox = new QWidget(card);
+    auto *nLay = new QVBoxLayout(m_batchNormalBox);
+    nLay->setContentsMargins(0, 0, 0, 0);
+    nLay->setSpacing(8);
+
+    auto addBatchBtn = [](QWidget *p, QVBoxLayout *l, const QString &text, bool danger, std::function<void()> cb) {
+        auto *b = new QPushButton(text, p);
+        b->setCursor(Qt::PointingHandCursor);
+        if (danger) b->setProperty("danger", true);
+        QObject::connect(b, &QPushButton::clicked, b, std::move(cb));
+        l->addWidget(b);
+    };
+
+    addBatchBtn(m_batchNormalBox, nLay, L("移动到笔记本…", "Move to notebook…"), false, [this]() {
+        promptMoveNotesToFolder(m_batchSelectedIds);
+    });
+    addBatchBtn(m_batchNormalBox, nLay, L("批量添加标签…", "Add tag…"), false, [this]() {
+        promptAddTagToNotes(m_batchSelectedIds);
+    });
+    addBatchBtn(m_batchNormalBox, nLay, L("批量复制笔记", "Duplicate notes"), false, [this]() {
+        flushPendingSave();
+        for (const QString &nid : m_batchSelectedIds) {
+            m_client->call(QStringLiteral("duplicate_note"), {{QStringLiteral("id"), nid}});
+        }
+        refreshAll(false);
+    });
+    addBatchBtn(m_batchNormalBox, nLay, L("批量切换待办状态", "Toggle to-do status"), false, [this]() {
+        for (const QString &nid : m_batchSelectedIds) {
+            m_client->call(QStringLiteral("toggle_todo_completed"), {{QStringLiteral("id"), nid}});
+        }
+        refreshAll(true);
+    });
+    addBatchBtn(m_batchNormalBox, nLay, L("批量导出 Markdown…", "Export as Markdown…"), false, [this]() {
+        handleExportNotesBatch(m_batchSelectedIds);
+    });
+    addBatchBtn(m_batchNormalBox, nLay, L("移至回收站", "Move to trash"), true, [this]() {
+        handleTrashNotes(m_batchSelectedIds);
+    });
+    lay->addWidget(m_batchNormalBox);
+
+    // Trash batch actions
+    m_batchTrashBox = new QWidget(card);
+    m_batchTrashBox->setVisible(false);
+    auto *tLay = new QVBoxLayout(m_batchTrashBox);
+    tLay->setContentsMargins(0, 0, 0, 0);
+    tLay->setSpacing(8);
+
+    addBatchBtn(m_batchTrashBox, tLay, L("批量恢复选中笔记", "Restore selected notes"), false, [this]() {
+        for (const QString &id : m_batchSelectedIds) {
+            m_client->call(QStringLiteral("restore_note"), {{QStringLiteral("id"), id}});
+        }
+        refreshAll(true);
+    });
+    addBatchBtn(m_batchTrashBox, tLay, L("批量彻底删除", "Delete permanently"), true, [this]() {
+        if (QMessageBox::warning(this, L("彻底删除", "Permanently Delete"),
+                                 L("确定永久删除选中的 %1 篇笔记？此操作无法撤销。",
+                                   "Permanently delete %1 selected notes?").arg(m_batchSelectedIds.size()),
+                                 QMessageBox::Yes | QMessageBox::No) != QMessageBox::Yes) {
+            return;
+        }
+        for (const QString &id : m_batchSelectedIds) {
+            m_client->call(QStringLiteral("purge_note"), {{QStringLiteral("id"), id}});
+            if (id == m_activeNoteId) clearEditor();
+        }
+        refreshAll(false);
+    });
+    lay->addWidget(m_batchTrashBox);
+
+    auto *hCenter = new QHBoxLayout();
+    hCenter->addStretch(1);
+    hCenter->addWidget(card);
+    hCenter->addStretch(1);
+    outer->addLayout(hCenter);
+    outer->addStretch(1);
+    return container;
+}
+
+void MainWindow::updateBatchPaneState(const QStringList &selectedIds) {
+    m_batchSelectedIds = selectedIds;
+    if (!m_rightPaneStack) return;
+    if (selectedIds.size() >= 2) {
+        const bool isTrash = (m_filter.kind == SidebarFilter::Trash);
+        m_batchTitleLabel->setText(L("已选中 %1 篇笔记", "%1 notes selected").arg(selectedIds.size()));
+        m_batchNormalBox->setVisible(!isTrash);
+        m_batchTrashBox->setVisible(isTrash);
+        m_rightPaneStack->setCurrentIndex(1);
+    } else {
+        m_rightPaneStack->setCurrentIndex(0);
+    }
+}
+
+QString MainWindow::buildFolderDisplayPath(const QString &folderId) const {
+    if (folderId.isEmpty()) return {};
+    QHash<QString, QPair<QString, QString>> map; // id -> (title, parentId)
+    for (const QJsonValue &v : m_folders) {
+        const QJsonObject f = v.toObject();
+        map.insert(f.value(QStringLiteral("id")).toString(),
+                   {f.value(QStringLiteral("title")).toString(),
+                    f.value(QStringLiteral("parent_id")).toString()});
+    }
+    QStringList parts;
+    QString cur = folderId;
+    int guard = 0;
+    while (!cur.isEmpty() && map.contains(cur) && guard++ < 16) {
+        const auto &info = map.value(cur);
+        parts.prepend(info.first);
+        cur = info.second;
+    }
+    return parts.join(QStringLiteral(" / "));
+}
+
+void MainWindow::syncSearchContext() {
+    QHash<QString, QPair<QString, QString>> map;
+    QHash<QString, QString> emojiMap;
+    for (const QJsonValue &v : m_folders) {
+        const QJsonObject f = v.toObject();
+        const QString fid = f.value(QStringLiteral("id")).toString();
+        map.insert(fid, {f.value(QStringLiteral("title")).toString().trimmed(),
+                         f.value(QStringLiteral("parent_id")).toString()});
+        QString rawIcon = f.value(QStringLiteral("icon")).toString().trimmed();
+        if (rawIcon.startsWith(QLatin1Char('{'))) {
+            const QJsonDocument doc = QJsonDocument::fromJson(rawIcon.toUtf8());
+            rawIcon = doc.isObject() ? doc.object().value(QStringLiteral("emoji")).toString().trimmed() : QString();
+        }
+        if (!rawIcon.isEmpty()) emojiMap.insert(fid, rawIcon);
+    }
+
+    QList<QPair<QString, QString>> nbPairs;
+    nbPairs.reserve(map.size());
+    for (auto it = map.constBegin(); it != map.constEnd(); ++it) {
+        QStringList parts;
+        QString cur = it.key();
+        int guard = 0;
+        while (!cur.isEmpty() && map.contains(cur) && guard++ < 16) {
+            const auto &info = map.value(cur);
+            parts.prepend(info.first);
+            cur = info.second;
+        }
+        if (parts.isEmpty()) continue;
+        QString disp = parts.join(QStringLiteral(" / "));
+        const QString em = emojiMap.value(it.key());
+        if (!em.isEmpty()) disp = em + QLatin1Char(' ') + disp;
+        const QString filterVal = parts.join(QLatin1Char('/'));
+        nbPairs.append({disp, filterVal});
+    }
+
+    const QCollator col = JoplinSort::makeCollator();
+    std::stable_sort(nbPairs.begin(), nbPairs.end(), [&](const auto &a, const auto &b) {
+        return JoplinSort::compareNatural(a.first, b.first, col) < 0;
+    });
+
+    QStringList tagNames;
+    tagNames.reserve(m_tags.size());
+    for (const QJsonValue &v : m_tags) {
+        const QString t = v.toObject().value(QStringLiteral("title")).toString().trimmed();
+        if (!t.isEmpty()) tagNames.append(t);
+    }
+    std::stable_sort(tagNames.begin(), tagNames.end(), [&](const QString &a, const QString &b) {
+        return JoplinSort::compareNatural(a, b, col) < 0;
+    });
+
+    if (m_tagStatusBar) m_tagStatusBar->setAllTagSuggestions(tagNames);
+    if (m_noteList) m_noteList->setSearchContext(nbPairs, tagNames);
+}
+
+void MainWindow::updateHeaderNotebookButton() {
+    if (!m_hdrNotebookBtn) return;
+    if (m_activeNoteId.isEmpty()) {
+        m_hdrNotebookBtn->setVisible(false);
+        return;
+    }
+    const bool show = (m_filter.kind != SidebarFilter::Folder) || !m_searchQuery.isEmpty();
+    const QString fid = m_activeNote.value(QStringLiteral("parent_id")).toString();
+    const QString path = buildFolderDisplayPath(fid);
+    if (!show || path.isEmpty()) {
+        m_hdrNotebookBtn->setVisible(false);
+        return;
+    }
+    m_hdrNotebookBtn->setText(QStringLiteral(" ") + path);
+    m_hdrNotebookBtn->setToolTip(L("所属笔记本：%1（点击跳转或移动）", "Notebook: %1 (click to jump or move)").arg(path));
+    m_hdrNotebookBtn->setVisible(true);
+}
+
+void MainWindow::applySearchHighlightToEditors(bool scrollToFirst) {
+    if (m_codeEditor) m_codeEditor->setSearchHighlightTerms(m_searchHighlightTerms, scrollToFirst && m_layout != LayoutWysiwyg);
+    if (m_preview) m_preview->setSearchHighlightTerms(m_searchHighlightTerms, scrollToFirst && m_layout == LayoutPreviewOnly);
+    if (m_wysiwyg) m_wysiwyg->setSearchHighlightTerms(m_searchHighlightTerms, scrollToFirst && m_layout == LayoutWysiwyg);
+}
+
+void MainWindow::handleEditFolderIcon(const QString &folderId, const QString &currentIcon) {
+    if (folderId.isEmpty()) return;
+    QString initEmoji = currentIcon.trimmed();
+    if (initEmoji.startsWith(QLatin1Char('{'))) {
+        const QJsonDocument d = QJsonDocument::fromJson(initEmoji.toUtf8());
+        if (d.isObject()) initEmoji = d.object().value(QStringLiteral("emoji")).toString();
+    }
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(L("设置笔记本图标", "Edit Notebook Icon"));
+    dlg.setMinimumWidth(380);
+    auto *lay = new QVBoxLayout(&dlg);
+    lay->setSpacing(10);
+
+    auto *inputRow = new QHBoxLayout();
+    auto *emojiEdit = new QLineEdit(initEmoji, &dlg);
+    emojiEdit->setPlaceholderText(L("点击下方 Emoji 或输入任意字符…", "Pick an emoji below or type one…"));
+    auto *clearBtn = new QPushButton(L("清除图标", "Clear"), &dlg);
+    connect(clearBtn, &QPushButton::clicked, emojiEdit, &QLineEdit::clear);
+    inputRow->addWidget(emojiEdit, 1);
+    inputRow->addWidget(clearBtn);
+    lay->addLayout(inputRow);
+
+    const QStringList emojis = {
+        QStringLiteral("📚"), QStringLiteral("📘"), QStringLiteral("📗"), QStringLiteral("📙"),
+        QStringLiteral("📕"), QStringLiteral("📓"), QStringLiteral("📝"), QStringLiteral("💡"),
+        QStringLiteral("💼"), QStringLiteral("🎯"), QStringLiteral("💻"), QStringLiteral("🖥️"),
+        QStringLiteral("📱"), QStringLiteral("🔧"), QStringLiteral("⚙️"), QStringLiteral("📊"),
+        QStringLiteral("🌐"), QStringLiteral("☁️"), QStringLiteral("🔒"), QStringLiteral("🔑"),
+        QStringLiteral("🇯🇵"), QStringLiteral("🇨🇳"), QStringLiteral("🇺🇸"), QStringLiteral("🎓"),
+        QStringLiteral("⭐"), QStringLiteral("🔥"), QStringLiteral("❤️"), QStringLiteral("📌"),
+        QStringLiteral("✅"), QStringLiteral("📋"), QStringLiteral("📅"), QStringLiteral("⏰"),
+        QStringLiteral("🧠"), QStringLiteral("🎨"), QStringLiteral("🎵"), QStringLiteral("🎬"),
+        QStringLiteral("📷"), QStringLiteral("🏠"), QStringLiteral("✈️"), QStringLiteral("💰"),
+        QStringLiteral("🛒"), QStringLiteral("🍔"), QStringLiteral("☕"), QStringLiteral("🌱"),
+        QStringLiteral("🚀"), QStringLiteral("🧩"), QStringLiteral("📁"), QStringLiteral("🗂️"),
+    };
+
+    auto *grid = new QGridLayout();
+    grid->setSpacing(4);
+    for (int i = 0; i < emojis.size(); ++i) {
+        auto *btn = new QPushButton(emojis[i], &dlg);
+        btn->setFixedSize(36, 32);
+        btn->setStyleSheet(QStringLiteral("font-size: 16px; padding: 0px;"));
+        btn->setCursor(Qt::PointingHandCursor);
+        connect(btn, &QPushButton::clicked, &dlg, [emojiEdit, e = emojis[i]]() {
+            emojiEdit->setText(e);
+        });
+        grid->addWidget(btn, i / 8, i % 8);
+    }
+    lay->addLayout(grid);
+
+    auto *btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    btns->button(QDialogButtonBox::Ok)->setText(L("保存", "Save"));
+    btns->button(QDialogButtonBox::Ok)->setProperty("primary", true);
+    btns->button(QDialogButtonBox::Cancel)->setText(L("取消", "Cancel"));
+    connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    lay->addWidget(btns);
+
+    if (dlg.exec() != QDialog::Accepted) return;
+
+    const QString chosen = emojiEdit->text().trimmed();
+    QJsonObject params{{QStringLiteral("id"), folderId}};
+    if (chosen.isEmpty()) {
+        params.insert(QStringLiteral("icon"), QJsonValue::Null);
+    } else {
+        const QJsonObject iconObj{{QStringLiteral("type"), 1}, {QStringLiteral("emoji"), chosen}};
+        params.insert(QStringLiteral("icon"), QString::fromUtf8(QJsonDocument(iconObj).toJson(QJsonDocument::Compact)));
+    }
+    const JotResult r = m_client->call(QStringLiteral("update_folder"), params);
+    if (!r.ok) {
+        QMessageBox::warning(this, L("设置图标失败", "Failed to set icon"), r.error);
+    } else {
+        refreshAll(true);
+    }
+}
+
+void MainWindow::handleMoveFolder(const QString &folderId, const QString &newParentId) {
+    if (folderId.isEmpty() || folderId == newParentId) return;
+    QJsonObject params{{QStringLiteral("id"), folderId}};
+    if (newParentId.isEmpty()) {
+        params.insert(QStringLiteral("parent_id"), QJsonValue::Null);
+    } else {
+        params.insert(QStringLiteral("parent_id"), newParentId);
+    }
+    const JotResult r = m_client->call(QStringLiteral("update_folder"), params);
+    if (!r.ok) {
+        QMessageBox::warning(this, L("移动笔记本失败", "Failed to move notebook"), r.error);
+    } else {
+        refreshAll(true);
+    }
+}
+
+void MainWindow::handleReorderFolders(
+    const QString &movedFolderId,
+    const QString &newParentId,
+    const QStringList &orderedSiblingIds
+) {
+    if (movedFolderId.isEmpty() || orderedSiblingIds.isEmpty()) return;
+    // Update parent_id first (in case dragged across nesting levels)
+    QJsonObject moveParams{{QStringLiteral("id"), movedFolderId}};
+    if (newParentId.isEmpty()) moveParams.insert(QStringLiteral("parent_id"), QJsonValue::Null);
+    else moveParams.insert(QStringLiteral("parent_id"), newParentId);
+    const JotResult mr = m_client->call(QStringLiteral("update_folder"), moveParams);
+    if (!mr.ok) {
+        QMessageBox::warning(this, L("移动笔记本失败", "Failed to move notebook"), mr.error);
+        refreshAll(true);
+        return;
+    }
+
+    QJsonArray idsArr;
+    for (const QString &id : orderedSiblingIds) idsArr.append(id);
+    const JotResult rr = m_client->call(QStringLiteral("reorder_folders"), {{QStringLiteral("ids"), idsArr}});
+    if (!rr.ok) {
+        QMessageBox::warning(this, L("排序失败", "Reorder failed"), rr.error);
+    }
+    m_folderSortField = QStringLiteral("order");
+    m_folderSortReverse = false;
+    if (m_folderSortTitleAct) m_folderSortTitleAct->setChecked(false);
+    if (m_folderSortModAct) m_folderSortModAct->setChecked(false);
+    if (m_folderSortOrderAct) m_folderSortOrderAct->setChecked(true);
+    if (m_folderSortReverseAct) m_folderSortReverseAct->setChecked(false);
+    saveWindowLayout();
+    refreshAll(true);
+}
+
+void MainWindow::handleReorderNotes(const QStringList &orderedIds) {
+    if (orderedIds.isEmpty()) return;
+    QJsonArray idsArr;
+    for (const QString &id : orderedIds) idsArr.append(id);
+    const JotResult rr = m_client->call(QStringLiteral("reorder_notes"), {{QStringLiteral("ids"), idsArr}});
+    if (!rr.ok) {
+        QMessageBox::warning(this, L("排序失败", "Reorder failed"), rr.error);
+        loadCurrentNoteList();
+        return;
+    }
+    m_sortField = QStringLiteral("order");
+    m_sortAsc = true;
+    if (m_noteSortUpdatedAct) m_noteSortUpdatedAct->setChecked(false);
+    if (m_noteSortCreatedAct) m_noteSortCreatedAct->setChecked(false);
+    if (m_noteSortTitleAct) m_noteSortTitleAct->setChecked(false);
+    if (m_noteSortOrderAct) m_noteSortOrderAct->setChecked(true);
+    if (m_noteSortReverseAct) m_noteSortReverseAct->setChecked(false);
+    saveWindowLayout();
+}
+
+QString MainWindow::expandTemplateVariables(QString text) const {
+    const QString dateFmt = m_settings.value(QStringLiteral("date_format")).toString(QStringLiteral("YYYY/MM/DD"));
+    const QString timeFmt = m_settings.value(QStringLiteral("time_format")).toString(QStringLiteral("HH:mm"));
+    const QString nowFull = DateFormatter::formatNow(dateFmt, timeFmt);
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    const QString nowDate = DateFormatter::formatDateTime(nowMs, dateFmt, QString()).trimmed();
+    const QString nowTime = DateFormatter::formatDateTime(nowMs, QString(), timeFmt).trimmed();
+    text.replace(QStringLiteral("{{datetime}}"), nowFull, Qt::CaseInsensitive);
+    text.replace(QStringLiteral("{{date}}"), nowDate, Qt::CaseInsensitive);
+    text.replace(QStringLiteral("{{time}}"), nowTime, Qt::CaseInsensitive);
+    return text;
+}
+
+void MainWindow::handleNewFromTemplate(bool isTodo) {
+    flushPendingSave();
+    const JotResult r = m_client->call(QStringLiteral("list_templates"));
+    if (!r.ok) {
+        QMessageBox::warning(this, L("加载模板失败", "Failed to load templates"), r.error);
+        return;
+    }
+    const QJsonArray arr = r.value.toArray();
+    if (arr.isEmpty()) {
+        const auto ans = QMessageBox::information(
+            this,
+            L("暂无笔记模板", "No Templates Yet"),
+            L("还没有保存任何模板。\n\n你可以先打开一篇常用格式的笔记，点击「文件 → 模板 → 将当前笔记保存为模板…」，或点击「确定」打开模板管理界面新建模板。",
+              "No templates found yet.\n\nYou can save any note via File → Templates → Save Current Note as Template…, or click OK to open Manage Templates."),
+            QMessageBox::Ok | QMessageBox::Cancel
+        );
+        if (ans == QMessageBox::Ok) handleManageTemplates();
+        return;
+    }
+
+    QStringList names;
+    for (const QJsonValue &v : arr) names << v.toObject().value(QStringLiteral("name")).toString();
+    bool ok = false;
+    const QString chosen = QInputDialog::getItem(
+        this,
+        isTodo ? L("从模板新建待办", "New To-Do from Template") : L("从模板新建笔记", "New Note from Template"),
+        L("选择一个模板：", "Select a template:"),
+        names, 0, false, &ok
+    );
+    if (!ok) return;
+    const int idx = names.indexOf(chosen);
+    if (idx < 0 || idx >= arr.size()) return;
+    const QJsonObject tpl = arr.at(idx).toObject();
+    const QString body = expandTemplateVariables(tpl.value(QStringLiteral("body")).toString());
+    const QString title = expandTemplateVariables(tpl.value(QStringLiteral("name")).toString());
+
+    QJsonObject p{{QStringLiteral("title"), title}, {QStringLiteral("body"), body}};
+    const QString fid = targetFolderForNewItem();
+    if (!fid.isEmpty()) p.insert(QStringLiteral("parent_id"), fid);
+    const JotResult cr = m_client->call(isTodo ? QStringLiteral("create_todo") : QStringLiteral("create_note"), p);
+    if (cr.ok) {
+        const QString id = cr.value.toObject().value(QStringLiteral("id")).toString();
+        refreshAll(false);
+        selectNote(id, true);
+        focusNewNoteTarget(isTodo);
+    }
+}
+
+void MainWindow::handleSaveNoteAsTemplate() {
+    if (m_activeNoteId.isEmpty()) {
+        QMessageBox::information(this, L("保存为模板", "Save as Template"), L("请先选中一篇笔记。", "Please select a note first."));
+        return;
+    }
+    flushPendingSave();
+    QString defName = m_titleEdit->text().trimmed();
+    if (defName.isEmpty()) defName = L("我的模板", "My Template");
+    bool ok = false;
+    const QString name = QInputDialog::getText(
+        this,
+        L("将当前笔记保存为模板", "Save Current Note as Template"),
+        L("模板名称（支持 {{date}} / {{time}} / {{datetime}} 变量）：", "Template name (supports {{date}} / {{time}} / {{datetime}}):"),
+        QLineEdit::Normal, defName, &ok
+    );
+    if (!ok || name.trimmed().isEmpty()) return;
+
+    const JotResult r = m_client->call(QStringLiteral("save_template"), {
+        {QStringLiteral("name"), name.trimmed()},
+        {QStringLiteral("body"), m_currentMarkdown},
+    });
+    if (!r.ok) {
+        QMessageBox::warning(this, L("保存模板失败", "Save Template Failed"), r.error);
+    } else {
+        QMessageBox::information(
+            this,
+            L("模板已保存", "Template Saved"),
+            L("已保存模板「%1」。下次可通过「文件 → 模板 → 从模板新建笔记/待办」快速创建。",
+              "Saved template \"%1\". Use File → Templates → Create Note/To-Do from Template next time.")
+                .arg(r.value.toObject().value(QStringLiteral("name")).toString())
+        );
+    }
+}
+
+void MainWindow::handleManageTemplates() {
+    QDialog dlg(this);
+    dlg.setWindowTitle(L("管理笔记模板", "Manage Note Templates"));
+    dlg.resize(740, 480);
+
+    auto *root = new QVBoxLayout(&dlg);
+    auto *tip = new QLabel(
+        L("模板以标准 .md 文件保存在本地 templates 目录中，正文与名称支持 {{date}}、{{time}}、{{datetime}} 自动变量。",
+          "Templates are saved as .md files in your local templates folder. Supports {{date}}, {{time}}, {{datetime}}."),
+        &dlg
+    );
+    tip->setWordWrap(true);
+    root->addWidget(tip);
+
+    auto *split = new QSplitter(Qt::Horizontal, &dlg);
+    auto *list = new QListWidget(split);
+    auto *right = new QWidget(split);
+    auto *rLay = new QVBoxLayout(right);
+    rLay->setContentsMargins(0, 0, 0, 0);
+    auto *nameEdit = new QLineEdit(right);
+    nameEdit->setPlaceholderText(L("模板名称…", "Template name…"));
+    auto *bodyEdit = new QPlainTextEdit(right);
+    bodyEdit->setPlaceholderText(L("输入 Markdown 模板正文…", "Enter Markdown template body…"));
+    rLay->addWidget(nameEdit);
+    rLay->addWidget(bodyEdit, 1);
+    split->addWidget(list);
+    split->addWidget(right);
+    split->setSizes({210, 510});
+    root->addWidget(split, 1);
+
+    auto reloadList = [this, list, nameEdit, bodyEdit](const QString &selectName = QString()) {
+        list->clear();
+        const JotResult r = m_client->call(QStringLiteral("list_templates"));
+        if (!r.ok) return;
+        int selRow = 0;
+        const QJsonArray arr = r.value.toArray();
+        for (int i = 0; i < arr.size(); ++i) {
+            const QJsonObject o = arr.at(i).toObject();
+            const QString n = o.value(QStringLiteral("name")).toString();
+            auto *item = new QListWidgetItem(n, list);
+            item->setData(Qt::UserRole, o.value(QStringLiteral("body")).toString());
+            if (!selectName.isEmpty() && n == selectName) selRow = i;
+        }
+        if (list->count() > 0) {
+            list->setCurrentRow(selRow);
+        } else {
+            nameEdit->clear();
+            bodyEdit->clear();
+        }
+    };
+
+    connect(list, &QListWidget::currentItemChanged, &dlg, [nameEdit, bodyEdit](QListWidgetItem *cur, QListWidgetItem *) {
+        if (!cur) return;
+        nameEdit->setText(cur->text());
+        bodyEdit->setPlainText(cur->data(Qt::UserRole).toString());
+    });
+
+    auto *btns = new QHBoxLayout();
+    auto *newBtn = new QPushButton(L("新建空白模板", "New"), &dlg);
+    connect(newBtn, &QPushButton::clicked, &dlg, [list, nameEdit, bodyEdit]() {
+        list->clearSelection();
+        nameEdit->setText(L("新模板", "New Template"));
+        bodyEdit->setPlainText(QStringLiteral("## {{date}}\n\n"));
+        nameEdit->setFocus();
+        nameEdit->selectAll();
+    });
+    auto *saveBtn = new QPushButton(L("保存模板", "Save"), &dlg);
+    saveBtn->setProperty("primary", true);
+    connect(saveBtn, &QPushButton::clicked, &dlg, [this, &dlg, nameEdit, bodyEdit, reloadList]() {
+        const QString n = nameEdit->text().trimmed();
+        if (n.isEmpty()) return;
+        const JotResult r = m_client->call(QStringLiteral("save_template"), {
+            {QStringLiteral("name"), n},
+            {QStringLiteral("body"), bodyEdit->toPlainText()},
+        });
+        if (!r.ok) QMessageBox::warning(&dlg, L("保存失败", "Save failed"), r.error);
+        else reloadList(r.value.toObject().value(QStringLiteral("name")).toString());
+    });
+    auto *delBtn = new QPushButton(L("删除选中", "Delete"), &dlg);
+    delBtn->setProperty("danger", true);
+    connect(delBtn, &QPushButton::clicked, &dlg, [this, &dlg, list, reloadList]() {
+        auto *cur = list->currentItem();
+        if (!cur) return;
+        if (QMessageBox::question(&dlg, L("删除模板", "Delete Template"),
+                                  L("确定删除模板「%1」？", "Delete template \"%1\"?").arg(cur->text())) != QMessageBox::Yes) {
+            return;
+        }
+        m_client->call(QStringLiteral("delete_template"), {{QStringLiteral("name"), cur->text()}});
+        reloadList();
+    });
+    auto *openDirBtn = new QPushButton(L("打开模板文件夹", "Open Folder"), &dlg);
+    connect(openDirBtn, &QPushButton::clicked, &dlg, [this]() {
+        m_client->call(QStringLiteral("open_templates_dir"));
+    });
+    auto *closeBtn = new QPushButton(L("关闭", "Close"), &dlg);
+    connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+
+    btns->addWidget(newBtn);
+    btns->addWidget(saveBtn);
+    btns->addWidget(delBtn);
+    btns->addWidget(openDirBtn);
+    btns->addStretch();
+    btns->addWidget(closeBtn);
+    root->addLayout(btns);
+
+    reloadList();
+    dlg.exec();
+}
+
+void MainWindow::handleCheckForUpdates() {
+    const QString curVer = QCoreApplication::applicationVersion().isEmpty()
+        ? QStringLiteral("0.3.11")
+        : QCoreApplication::applicationVersion();
+    m_client->callAsync(
+        QStringLiteral("check_for_updates"),
+        {{QStringLiteral("current_version"), curVer}},
+        [this](const JotResult &r) {
+            if (!r.ok) {
+                QMessageBox::warning(this, L("检查更新失败", "Update Check Failed"), r.error);
+                return;
+            }
+            const QJsonObject o = r.value.toObject();
+            const QString cur = o.value(QStringLiteral("current_version")).toString();
+            const QString latest = o.value(QStringLiteral("latest_version")).toString();
+            const bool hasUpd = o.value(QStringLiteral("has_update")).toBool();
+            const QString url = o.value(QStringLiteral("release_url")).toString();
+            const QString notes = o.value(QStringLiteral("body")).toString().left(600);
+
+            if (!hasUpd) {
+                QMessageBox::information(
+                    this,
+                    L("检查更新", "Check for Updates"),
+                    L("当前已是最新版本：v%1（GitHub 最新版本：v%2）。",
+                      "You are up to date: v%1 (latest on GitHub: v%2).").arg(cur, latest)
+                );
+                return;
+            }
+
+            QMessageBox box(QMessageBox::Information, L("发现新版本", "Update Available"),
+                            L("发现 JotLite 新版本 v%1（当前版本 v%2）！\n\n%3",
+                              "A new version v%1 is available (current: v%2).\n\n%3")
+                                .arg(latest, cur, notes),
+                            QMessageBox::NoButton, this);
+            QPushButton *dlBtn = box.addButton(L("前往 GitHub 下载", "Open GitHub Release"), QMessageBox::AcceptRole);
+            box.addButton(L("稍后再说", "Later"), QMessageBox::RejectRole);
+            box.exec();
+            if (box.clickedButton() == dlBtn && !url.isEmpty()) {
+                m_client->call(QStringLiteral("open_external_url"), {{QStringLiteral("url"), url}});
+            }
+        }
+    );
 }

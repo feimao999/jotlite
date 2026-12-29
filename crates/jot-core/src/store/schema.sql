@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS folders (
     user_created_time  INTEGER NOT NULL,
     user_updated_time  INTEGER NOT NULL,
     icon               TEXT,
+    sort_order         REAL NOT NULL DEFAULT 0.0,
     encryption_applied INTEGER NOT NULL DEFAULT 0,
     deleted_time       INTEGER
 );

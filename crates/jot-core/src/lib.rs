@@ -8,6 +8,7 @@ pub mod import;
 pub mod render;
 pub mod store;
 pub mod sync;
+pub mod syntax;
 
 use thiserror::Error;
 
@@ -28,7 +29,10 @@ pub use store::{
     AppSettings, NoteUpdate, ResourceNoteRef, ResourceUsage, Store, SyncDiagnostics,
     CONFLICTS_FOLDER_TITLE,
 };
-pub use sync::{NetOptions, SyncClient, SyncProgress, SyncReport, WebDavSyncClient};
+pub use sync::{
+    check_github_latest_release, NetOptions, SyncClient, SyncProgress, SyncReport,
+    UpdateCheckResult, WebDavSyncClient,
+};
 
 pub type CoreResult<T> = Result<T, CoreError>;
 

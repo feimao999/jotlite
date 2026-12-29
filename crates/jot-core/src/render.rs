@@ -119,7 +119,8 @@ pub fn render_markdown_with_options(
     let has_mermaid = opts.mermaid && raw_html.contains("language-mermaid");
 
     let enhanced = apply_joplin_html_extensions(&raw_html, opts);
-    let sanitized = sanitize_html(&enhanced);
+    let highlighted = crate::syntax::highlight_code_blocks(&enhanced);
+    let sanitized = sanitize_html(&highlighted);
     RenderedMarkdown {
         html: sanitized,
         has_math,
@@ -733,6 +734,7 @@ fn sanitize_html(html: &str) -> String {
     );
     tag_attrs.insert("li", ["id", "class"].into_iter().collect());
     tag_attrs.insert("sup", ["class"].into_iter().collect());
+    tag_attrs.insert("img", ["width", "height"].into_iter().collect());
     for h in ["h1", "h2", "h3", "h4", "h5", "h6"] {
         tag_attrs.insert(h, ["id"].into_iter().collect());
     }
@@ -795,7 +797,7 @@ mod tests {
 
     #[test]
     fn preserves_br_nbsp_and_hr_in_markdown_and_tables() {
-        let md = "**audit**\n\n&nbsp;\n\n* * *\n\n| 汉字 | 说明 |\n| --- | --- |\n| 出会い | ～**に**会う<br><br>～**と**会う　有预谋 |\n";
+        let md = "**summary**\n\n&nbsp;\n\n* * *\n\n| 名称 | 说明 |\n| --- | --- |\n| 模块A | 示例**一**<br><br>示例**二**　全角备注 |\n";
         let rendered = render_markdown(md);
         assert!(
             rendered.html.contains("<hr>"),
