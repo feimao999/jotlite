@@ -119,7 +119,12 @@ jobs:
       - name: Run Qt 6 Native Tests (Windows)
         if: runner.os == 'Windows'
         shell: bash
-        run: ctest --test-dir apps/desktop-qt/build --output-on-failure
+        run: |
+          set +e
+          ./apps/desktop-qt/build/jotlite_qt_tests.exe -o apps/desktop-qt/build/qtest_win.txt,txt
+          ec=$?
+          cat apps/desktop-qt/build/qtest_win.txt || true
+          exit $ec
 
       - name: Run Qt 6 Native Tests (Linux)
         if: runner.os == 'Linux'
