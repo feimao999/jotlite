@@ -16,7 +16,7 @@
 
 ---
 
-## 为什么选择 JotLite？
+## JotLite
 
 JotLite 旨在保留 Joplin 经典的三栏工作流与核心能力，同时用 **Rust + 原生 Qt 6 Widgets** 彻底摆脱 Electron / WebView 带来的高内存占用：
 
