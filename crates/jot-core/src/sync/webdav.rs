@@ -189,6 +189,11 @@ impl WebDavSyncClient {
         Ok(Some(bytes.to_vec()))
     }
 
+    /// Downloads a single attachment blob (`resources/<id>`) on demand.
+    pub async fn get_blob(&self, id: JotId) -> CoreResult<Option<Vec<u8>>> {
+        self.get_bytes(&format!("resources/{}", id.to_hex())).await
+    }
+
     async fn put_bytes(
         &self,
         rel: &str,
@@ -419,7 +424,10 @@ impl WebDavSyncClient {
             }
         }
 
-        let download_blobs = self.net.resource_download_mode != "manual";
+        let download_blobs = !matches!(
+            self.net.resource_download_mode.as_str(),
+            "manual" | "on_demand"
+        );
         let concurrency = self.net.max_concurrent_connections.clamp(1, 20);
 
         struct FetchedDavItem {

@@ -802,7 +802,10 @@ impl SyncClient {
             }
 
             // Download changed items (and attachment blobs for resources) concurrently.
-            let download_blobs = self.net.resource_download_mode != "manual";
+            let download_blobs = !matches!(
+                self.net.resource_download_mode.as_str(),
+                "manual" | "on_demand"
+            );
             let concurrency = self.net.max_concurrent_connections.clamp(1, 20);
             let fetched_items: Vec<CoreResult<FetchedRemoteItem>> =
                 stream::iter(to_fetch.into_iter().map(|change| async move {
