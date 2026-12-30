@@ -522,12 +522,64 @@ impl Store {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "busy_timeout", 5000)?;
+        // Register deterministic inline-Markdown stripper for zero-copy FTS5 & LIKE search
+        conn.create_scalar_function(
+            "jot_plain",
+            1,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8
+                | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| {
+                let raw: Option<String> = ctx.get(0)?;
+                Ok(raw.map(|s| strip_inline_markdown(&s)))
+            },
+        )?;
         conn.execute_batch(SCHEMA_SQL)?;
         // Idempotent migration for existing databases created before `folders.sort_order`
         let _ = conn.execute(
             "ALTER TABLE folders ADD COLUMN sort_order REAL NOT NULL DEFAULT 0.0",
             [],
         );
+        // Idempotent one-time migration from legacy raw-body FTS5 (`content='notes'`)
+        // to zero-duplicate contentless FTS5 indexing `jot_plain()` stripped text.
+        let fts_sql: Option<String> = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'notes_fts'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if !fts_sql
+            .as_deref()
+            .is_some_and(|s| s.contains("contentless_delete=1"))
+        {
+            conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 DROP TRIGGER IF EXISTS notes_ai;
+                 DROP TRIGGER IF EXISTS notes_ad;
+                 DROP TRIGGER IF EXISTS notes_au;
+                 DROP TABLE IF EXISTS notes_fts;
+                 CREATE VIRTUAL TABLE notes_fts USING fts5(
+                     title,
+                     body,
+                     content='',
+                     contentless_delete=1,
+                     tokenize='trigram'
+                 );
+                 CREATE TRIGGER notes_ai AFTER INSERT ON notes BEGIN
+                     INSERT INTO notes_fts(rowid, title, body) VALUES (new.rowid, jot_plain(new.title), jot_plain(new.body));
+                 END;
+                 CREATE TRIGGER notes_ad AFTER DELETE ON notes BEGIN
+                     DELETE FROM notes_fts WHERE rowid = old.rowid;
+                 END;
+                 CREATE TRIGGER notes_au AFTER UPDATE OF title, body ON notes BEGIN
+                     DELETE FROM notes_fts WHERE rowid = old.rowid;
+                     INSERT INTO notes_fts(rowid, title, body) VALUES (new.rowid, jot_plain(new.title), jot_plain(new.body));
+                 END;
+                 INSERT INTO notes_fts(rowid, title, body)
+                     SELECT rowid, jot_plain(title), jot_plain(body) FROM notes;
+                 COMMIT;",
+            )?;
+        }
         Ok(Self {
             conn: Mutex::new(conn),
             resources_dir,
@@ -1012,20 +1064,21 @@ impl Store {
         }
 
         let tokens: Vec<&str> = trimmed.split_whitespace().collect();
-        let can_use_fts = !tokens.is_empty() && tokens.iter().all(|t| t.chars().count() >= 3);
+        let plain_tokens: Vec<String> = tokens.iter().map(|t| strip_inline_markdown(t)).collect();
+        let can_use_fts =
+            !plain_tokens.is_empty() && plain_tokens.iter().all(|t| t.chars().count() >= 3);
         let limit_i64 = limit.clamp(1, 200) as i64;
         let highlight_terms = parsed.highlight_terms;
 
         if can_use_fts {
-            let fts_expr = tokens
+            let fts_expr = plain_tokens
                 .iter()
                 .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
                 .collect::<Vec<_>>()
                 .join(" AND ");
 
             let mut stmt = conn.prepare(
-                "SELECT n.id, n.parent_id, n.title,
-                        snippet(notes_fts, 1, '<mark>', '</mark>', '…', 24) AS snip,
+                "SELECT n.id, n.parent_id, n.title, n.body,
                         n.user_updated_time,
                         bm25(notes_fts, 5.0, 1.0) AS rank,
                         n.is_todo, n.todo_due, n.todo_completed, n.is_conflict
@@ -1051,13 +1104,14 @@ impl Store {
                 ))
             })?;
 
+            let primary_token = tokens[0];
             let mut hits = Vec::new();
             for r in rows {
                 let (
                     id_str,
                     parent_str,
                     title,
-                    snippet,
+                    body,
                     updated_time,
                     rank,
                     is_todo,
@@ -1065,6 +1119,7 @@ impl Store {
                     todo_completed,
                     is_conflict,
                 ) = r?;
+                let snippet = build_fallback_snippet(&body, primary_token);
                 hits.push(SearchHit {
                     note_id: parse_id(&id_str)?,
                     parent_id: parse_opt_id(parent_str)?,
@@ -1081,17 +1136,26 @@ impl Store {
             }
             Ok(hits)
         } else {
-            // Short query fallback (handles 1–2 Chinese characters seamlessly).
+            // Short query fallback (handles 1–2 CJK chars & raw/inline-formatted matches).
             let mut conditions = Vec::new();
             let mut sql_params: Vec<rusqlite::types::Value> = Vec::new();
-            for token in &tokens {
-                let escaped = escape_like(token);
-                let pattern = format!("%{escaped}%");
-                let p_idx = sql_params.len() + 1;
-                conditions.push(format!(
-                    "(lower(title) LIKE lower(?{p_idx}) ESCAPE '\\' OR lower(body) LIKE lower(?{p_idx}) ESCAPE '\\')"
-                ));
-                sql_params.push(rusqlite::types::Value::Text(pattern));
+            for (token, plain_tok) in tokens.iter().zip(plain_tokens.iter()) {
+                let raw_pat = format!("%{}%", escape_like(token));
+                let raw_idx = sql_params.len() + 1;
+                sql_params.push(rusqlite::types::Value::Text(raw_pat));
+                if !plain_tok.is_empty() {
+                    let plain_pat = format!("%{}%", escape_like(plain_tok));
+                    let plain_idx = sql_params.len() + 1;
+                    sql_params.push(rusqlite::types::Value::Text(plain_pat));
+                    conditions.push(format!(
+                        "(lower(title) LIKE lower(?{raw_idx}) ESCAPE '\\' OR lower(body) LIKE lower(?{raw_idx}) ESCAPE '\\' \
+                         OR lower(jot_plain(title)) LIKE lower(?{plain_idx}) ESCAPE '\\' OR lower(jot_plain(body)) LIKE lower(?{plain_idx}) ESCAPE '\\')"
+                    ));
+                } else {
+                    conditions.push(format!(
+                        "(lower(title) LIKE lower(?{raw_idx}) ESCAPE '\\' OR lower(body) LIKE lower(?{raw_idx}) ESCAPE '\\')"
+                    ));
+                }
             }
             let limit_idx = sql_params.len() + 1;
             sql_params.push(rusqlite::types::Value::Integer(limit_i64));
@@ -2107,18 +2171,164 @@ fn escape_like(input: &str) -> String {
         .replace('_', "\\_")
 }
 
+/// Strips inline Markdown formatting delimiters (`**`, `__`, `==`, `~~`, `++`, `*`, `` ` ``,
+/// emphasis `_`) and inline HTML tags (`<b>`, `<strong>`, `<em>`, `<mark>`, `<u>`, `<span>`,
+/// `<a>`, `<br>`, etc.) so queries like `あいうえ` match `**あ**いうえ` without duplicating
+/// note text on disk. Preserves ASCII `snake_case` underscores and spaced `*` operators.
+pub(super) fn strip_inline_markdown(input: &str) -> String {
+    let chars: Vec<char> = input.chars().collect();
+    let len = chars.len();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+
+    while i < len {
+        let ch = chars[i];
+
+        // Inline HTML tags
+        if ch == '<' {
+            if let Some((end_idx, is_br)) = match_inline_html_tag(&chars, i) {
+                if is_br && !out.ends_with(|c: char| c.is_whitespace()) {
+                    out.push(' ');
+                }
+                i = end_idx;
+                continue;
+            }
+        }
+
+        // `&nbsp;` entity -> single space
+        if ch == '&' && i + 6 <= len {
+            let matches_nbsp = chars[i + 1].eq_ignore_ascii_case(&'n')
+                && chars[i + 2].eq_ignore_ascii_case(&'b')
+                && chars[i + 3].eq_ignore_ascii_case(&'s')
+                && chars[i + 4].eq_ignore_ascii_case(&'p')
+                && chars[i + 5] == ';';
+            if matches_nbsp {
+                out.push(' ');
+                i += 6;
+                continue;
+            }
+        }
+
+        // Double/triple inline delimiters: **, __, ==, ~~, ++
+        if matches!(ch, '*' | '_' | '=' | '~' | '+') && i + 1 < len && chars[i + 1] == ch {
+            while i < len && chars[i] == ch {
+                i += 1;
+            }
+            continue;
+        }
+
+        // Single `*`: keep if surrounded by whitespace (e.g. `2 * 3`), strip otherwise
+        if ch == '*' {
+            let prev_ws = i > 0 && chars[i - 1].is_whitespace();
+            let next_ws = i + 1 < len && chars[i + 1].is_whitespace();
+            if prev_ws && next_ws {
+                out.push('*');
+            }
+            i += 1;
+            continue;
+        }
+
+        // Single `_`: preserve ASCII `snake_case`, strip emphasis underscores
+        if ch == '_' {
+            let prev_alnum = i > 0 && chars[i - 1].is_ascii_alphanumeric();
+            let next_alnum = i + 1 < len && chars[i + 1].is_ascii_alphanumeric();
+            if prev_alnum && next_alnum {
+                out.push('_');
+            }
+            i += 1;
+            continue;
+        }
+
+        // Inline code backticks
+        if ch == '`' {
+            i += 1;
+            continue;
+        }
+
+        out.push(ch);
+        i += 1;
+    }
+
+    out
+}
+
+fn match_inline_html_tag(chars: &[char], start: usize) -> Option<(usize, bool)> {
+    let len = chars.len();
+    let max_end = (start + 200).min(len);
+    let mut j = start + 1;
+    if j >= max_end {
+        return None;
+    }
+    if chars[j] == '/' {
+        j += 1;
+    }
+    let name_start = j;
+    while j < max_end && chars[j].is_ascii_alphabetic() {
+        j += 1;
+    }
+    if j == name_start {
+        return None;
+    }
+    // Must be followed by `>`, `/`, or whitespace
+    if j >= max_end || !(chars[j] == '>' || chars[j] == '/' || chars[j].is_whitespace()) {
+        return None;
+    }
+    let tag_name: String = chars[name_start..j]
+        .iter()
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    let is_br = tag_name == "br";
+    let is_inline = is_br
+        || matches!(
+            tag_name.as_str(),
+            "b" | "strong"
+                | "i"
+                | "em"
+                | "u"
+                | "s"
+                | "del"
+                | "ins"
+                | "mark"
+                | "sub"
+                | "sup"
+                | "code"
+                | "span"
+                | "font"
+                | "a"
+                | "small"
+                | "big"
+                | "kbd"
+                | "ruby"
+                | "rp"
+                | "rt"
+        );
+    if !is_inline {
+        return None;
+    }
+    while j < max_end {
+        if chars[j] == '>' {
+            return Some((j + 1, is_br));
+        }
+        if chars[j] == '<' {
+            return None;
+        }
+        j += 1;
+    }
+    None
+}
+
 fn build_fallback_snippet(body: &str, token: &str) -> String {
-    let lower_body = body.to_lowercase();
-    let lower_token = token.to_lowercase();
-    if let Some(byte_idx) = lower_body.find(&lower_token) {
-        // Map byte offset safely on original string by iterating char indices.
-        let char_pos = body
-            .char_indices()
-            .take_while(|(i, _)| *i < byte_idx)
-            .count();
-        let chars: Vec<char> = body.chars().collect();
-        let start = char_pos.saturating_sub(24);
-        let end = (char_pos + token.chars().count() + 48).min(chars.len());
+    let excerpt_from = |src: &str, tok: &str| -> Option<String> {
+        let lower_src = src.to_lowercase();
+        let lower_tok = tok.to_lowercase();
+        if lower_tok.is_empty() {
+            return None;
+        }
+        let byte_idx = lower_src.find(&lower_tok)?;
+        let char_pos = lower_src[..byte_idx].chars().count();
+        let chars: Vec<char> = src.chars().collect();
+        let start = char_pos.saturating_sub(24).min(chars.len());
+        let end = (char_pos + tok.chars().count() + 48).min(chars.len());
         let mut snippet = String::new();
         if start > 0 {
             snippet.push('…');
@@ -2129,10 +2339,18 @@ fn build_fallback_snippet(body: &str, token: &str) -> String {
         if end < chars.len() {
             snippet.push('…');
         }
-        snippet
-    } else {
-        make_excerpt(body, 96)
+        Some(snippet)
+    };
+
+    if let Some(s) = excerpt_from(body, token) {
+        return s;
     }
+    let plain_body = strip_inline_markdown(body);
+    let plain_tok = strip_inline_markdown(token);
+    if let Some(s) = excerpt_from(&plain_body, &plain_tok) {
+        return s;
+    }
+    make_excerpt(body, 96)
 }
 
 #[cfg(test)]
@@ -2367,5 +2585,62 @@ mod tests {
         assert_eq!(freed, 4);
         assert!(store.get_resource(used.id).unwrap().is_some());
         assert!(store.get_resource(orphan.id).unwrap().is_none());
+    }
+
+    #[test]
+    fn search_ignores_inline_markdown_without_duplicating_body() {
+        assert_eq!(strip_inline_markdown("**あ**いうえ"), "あいうえ");
+        assert_eq!(strip_inline_markdown("か**きく**けこ"), "かきくけこ");
+        assert_eq!(strip_inline_markdown("==**重要**=="), "重要");
+        assert_eq!(strip_inline_markdown("<b>あ</b>いうえ"), "あいうえ");
+        assert_eq!(strip_inline_markdown("snake_case_id"), "snake_case_id");
+        assert_eq!(strip_inline_markdown("2 * 3 = 6"), "2 * 3 = 6");
+        assert_eq!(strip_inline_markdown("hello&nbsp;world"), "hello world");
+
+        let store = Store::open_in_memory().unwrap();
+        let lang = store.create_folder("语言学习", None).unwrap();
+        let n1 = store
+            .create_note(
+                Some(lang.id),
+                "发音表",
+                "| 词 | 读音 |\n| --- | --- |\n| 样本 | **あ**いうえ / <u>かき</u>くけこ |",
+            )
+            .unwrap();
+
+        // FTS5 trigram query (>= 3 chars) matches formatted text
+        let r_fts = store.search("あいうえ", 20).unwrap();
+        assert_eq!(r_fts.len(), 1);
+        assert_eq!(r_fts[0].note_id, n1.id);
+
+        // HTML inline tag formatted match
+        let r_html = store.search("かきくけこ", 20).unwrap();
+        assert_eq!(r_html.len(), 1);
+        assert_eq!(r_html[0].note_id, n1.id);
+
+        // Short 2-char fallback query matches across bold boundary
+        let r_short = store.search("あい", 20).unwrap();
+        assert_eq!(r_short.len(), 1);
+        assert_eq!(r_short[0].note_id, n1.id);
+
+        // Advanced filter query matches formatted text
+        let r_adv = store.search("notebook:语言学习 あいうえ", 20).unwrap();
+        assert_eq!(r_adv.len(), 1);
+        assert_eq!(r_adv[0].note_id, n1.id);
+
+        // Update + delete work cleanly with contentless_delete=1 FTS5 triggers
+        store
+            .update_note(
+                n1.id,
+                NoteUpdate {
+                    body: Some("更新后 ==**さしす**せそ==".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert!(store.search("あいうえ", 20).unwrap().is_empty());
+        assert_eq!(store.search("さしすせそ", 20).unwrap().len(), 1);
+
+        store.delete_note(n1.id).unwrap();
+        assert!(store.search("さしすせそ", 20).unwrap().is_empty());
     }
 }

@@ -29,7 +29,7 @@ int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("JotLite"));
     app.setOrganizationName(QStringLiteral("JotLite"));
-    app.setApplicationVersion(QStringLiteral("0.3.12"));
+    app.setApplicationVersion(QStringLiteral("0.3.13"));
     app.setWindowIcon(QIcon(QStringLiteral(":/icon.png")));
     app.setQuitOnLastWindowClosed(false);
     QPixmapCache::setCacheLimit(4096); // 4 MB cap instead of Qt's 10 MB default

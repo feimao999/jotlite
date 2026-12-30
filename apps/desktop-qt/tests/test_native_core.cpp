@@ -20,6 +20,7 @@
 #include "dialogs/NoteWindow.h"
 #include "dialogs/SettingsDialog.h"
 #include "platform/SingleInstanceGuard.h"
+#include "widgets/FindReplaceBar.h"
 #include "widgets/JotTextDocument.h"
 #include "widgets/MarkdownCodeEditor.h"
 #include "widgets/MarkdownHighlighter.h"
@@ -1033,6 +1034,27 @@ private slots:
         const QString bkPath = bkRes.value.toObject().value(QStringLiteral("path")).toString();
         QVERIFY(QFileInfo::exists(bkPath));
         QVERIFY(bkRes.value.toObject().value(QStringLiteral("size_bytes")).toInteger() > 0);
+
+        // 4. FindReplaceBar icon buttons (never clipped by QPushButton padding)
+        FindReplaceBar findBar;
+        findBar.setTheme(ThemeManager::paletteFor(QStringLiteral("light")));
+        findBar.openFind(false);
+        auto *prevBtn = findBar.findChild<QToolButton *>(QStringLiteral("FindPrevBtn"));
+        auto *nextBtn = findBar.findChild<QToolButton *>(QStringLiteral("FindNextBtn"));
+        auto *closeBtn = findBar.findChild<QToolButton *>(QStringLiteral("FindCloseBtn"));
+        QVERIFY(prevBtn && !prevBtn->icon().isNull());
+        QVERIFY(nextBtn && !nextBtn->icon().isNull());
+        QVERIFY(closeBtn && !closeBtn->icon().isNull());
+
+        // 5. Format-agnostic in-note find & highlight across inline Markdown markers
+        MarkdownCodeEditor fmtEd;
+        fmtEd.setMarkdownQuietly(QStringLiteral("| 词 | 读音 |\n| --- | --- |\n| 样本 | **あ**いうえ |\n| 二 | <u>かき</u>くけこ |"));
+        QVERIFY(fmtEd.findText(QStringLiteral("あいうえ"), false, false));
+        QCOMPARE(fmtEd.textCursor().selectedText(), QStringLiteral("**あ**いうえ"));
+        QVERIFY(fmtEd.findText(QStringLiteral("かきくけこ"), false, false));
+        QVERIFY(fmtEd.textCursor().selectedText().contains(QStringLiteral("くけこ")));
+        fmtEd.setSearchHighlightTerms({QStringLiteral("あいうえ")}, true);
+        QVERIFY(!fmtEd.extraSelections().isEmpty());
 
         client.close();
     }

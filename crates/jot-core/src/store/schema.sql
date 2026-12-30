@@ -121,24 +121,25 @@ CREATE TABLE IF NOT EXISTS master_keys (
     content            TEXT NOT NULL
 );
 
--- FTS5 virtual table with trigram tokenizer for substring + CJK full-text search
+-- Contentless FTS5 virtual table with trigram tokenizer for substring + CJK full-text search.
+-- Indexes inline-stripped text via `jot_plain()` without duplicating note bodies on disk.
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
     title,
     body,
-    content='notes',
-    content_rowid='rowid',
+    content='',
+    contentless_delete=1,
     tokenize='trigram'
 );
 
 CREATE TRIGGER IF NOT EXISTS notes_ai AFTER INSERT ON notes BEGIN
-    INSERT INTO notes_fts(rowid, title, body) VALUES (new.rowid, new.title, new.body);
+    INSERT INTO notes_fts(rowid, title, body) VALUES (new.rowid, jot_plain(new.title), jot_plain(new.body));
 END;
 
 CREATE TRIGGER IF NOT EXISTS notes_ad AFTER DELETE ON notes BEGIN
-    INSERT INTO notes_fts(notes_fts, rowid, title, body) VALUES('delete', old.rowid, old.title, old.body);
+    DELETE FROM notes_fts WHERE rowid = old.rowid;
 END;
 
-CREATE TRIGGER IF NOT EXISTS notes_au AFTER UPDATE ON notes BEGIN
-    INSERT INTO notes_fts(notes_fts, rowid, title, body) VALUES('delete', old.rowid, old.title, old.body);
-    INSERT INTO notes_fts(rowid, title, body) VALUES (new.rowid, new.title, new.body);
+CREATE TRIGGER IF NOT EXISTS notes_au AFTER UPDATE OF title, body ON notes BEGIN
+    DELETE FROM notes_fts WHERE rowid = old.rowid;
+    INSERT INTO notes_fts(rowid, title, body) VALUES (new.rowid, jot_plain(new.title), jot_plain(new.body));
 END;

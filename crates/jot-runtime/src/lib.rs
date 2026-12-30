@@ -738,7 +738,7 @@ impl JotRuntime {
                 };
                 let dir = std::env::temp_dir().join("jotlite-attachments");
                 std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-                let safe_name: String = res
+                let mut safe_name: String = res
                     .filename
                     .chars()
                     .map(|c| match c {
@@ -746,11 +746,28 @@ impl JotRuntime {
                         _ => c,
                     })
                     .collect();
-                let safe_name = if safe_name.trim().is_empty() {
-                    format!("{id_str}.bin")
-                } else {
-                    format!("{}_{}", &id_str[..id_str.len().min(8)], safe_name)
+                let ext_from_mime = match res.mime.trim().to_ascii_lowercase().as_str() {
+                    "image/png" => Some("png"),
+                    "image/jpeg" | "image/jpg" => Some("jpg"),
+                    "image/webp" => Some("webp"),
+                    "image/gif" => Some("gif"),
+                    "image/bmp" => Some("bmp"),
+                    "image/svg+xml" => Some("svg"),
+                    "image/avif" => Some("avif"),
+                    "application/pdf" => Some("pdf"),
+                    _ => None,
                 };
+                if safe_name.trim().is_empty() {
+                    safe_name = format!("{id_str}.{}", ext_from_mime.unwrap_or("bin"));
+                } else {
+                    if !safe_name.contains('.') {
+                        if let Some(ext) = ext_from_mime {
+                            safe_name.push('.');
+                            safe_name.push_str(ext);
+                        }
+                    }
+                    safe_name = format!("{}_{}", &id_str[..id_str.len().min(8)], safe_name);
+                }
                 let target = dir.join(safe_name);
                 std::fs::write(&target, &data).map_err(|e| e.to_string())?;
                 open_path_in_os(&target)?;

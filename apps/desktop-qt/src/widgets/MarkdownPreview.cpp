@@ -133,6 +133,19 @@ void MarkdownPreview::setSearchHighlightTerms(const QStringList &terms, bool scr
     applySearchHighlights(scrollToFirst);
 }
 
+bool MarkdownPreview::findText(const QString &query, bool backward, bool caseSensitive) {
+    if (query.isEmpty() || !m_doc) return false;
+    QTextDocument::FindFlags flags;
+    if (backward) flags |= QTextDocument::FindBackward;
+    if (caseSensitive) flags |= QTextDocument::FindCaseSensitively;
+    if (find(query, flags)) return true;
+
+    QTextCursor c = textCursor();
+    c.movePosition(backward ? QTextCursor::End : QTextCursor::Start);
+    setTextCursor(c);
+    return find(query, flags);
+}
+
 void MarkdownPreview::applySearchHighlights(bool scrollToFirst) {
     QList<QTextEdit::ExtraSelection> sels;
     if (!m_searchTerms.isEmpty() && m_doc) {

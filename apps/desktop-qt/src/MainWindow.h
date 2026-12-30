@@ -79,7 +79,7 @@ private:
     void handleFormatAction(const QString &action);
     void handlePreviewCheckboxToggle(int checkboxIndex);
     void handleInternalLink(const QString &targetId);
-    void handleOpenImageLightbox(const QString &resourceId);
+    void handleOpenImageExternal(const QString &resourceId);
     void handleTogglePinNote(const QString &noteId);
     void refreshOutlinePanel();
     void refreshBacklinksPanel();

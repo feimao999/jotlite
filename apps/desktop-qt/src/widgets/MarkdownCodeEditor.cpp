@@ -463,12 +463,217 @@ void MarkdownCodeEditor::resizeEvent(QResizeEvent *event) {
     }
 }
 
+namespace {
+
+    bool isInlineHtmlTag(const QString &s, int start, int *endOut, bool *isBrOut) {
+        const int len = s.size();
+        const int maxEnd = qMin(start + 200, len);
+        int j = start + 1;
+        if (j >= maxEnd) return false;
+        if (s.at(j) == QLatin1Char('/')) ++j;
+        const int nameStart = j;
+        while (j < maxEnd && s.at(j).isLetter() && s.at(j).unicode() < 128) ++j;
+        if (j == nameStart || j >= maxEnd) return false;
+        const QChar after = s.at(j);
+        if (after != QLatin1Char('>') && after != QLatin1Char('/') && !after.isSpace()) return false;
+        const QString tag = s.mid(nameStart, j - nameStart).toLower();
+        const bool br = (tag == QLatin1String("br"));
+        const bool ok = br
+            || tag == QLatin1String("b") || tag == QLatin1String("strong")
+            || tag == QLatin1String("i") || tag == QLatin1String("em")
+            || tag == QLatin1String("u") || tag == QLatin1String("s")
+            || tag == QLatin1String("del") || tag == QLatin1String("ins")
+            || tag == QLatin1String("mark") || tag == QLatin1String("sub")
+            || tag == QLatin1String("sup") || tag == QLatin1String("code")
+            || tag == QLatin1String("span") || tag == QLatin1String("font")
+            || tag == QLatin1String("a") || tag == QLatin1String("small")
+            || tag == QLatin1String("big") || tag == QLatin1String("kbd")
+            || tag == QLatin1String("ruby") || tag == QLatin1String("rp")
+            || tag == QLatin1String("rt");
+        if (!ok) return false;
+        while (j < maxEnd) {
+            if (s.at(j) == QLatin1Char('>')) {
+                if (endOut) *endOut = j + 1;
+                if (isBrOut) *isBrOut = br;
+                return true;
+            }
+            if (s.at(j) == QLatin1Char('<')) return false;
+            ++j;
+        }
+        return false;
+    }
+
+    struct PlainTextMap {
+        QString plain;
+        QVector<int> origStart;
+    };
+
+    PlainTextMap buildPlainTextMap(const QString &raw) {
+        PlainTextMap map;
+        const int len = raw.size();
+        map.plain.reserve(len);
+        map.origStart.reserve(len);
+        int i = 0;
+        while (i < len) {
+            const QChar ch = raw.at(i);
+            if (ch == QLatin1Char('<')) {
+                int tagEnd = 0;
+                bool isBr = false;
+                if (isInlineHtmlTag(raw, i, &tagEnd, &isBr)) {
+                    if (isBr && (map.plain.isEmpty() || !map.plain.back().isSpace())) {
+                        map.plain.append(QLatin1Char(' '));
+                        map.origStart.append(i);
+                    }
+                    i = tagEnd;
+                    continue;
+                }
+            }
+            if (ch == QLatin1Char('&') && i + 6 <= len
+                && raw.mid(i, 6).compare(QLatin1String("&nbsp;"), Qt::CaseInsensitive) == 0) {
+                map.plain.append(QLatin1Char(' '));
+                map.origStart.append(i);
+                i += 6;
+                continue;
+            }
+            if ((ch == QLatin1Char('*') || ch == QLatin1Char('_') || ch == QLatin1Char('=')
+                 || ch == QLatin1Char('~') || ch == QLatin1Char('+'))
+                && i + 1 < len && raw.at(i + 1) == ch) {
+                while (i < len && raw.at(i) == ch) ++i;
+                continue;
+            }
+            if (ch == QLatin1Char('*')) {
+                const bool prevWs = (i > 0 && raw.at(i - 1).isSpace());
+                const bool nextWs = (i + 1 < len && raw.at(i + 1).isSpace());
+                if (prevWs && nextWs) {
+                    map.plain.append(ch);
+                    map.origStart.append(i);
+                }
+                ++i;
+                continue;
+            }
+            if (ch == QLatin1Char('_')) {
+                const bool prevAlnum = (i > 0 && raw.at(i - 1).unicode() < 128 && raw.at(i - 1).isLetterOrNumber());
+                const bool nextAlnum = (i + 1 < len && raw.at(i + 1).unicode() < 128 && raw.at(i + 1).isLetterOrNumber());
+                if (prevAlnum && nextAlnum) {
+                    map.plain.append(ch);
+                    map.origStart.append(i);
+                }
+                ++i;
+                continue;
+            }
+            if (ch == QLatin1Char('`')) {
+                ++i;
+                continue;
+            }
+            map.plain.append(ch);
+            map.origStart.append(i);
+            ++i;
+        }
+        return map;
+    }
+
+    bool queryHasInlineSyntax(const QString &q) {
+        for (const QChar c : q) {
+            if (c == QLatin1Char('*') || c == QLatin1Char('_') || c == QLatin1Char('=')
+                || c == QLatin1Char('~') || c == QLatin1Char('+') || c == QLatin1Char('`')
+                || c == QLatin1Char('<')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void expandSpanToOpeningDelimiter(const QString &raw, int *docStart, int *docEnd) {
+        if (!docStart || !docEnd || *docStart < 2) return;
+        const QStringView span(raw.constData() + *docStart, *docEnd - *docStart);
+        static const QStringList markers = {
+            QStringLiteral("**"), QStringLiteral("__"), QStringLiteral("=="),
+            QStringLiteral("~~"), QStringLiteral("++")
+        };
+        for (const QString &m : markers) {
+            if (raw.mid(*docStart - 2, 2) == m && span.contains(m)) {
+                *docStart -= 2;
+                break;
+            }
+        }
+    }
+
+    bool findInPlainMap(
+        const QString &raw,
+        const PlainTextMap &map,
+        const QString &plainQuery,
+        int docAnchorPos,
+        bool backward,
+        bool caseSensitive,
+        int *outDocStart,
+        int *outDocEnd
+    ) {
+        if (plainQuery.isEmpty() || map.plain.isEmpty()) return false;
+        const Qt::CaseSensitivity cs = caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
+        int hitPlainIdx = -1;
+        if (!backward) {
+            int startPlain = 0;
+            while (startPlain < map.origStart.size() && map.origStart.at(startPlain) < docAnchorPos) {
+                ++startPlain;
+            }
+            hitPlainIdx = map.plain.indexOf(plainQuery, startPlain, cs);
+            if (hitPlainIdx < 0 && startPlain > 0) {
+                hitPlainIdx = map.plain.indexOf(plainQuery, 0, cs);
+            }
+        } else {
+            int maxPlainEnd = map.origStart.size();
+            while (maxPlainEnd > 0 && map.origStart.at(maxPlainEnd - 1) >= docAnchorPos) {
+                --maxPlainEnd;
+            }
+            const int searchFrom = maxPlainEnd - plainQuery.size();
+            if (searchFrom >= 0) {
+                hitPlainIdx = map.plain.lastIndexOf(plainQuery, searchFrom, cs);
+            }
+            if (hitPlainIdx < 0) {
+                hitPlainIdx = map.plain.lastIndexOf(plainQuery, -1, cs);
+            }
+        }
+        if (hitPlainIdx < 0 || hitPlainIdx + plainQuery.size() > map.origStart.size()) {
+            return false;
+        }
+        int dStart = map.origStart.at(hitPlainIdx);
+        int dEnd = map.origStart.at(hitPlainIdx + plainQuery.size() - 1) + 1;
+        expandSpanToOpeningDelimiter(raw, &dStart, &dEnd);
+        if (outDocStart) *outDocStart = dStart;
+        if (outDocEnd) *outDocEnd = dEnd;
+        return true;
+    }
+
+    bool findFirstInEditor(QTextDocument *doc, const QString &term, QTextCursor *outCursor) {
+        if (!doc || term.isEmpty()) return false;
+        QTextCursor lit = doc->find(term, 0);
+        if (!lit.isNull()) {
+            if (outCursor) *outCursor = lit;
+            return true;
+        }
+        const QString raw = doc->toPlainText();
+        const PlainTextMap map = buildPlainTextMap(raw);
+        const QString plainTerm = buildPlainTextMap(term).plain;
+        int dStart = 0;
+        int dEnd = 0;
+        if (findInPlainMap(raw, map, plainTerm, 0, false, false, &dStart, &dEnd)) {
+            QTextCursor c(doc);
+            c.setPosition(dStart);
+            c.setPosition(dEnd, QTextCursor::KeepAnchor);
+            if (outCursor) *outCursor = c;
+            return true;
+        }
+        return false;
+    }
+
+} // namespace
+
 void MarkdownCodeEditor::setSearchHighlightTerms(const QStringList &terms, bool scrollToFirst) {
     m_searchTerms = terms;
     updateActiveLineHighlight();
     if (scrollToFirst && !m_searchTerms.isEmpty()) {
-        QTextCursor first = document()->find(m_searchTerms.first(), 0);
-        if (!first.isNull()) {
+        QTextCursor first;
+        if (findFirstInEditor(document(), m_searchTerms.first(), &first) && !first.isNull()) {
             setTextCursor(first);
             ensureCursorVisible();
         }
@@ -548,17 +753,39 @@ void MarkdownCodeEditor::updateActiveLineHighlight() {
                                               : QColor(QStringLiteral("#fde047"));
         const QColor hitFg = m_palette.isDark ? QColor(QStringLiteral("#fef08a"))
                                               : QColor(QStringLiteral("#111827"));
+        const QString raw = toPlainText();
+        const PlainTextMap map = buildPlainTextMap(raw);
         int totalHits = 0;
         for (const QString &term : m_searchTerms) {
             if (term.trimmed().isEmpty()) continue;
-            QTextCursor cur(document());
-            while (totalHits < 400 && !(cur = document()->find(term, cur)).isNull()) {
-                QTextEdit::ExtraSelection hs;
-                hs.cursor = cur;
-                hs.format.setBackground(hitBg);
-                hs.format.setForeground(hitFg);
-                sels.append(hs);
-                ++totalHits;
+            const QString plainTerm = buildPlainTextMap(term).plain;
+            if (!plainTerm.isEmpty() && !queryHasInlineSyntax(term)) {
+                int idx = 0;
+                while (totalHits < 400 && (idx = map.plain.indexOf(plainTerm, idx, Qt::CaseInsensitive)) >= 0) {
+                    int dStart = map.origStart.at(idx);
+                    int dEnd = map.origStart.at(idx + plainTerm.size() - 1) + 1;
+                    expandSpanToOpeningDelimiter(raw, &dStart, &dEnd);
+                    QTextCursor cur(document());
+                    cur.setPosition(dStart);
+                    cur.setPosition(dEnd, QTextCursor::KeepAnchor);
+                    QTextEdit::ExtraSelection hs;
+                    hs.cursor = cur;
+                    hs.format.setBackground(hitBg);
+                    hs.format.setForeground(hitFg);
+                    sels.append(hs);
+                    ++totalHits;
+                    idx += plainTerm.size();
+                }
+            } else {
+                QTextCursor cur(document());
+                while (totalHits < 400 && !(cur = document()->find(term, cur)).isNull()) {
+                    QTextEdit::ExtraSelection hs;
+                    hs.cursor = cur;
+                    hs.format.setBackground(hitBg);
+                    hs.format.setForeground(hitFg);
+                    sels.append(hs);
+                    ++totalHits;
+                }
             }
         }
     }
@@ -1006,13 +1233,43 @@ bool MarkdownCodeEditor::findText(const QString &query, bool backward, bool case
     QTextDocument::FindFlags flags;
     if (backward) flags |= QTextDocument::FindBackward;
     if (caseSensitive) flags |= QTextDocument::FindCaseSensitively;
-    if (find(query, flags)) return true;
 
-    // Wrap around
-    QTextCursor c = textCursor();
-    c.movePosition(backward ? QTextCursor::End : QTextCursor::Start);
-    setTextCursor(c);
-    return find(query, flags);
+    const bool hasSyntax = queryHasInlineSyntax(query);
+    if (hasSyntax) {
+        if (find(query, flags)) return true;
+        QTextCursor wrap = textCursor();
+        wrap.movePosition(backward ? QTextCursor::End : QTextCursor::Start);
+        setTextCursor(wrap);
+        if (find(query, flags)) return true;
+    }
+
+    // Format-agnostic search: matches across inline Markdown/HTML markers (e.g. `**あ**いうえ`)
+    const QString raw = toPlainText();
+    const PlainTextMap map = buildPlainTextMap(raw);
+    const QString plainQuery = buildPlainTextMap(query).plain;
+    if (!plainQuery.isEmpty()) {
+        const QTextCursor cur = textCursor();
+        const int anchorPos = backward ? cur.selectionStart() : cur.selectionEnd();
+        int dStart = 0;
+        int dEnd = 0;
+        if (findInPlainMap(raw, map, plainQuery, anchorPos, backward, caseSensitive, &dStart, &dEnd)) {
+            QTextCursor next(document());
+            next.setPosition(dStart);
+            next.setPosition(dEnd, QTextCursor::KeepAnchor);
+            setTextCursor(next);
+            ensureCursorVisible();
+            return true;
+        }
+    }
+
+    if (!hasSyntax) {
+        if (find(query, flags)) return true;
+        QTextCursor c = textCursor();
+        c.movePosition(backward ? QTextCursor::End : QTextCursor::Start);
+        setTextCursor(c);
+        return find(query, flags);
+    }
+    return false;
 }
 
 int MarkdownCodeEditor::replaceCurrent(const QString &query, const QString &replacement, bool caseSensitive) {

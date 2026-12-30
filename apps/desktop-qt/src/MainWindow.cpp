@@ -52,7 +52,6 @@
 #include "dialogs/AttachmentsDialog.h"
 #include "dialogs/GotoAnythingDialog.h"
 #include "dialogs/HistoryDialog.h"
-#include "dialogs/ImageLightboxDialog.h"
 #include "dialogs/InfoDialog.h"
 #include "dialogs/NotePropertiesDialog.h"
 #include "dialogs/NoteWindow.h"
@@ -434,15 +433,28 @@ void MainWindow::buildUi() {
 
     // Find & replace bar
     m_findBar = new FindReplaceBar(editorPane);
-    connect(m_findBar, &FindReplaceBar::findNextRequested, this, [this](const QString &q, bool cs) {
-        const bool ok = (m_layout == LayoutWysiwyg) ? m_wysiwyg->findText(q, false, cs)
-                                                    : m_codeEditor->findText(q, false, cs);
+    auto runInNoteFind = [this](const QString &q, bool backward, bool cs) {
+        bool ok = false;
+        if (m_layout == LayoutWysiwyg) {
+            ok = m_wysiwyg->findText(q, backward, cs);
+        } else if (m_layout == LayoutPreviewOnly) {
+            ok = m_preview->findText(q, backward, cs);
+        } else {
+            ok = m_codeEditor->findText(q, backward, cs);
+            if (m_layout == LayoutSplit && m_preview) {
+                m_preview->setSearchHighlightTerms(q.isEmpty() ? m_searchHighlightTerms : QStringList{q}, false);
+            }
+        }
         m_findBar->setStatus(ok ? QString() : L("未找到匹配项", "No match"));
+    };
+    connect(m_findBar, &FindReplaceBar::findNextRequested, this, [runInNoteFind](const QString &q, bool cs) {
+        runInNoteFind(q, false, cs);
     });
-    connect(m_findBar, &FindReplaceBar::findPrevRequested, this, [this](const QString &q, bool cs) {
-        const bool ok = (m_layout == LayoutWysiwyg) ? m_wysiwyg->findText(q, true, cs)
-                                                    : m_codeEditor->findText(q, true, cs);
-        m_findBar->setStatus(ok ? QString() : L("未找到匹配项", "No match"));
+    connect(m_findBar, &FindReplaceBar::findPrevRequested, this, [runInNoteFind](const QString &q, bool cs) {
+        runInNoteFind(q, true, cs);
+    });
+    connect(m_findBar, &FindReplaceBar::closed, this, [this]() {
+        applySearchHighlightToEditors(false);
     });
     connect(m_findBar, &FindReplaceBar::replaceOneRequested, this, [this](const QString &q, const QString &rep, bool cs) {
         const int n = (m_layout == LayoutWysiwyg) ? m_wysiwyg->replaceCurrent(q, rep, cs)
@@ -501,7 +513,7 @@ void MainWindow::buildUi() {
     connect(m_preview, &MarkdownPreview::externalUrlClicked, this, [this](const QString &url) {
         m_client->call(QStringLiteral("open_external_url"), {{QStringLiteral("url"), url}});
     });
-    connect(m_preview, &MarkdownPreview::imageClicked, this, &MainWindow::handleOpenImageLightbox);
+    connect(m_preview, &MarkdownPreview::imageClicked, this, &MainWindow::handleOpenImageExternal);
     connect(m_preview, &MarkdownPreview::codeBlockCopied, this, [this]() {
         m_tagStatusBar->setSaveState(L("代码已复制", "Code copied"));
         QTimer::singleShot(1600, this, [this]() {
@@ -525,7 +537,7 @@ void MainWindow::buildUi() {
     connect(m_wysiwyg, &WysiwygEditor::externalUrlClicked, this, [this](const QString &url) {
         m_client->call(QStringLiteral("open_external_url"), {{QStringLiteral("url"), url}});
     });
-    connect(m_wysiwyg, &WysiwygEditor::imageClicked, this, &MainWindow::handleOpenImageLightbox);
+    connect(m_wysiwyg, &WysiwygEditor::imageClicked, this, &MainWindow::handleOpenImageExternal);
 
     m_editorStack->addWidget(m_mdSplit);
     m_editorStack->addWidget(m_wysiwyg);
@@ -1023,6 +1035,7 @@ void MainWindow::applySettings(const QJsonObject &settings) {
     m_sidebar->setTheme(m_palette);
     m_noteList->setPaletteColors(m_palette);
     m_toolbar->setTheme(m_palette);
+    if (m_findBar) m_findBar->setTheme(m_palette);
     m_tagStatusBar->setTheme(m_palette);
     if (m_outlinePanel) m_outlinePanel->setTheme(m_palette);
     refreshHeaderIcons();
@@ -3624,7 +3637,7 @@ void MainWindow::handleManageTemplates() {
 
 void MainWindow::handleCheckForUpdates() {
     const QString curVer = QCoreApplication::applicationVersion().isEmpty()
-        ? QStringLiteral("0.3.12")
+        ? QStringLiteral("0.3.13")
         : QCoreApplication::applicationVersion();
     m_client->callAsync(
         QStringLiteral("check_for_updates"),
@@ -3666,14 +3679,12 @@ void MainWindow::handleCheckForUpdates() {
     );
 }
 
-void MainWindow::handleOpenImageLightbox(const QString &resourceId) {
+void MainWindow::handleOpenImageExternal(const QString &resourceId) {
     if (resourceId.isEmpty() || !m_client || !m_client->isOpen()) return;
-    const ResourceBytes blob = m_client->readResourceBytes(resourceId);
-    if (!blob.found || blob.data.isEmpty()) return;
-    QImage img;
-    if (!img.loadFromData(blob.data)) return;
-    auto *dlg = new ImageLightboxDialog(m_client, resourceId, img, blob.filename, this);
-    dlg->show();
+    const JotResult openRes = m_client->call(QStringLiteral("open_resource_external"), {{QStringLiteral("id"), resourceId}});
+    if (!openRes.ok) {
+        QMessageBox::warning(this, L("打开图片失败", "Open Image Failed"), openRes.error);
+    }
 }
 
 void MainWindow::handleTogglePinNote(const QString &noteId) {

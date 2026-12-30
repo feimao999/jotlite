@@ -137,13 +137,23 @@ NoteWindow::NoteWindow(
     root->addWidget(m_toolbar);
 
     m_findBar = new FindReplaceBar(central);
+    m_findBar->setTheme(palette);
     connect(m_findBar, &FindReplaceBar::findNextRequested, this, [this](const QString &q, bool cs) {
         const bool ok = m_isWysiwyg ? m_wysiwyg->findText(q, false, cs) : m_codeEditor->findText(q, false, cs);
+        if (!m_isWysiwyg && m_preview) {
+            m_preview->setSearchHighlightTerms(q.isEmpty() ? QStringList{} : QStringList{q}, false);
+        }
         m_findBar->setStatus(ok ? QString() : L("未找到匹配项", "No match"));
     });
     connect(m_findBar, &FindReplaceBar::findPrevRequested, this, [this](const QString &q, bool cs) {
         const bool ok = m_isWysiwyg ? m_wysiwyg->findText(q, true, cs) : m_codeEditor->findText(q, true, cs);
+        if (!m_isWysiwyg && m_preview) {
+            m_preview->setSearchHighlightTerms(q.isEmpty() ? QStringList{} : QStringList{q}, false);
+        }
         m_findBar->setStatus(ok ? QString() : L("未找到匹配项", "No match"));
+    });
+    connect(m_findBar, &FindReplaceBar::closed, this, [this]() {
+        if (m_preview) m_preview->setSearchHighlightTerms({}, false);
     });
     connect(m_findBar, &FindReplaceBar::replaceOneRequested, this, [this](const QString &q, const QString &rep, bool cs) {
         const int n = m_isWysiwyg ? m_wysiwyg->replaceCurrent(q, rep, cs) : m_codeEditor->replaceCurrent(q, rep, cs);
@@ -193,6 +203,11 @@ NoteWindow::NoteWindow(
     m_preview->setThemeAndStyle(palette, fontPx, customStyleCss, monoFont);
     m_preview->setContentMaxWidth(maxW);
     connect(m_preview, &MarkdownPreview::internalLinkClicked, this, &NoteWindow::handleInternalLink);
+    connect(m_preview, &MarkdownPreview::imageClicked, this, [this](const QString &resId) {
+        if (m_client && !resId.isEmpty()) {
+            m_client->call(QStringLiteral("open_resource_external"), {{QStringLiteral("id"), resId}});
+        }
+    });
     connect(m_preview, &MarkdownPreview::taskCheckboxToggled, this, &NoteWindow::handlePreviewCheckboxToggle);
     connect(m_preview, &MarkdownPreview::externalUrlClicked, this, [this](const QString &url) {
         if (m_client) m_client->call(QStringLiteral("open_external_url"), {{QStringLiteral("url"), url}});
@@ -219,6 +234,11 @@ NoteWindow::NoteWindow(
     connect(m_wysiwyg, &WysiwygEditor::imagePasted, this, &NoteWindow::handleAttachImage);
     connect(m_wysiwyg, &WysiwygEditor::filesDropped, this, &NoteWindow::handleAttachFiles);
     connect(m_wysiwyg, &WysiwygEditor::internalLinkClicked, this, &NoteWindow::handleInternalLink);
+    connect(m_wysiwyg, &WysiwygEditor::imageClicked, this, [this](const QString &resId) {
+        if (m_client && !resId.isEmpty()) {
+            m_client->call(QStringLiteral("open_resource_external"), {{QStringLiteral("id"), resId}});
+        }
+    });
     connect(m_wysiwyg, &WysiwygEditor::externalUrlClicked, this, [this](const QString &url) {
         if (m_client) m_client->call(QStringLiteral("open_external_url"), {{QStringLiteral("url"), url}});
     });

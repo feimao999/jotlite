@@ -3,13 +3,17 @@
 #include <QCheckBox>
 #include <QLabel>
 #include <QLineEdit>
+#include <QToolButton>
 #include <QWidget>
+
+#include "core/ThemeManager.h"
 
 class FindReplaceBar : public QWidget {
     Q_OBJECT
 public:
     explicit FindReplaceBar(QWidget *parent = nullptr);
 
+    void setTheme(const ThemePalette &palette);
     void openFind(bool withReplace);
     QString query() const { return m_findInput->text(); }
     QString replacement() const { return m_replaceInput->text(); }
@@ -32,4 +36,7 @@ private:
     QWidget *m_replaceRow = nullptr;
     QCheckBox *m_caseCheck = nullptr;
     QLabel *m_statusLabel = nullptr;
+    QToolButton *m_prevBtn = nullptr;
+    QToolButton *m_nextBtn = nullptr;
+    QToolButton *m_closeBtn = nullptr;
 };

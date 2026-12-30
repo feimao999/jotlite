@@ -1,11 +1,13 @@
 #include "FindReplaceBar.h"
 
+#include <QApplication>
 #include <QHBoxLayout>
 #include <QKeyEvent>
 #include <QPushButton>
 #include <QVBoxLayout>
 
 #include "core/I18n.h"
+#include "core/IconProvider.h"
 
 FindReplaceBar::FindReplaceBar(QWidget *parent) : QWidget(parent) {
     setVisible(false);
@@ -19,18 +21,40 @@ FindReplaceBar::FindReplaceBar(QWidget *parent) : QWidget(parent) {
     m_findInput = new QLineEdit(this);
     m_findInput->setPlaceholderText(L("在笔记中查找…", "Find in note…"));
     connect(m_findInput, &QLineEdit::returnPressed, this, [this]() {
-        emit findNextRequested(query(), caseSensitive());
+        if (QApplication::keyboardModifiers() & Qt::ShiftModifier) {
+            emit findPrevRequested(query(), caseSensitive());
+        } else {
+            emit findNextRequested(query(), caseSensitive());
+        }
     });
 
-    auto *prevBtn = new QPushButton(QStringLiteral("↑"), this);
-    prevBtn->setFixedWidth(28);
-    connect(prevBtn, &QPushButton::clicked, this, [this]() {
+    auto makeIconBtn = [this](const QString &objName, const QString &iconName, const QString &tip) {
+        auto *btn = new QToolButton(this);
+        btn->setObjectName(objName);
+        btn->setFixedSize(28, 26);
+        btn->setIconSize(QSize(13, 13));
+        btn->setIcon(IconProvider::icon(iconName, QColor(QStringLiteral("#4b5563")), 14));
+        btn->setToolTip(tip);
+        btn->setCursor(Qt::PointingHandCursor);
+        btn->setStyleSheet(QStringLiteral("QToolButton { padding: 0px; }"));
+        return btn;
+    };
+
+    m_prevBtn = makeIconBtn(
+        QStringLiteral("FindPrevBtn"),
+        QStringLiteral("arrow-up"),
+        L("上一个匹配项 (Shift+Enter)", "Previous match (Shift+Enter)")
+    );
+    connect(m_prevBtn, &QToolButton::clicked, this, [this]() {
         emit findPrevRequested(query(), caseSensitive());
     });
 
-    auto *nextBtn = new QPushButton(QStringLiteral("↓"), this);
-    nextBtn->setFixedWidth(28);
-    connect(nextBtn, &QPushButton::clicked, this, [this]() {
+    m_nextBtn = makeIconBtn(
+        QStringLiteral("FindNextBtn"),
+        QStringLiteral("arrow-down"),
+        L("下一个匹配项 (Enter)", "Next match (Enter)")
+    );
+    connect(m_nextBtn, &QToolButton::clicked, this, [this]() {
         emit findNextRequested(query(), caseSensitive());
     });
 
@@ -40,19 +64,22 @@ FindReplaceBar::FindReplaceBar(QWidget *parent) : QWidget(parent) {
     m_statusLabel = new QLabel(this);
     m_statusLabel->setStyleSheet(QStringLiteral("font-size: 11px;"));
 
-    auto *closeBtn = new QPushButton(QStringLiteral("×"), this);
-    closeBtn->setFixedWidth(26);
-    connect(closeBtn, &QPushButton::clicked, this, [this]() {
+    m_closeBtn = makeIconBtn(
+        QStringLiteral("FindCloseBtn"),
+        QStringLiteral("close"),
+        L("关闭查找栏 (Esc)", "Close (Esc)")
+    );
+    connect(m_closeBtn, &QToolButton::clicked, this, [this]() {
         setVisible(false);
         emit closed();
     });
 
     findRow->addWidget(m_findInput, 1);
-    findRow->addWidget(prevBtn);
-    findRow->addWidget(nextBtn);
+    findRow->addWidget(m_prevBtn);
+    findRow->addWidget(m_nextBtn);
     findRow->addWidget(m_caseCheck);
     findRow->addWidget(m_statusLabel);
-    findRow->addWidget(closeBtn);
+    findRow->addWidget(m_closeBtn);
     root->addLayout(findRow);
 
     m_replaceRow = new QWidget(this);
@@ -77,6 +104,20 @@ FindReplaceBar::FindReplaceBar(QWidget *parent) : QWidget(parent) {
     repLayout->addWidget(repOneBtn);
     repLayout->addWidget(repAllBtn);
     root->addWidget(m_replaceRow);
+}
+
+void FindReplaceBar::setTheme(const ThemePalette &palette) {
+    const QColor iconColor(palette.fgIcon);
+    if (m_prevBtn) m_prevBtn->setIcon(IconProvider::icon(QStringLiteral("arrow-up"), iconColor, 14));
+    if (m_nextBtn) m_nextBtn->setIcon(IconProvider::icon(QStringLiteral("arrow-down"), iconColor, 14));
+    if (m_closeBtn) m_closeBtn->setIcon(IconProvider::icon(QStringLiteral("close"), iconColor, 14));
+    const QString btnCss = QStringLiteral(
+        "QToolButton { padding: 0px; border: 1px solid %1; border-radius: 4px; background: %2; }"
+        "QToolButton:hover { background: %3; }"
+    ).arg(palette.borderBtn, palette.bg, palette.bgHover);
+    if (m_prevBtn) m_prevBtn->setStyleSheet(btnCss);
+    if (m_nextBtn) m_nextBtn->setStyleSheet(btnCss);
+    if (m_closeBtn) m_closeBtn->setStyleSheet(btnCss);
 }
 
 void FindReplaceBar::openFind(bool withReplace) {

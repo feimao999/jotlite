@@ -19,7 +19,7 @@ use chrono::{Datelike, Duration, NaiveDate, TimeZone, Utc};
 use jot_model::{extract_joplin_link_ids, JotId, SearchHit};
 use rusqlite::Connection;
 
-use super::{build_fallback_snippet, make_excerpt, parse_id, parse_opt_id};
+use super::{build_fallback_snippet, make_excerpt, parse_id, parse_opt_id, strip_inline_markdown};
 use crate::CoreResult;
 
 #[derive(Debug, Clone)]
@@ -409,8 +409,10 @@ struct CandidateNote {
     parent_id: Option<JotId>,
     title: String,
     title_lower: String,
+    title_plain_lower: String,
     body: String,
     body_lower: String,
+    body_plain_lower: String,
     created_time: i64,
     updated_time: i64,
     is_todo: bool,
@@ -423,10 +425,23 @@ struct CandidateNote {
 fn eval_clause(clause: &SearchClause, note: &CandidateNote, ctx: &EvalContext) -> bool {
     match clause {
         SearchClause::Free(term) => {
-            match_pattern(&note.title_lower, term) || match_pattern(&note.body_lower, term)
+            let plain_term = strip_inline_markdown(term);
+            match_pattern(&note.title_lower, term)
+                || match_pattern(&note.body_lower, term)
+                || (!plain_term.is_empty()
+                    && (match_pattern(&note.title_plain_lower, &plain_term)
+                        || match_pattern(&note.body_plain_lower, &plain_term)))
         }
-        SearchClause::Title(term) => match_pattern(&note.title_lower, term),
-        SearchClause::Body(term) => match_pattern(&note.body_lower, term),
+        SearchClause::Title(term) => {
+            let plain_term = strip_inline_markdown(term);
+            match_pattern(&note.title_lower, term)
+                || (!plain_term.is_empty() && match_pattern(&note.title_plain_lower, &plain_term))
+        }
+        SearchClause::Body(term) => {
+            let plain_term = strip_inline_markdown(term);
+            match_pattern(&note.body_lower, term)
+                || (!plain_term.is_empty() && match_pattern(&note.body_plain_lower, &plain_term))
+        }
         SearchClause::Notebook(pat) => ctx.folder_matches_name(note.parent_id, pat),
         SearchClause::Tag(pat) => {
             let tags = ctx.note_tags.get(&note.id);
@@ -570,6 +585,17 @@ pub(super) fn run_advanced_search(
         ))
     })?;
 
+    let needs_plain_text = parsed
+        .positive
+        .iter()
+        .chain(parsed.negative.iter())
+        .any(|c| {
+            matches!(
+                c,
+                SearchClause::Free(_) | SearchClause::Title(_) | SearchClause::Body(_)
+            )
+        });
+
     let mut hits = Vec::new();
     let max_hits = limit.clamp(1, 500);
     let primary_term = parsed.highlight_terms.first().map(String::as_str);
@@ -591,12 +617,24 @@ pub(super) fn run_advanced_search(
         let Ok(id) = parse_id(&id_s) else {
             continue;
         };
+        let title_plain_lower = if needs_plain_text {
+            strip_inline_markdown(&title).to_lowercase()
+        } else {
+            String::new()
+        };
+        let body_plain_lower = if needs_plain_text {
+            strip_inline_markdown(&body).to_lowercase()
+        } else {
+            String::new()
+        };
         let note = CandidateNote {
             id,
             id_hex: id_s.to_ascii_lowercase(),
             parent_id: parse_opt_id(pid_s)?,
             title_lower: title.to_lowercase(),
+            title_plain_lower,
             body_lower: body.to_lowercase(),
+            body_plain_lower,
             title,
             body,
             created_time,
