@@ -147,7 +147,7 @@ void InfoDialog::showSearchHelp(QWidget *parent, std::function<void(const QStrin
 
 void InfoDialog::showAbout(QWidget *parent) {
     const QString ver = QCoreApplication::applicationVersion().isEmpty()
-        ? QStringLiteral("0.3.11")
+        ? QStringLiteral("0.3.12")
         : QCoreApplication::applicationVersion();
     QMessageBox::about(
         parent,

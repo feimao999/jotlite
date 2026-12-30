@@ -11,6 +11,7 @@
 #include <QListWidget>
 #include <QPair>
 #include <QPushButton>
+#include <QSet>
 #include <QToolButton>
 #include <QWidget>
 
@@ -28,6 +29,7 @@ struct NoteListEntry {
     bool isConflict = false;
     bool isTrash = false;
     bool isSearchHit = false;
+    bool isPinned = false;
     double order = 0.0;
 };
 
@@ -46,6 +48,7 @@ public:
         IsConflictRole,
         IsTrashRole,
         IsSearchHitRole,
+        IsPinnedRole,
         OrderRole,
     };
 
@@ -77,9 +80,11 @@ public:
     void setCompactDensity(bool compact);
     void setTrashMode(bool isTrash);
     void setNotes(const QJsonArray &notes, bool isTrash = false, bool isSearch = false);
+    void setPinnedNoteIds(const QSet<QString> &pinnedIds);
     void setSearchContext(const QList<QPair<QString, QString>> &notebooks, const QStringList &tags);
     void insertSearchTemplate(const QString &syntax);
     bool isFilterPopupVisible() const;
+    QStringList activeFilterChips() const { return m_activeChips; }
     QString firstNoteId() const { return m_model->entries().isEmpty() ? QString() : m_model->entries().first().id; }
     bool containsNoteId(const QString &noteId) const { return !noteId.isEmpty() && m_model->indexOfId(noteId) >= 0; }
     void setSelectedNoteId(const QString &noteId);
@@ -114,6 +119,12 @@ signals:
 private:
     void updateSortButtons();
     void refreshIcons();
+    void updateSearchTrailingIcon();
+    void rebuildFilterChipsUi();
+    void promoteCompleteTokensToChips();
+    void addFilterChip(const QString &token);
+    void removeFilterChip(int index);
+    QString combinedSearchQuery(const QString &rawInput) const;
     void buildFilterPopup();
     void applyFilterPopupTheme();
     void updateFilterPopup(bool forceAll);
@@ -128,6 +139,9 @@ private:
     QLineEdit *m_searchInput = nullptr;
     QAction *m_searchIconAct = nullptr;
     QAction *m_searchHelpAct = nullptr;
+    QWidget *m_chipsBar = nullptr;
+    QLayout *m_chipsLayout = nullptr;
+    QStringList m_activeChips;
     QFrame *m_filterPopup = nullptr;
     QLabel *m_filterHeader = nullptr;
     QListWidget *m_filterList = nullptr;
@@ -136,6 +150,7 @@ private:
     bool m_applyingPopup = false;
     QList<QPair<QString, QString>> m_searchNotebooks;
     QStringList m_searchTags;
+    QSet<QString> m_pinnedNoteIds;
 
     QToolButton *m_sortFieldBtn = nullptr;
     QToolButton *m_sortOrderBtn = nullptr;

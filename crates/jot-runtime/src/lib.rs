@@ -91,6 +91,7 @@ pub struct JotRuntime {
     pub clipper: Arc<ClipperController>,
     pub external_editors: ExternalEditorManager,
     bg_sync_handle: std::sync::Mutex<Option<JoinHandle<()>>>,
+    bg_backup_handle: std::sync::Mutex<Option<JoinHandle<()>>>,
 }
 
 impl JotRuntime {
@@ -114,6 +115,7 @@ impl JotRuntime {
             clipper: Arc::new(ClipperController::new()),
             external_editors: ExternalEditorManager::new(),
             bg_sync_handle: std::sync::Mutex::new(None),
+            bg_backup_handle: std::sync::Mutex::new(None),
         })
     }
 
@@ -160,6 +162,47 @@ impl JotRuntime {
             }
         }
 
+        // Background scheduled local .jex auto-backup loop (checks every 10 min)
+        {
+            let store_b = self.store.clone();
+            let data_dir_b = self.data_dir.clone();
+            let backup_handle = tokio::spawn(async move {
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(600));
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                // Short startup grace period so UI opens instantly before any backup check
+                tokio::time::sleep(std::time::Duration::from_secs(20)).await;
+                loop {
+                    let store_run = store_b.clone();
+                    let dir_run = data_dir_b.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        let settings = store_run.get_settings().unwrap_or_default();
+                        if !settings.backup_enabled {
+                            return;
+                        }
+                        let interval_ms = (settings.backup_interval_hours.max(1) as i64) * 3_600_000;
+                        let now_ms = current_unix_ms();
+                        if settings.backup_last_run_ms > 0
+                            && now_ms.saturating_sub(settings.backup_last_run_ms) < interval_ms
+                        {
+                            return;
+                        }
+                        if let Ok((path, _sz, pruned)) =
+                            run_local_jex_backup(&store_run, &dir_run, None)
+                        {
+                            info!(path = %path.display(), pruned, "scheduled local JEX backup completed");
+                        }
+                    })
+                    .await;
+                    ticker.tick().await;
+                }
+            });
+            if let Ok(mut guard) = self.bg_backup_handle.lock() {
+                if let Some(old) = guard.replace(backup_handle) {
+                    old.abort();
+                }
+            }
+        }
+
         // Web Clipper local server
         #[cfg(feature = "clipper")]
         {
@@ -178,6 +221,11 @@ impl JotRuntime {
     /// Stops background tasks cleanly before shutdown.
     pub async fn shutdown(&self) {
         if let Ok(mut guard) = self.bg_sync_handle.lock() {
+            if let Some(h) = guard.take() {
+                h.abort();
+            }
+        }
+        if let Ok(mut guard) = self.bg_backup_handle.lock() {
             if let Some(h) = guard.take() {
                 h.abort();
             }
@@ -1137,6 +1185,44 @@ impl JotRuntime {
                 let html = req_str(&params, "html")?;
                 to_ok(html_to_markdown(&html))
             }
+            "list_backlinks" => {
+                let note_id = req_str(&params, "note_id")?;
+                let nid = parse_id(&note_id)?;
+                to_val(self.store.list_backlinks(nid))
+            }
+            "toggle_pin_note" => {
+                let note_id = req_str(&params, "note_id")?;
+                let mut settings = self.store.get_settings().unwrap_or_default();
+                let pinned = if let Some(pos) = settings
+                    .pinned_note_ids
+                    .iter()
+                    .position(|id| id == &note_id)
+                {
+                    settings.pinned_note_ids.remove(pos);
+                    false
+                } else {
+                    settings.pinned_note_ids.push(note_id);
+                    true
+                };
+                self.store
+                    .set_settings(&settings)
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({
+                    "pinned": pinned,
+                    "pinned_note_ids": settings.pinned_note_ids,
+                }))
+            }
+            "run_backup_now" => {
+                let custom_dir = opt_str(&params, "dir");
+                let (path, size_bytes, pruned) =
+                    run_local_jex_backup(&self.store, &self.data_dir, custom_dir.as_deref())?;
+                Ok(json!({
+                    "path": path.to_string_lossy().to_string(),
+                    "size_bytes": size_bytes,
+                    "pruned": pruned,
+                }))
+            }
+            "get_data_dir" => Ok(json!(self.data_dir.to_string_lossy().to_string())),
 
             // ======================== Settings & Clipper ========================
             "get_settings" => to_ok(ensure_clipper_token(&self.store)),
@@ -1425,6 +1511,93 @@ fn ensure_clipper_token(store: &Store) -> AppSettings {
 
 fn read_userstyle_css(data_dir: &Path) -> String {
     std::fs::read_to_string(data_dir.join("userstyle.css")).unwrap_or_default()
+}
+
+fn run_local_jex_backup(
+    store: &Store,
+    data_dir: &Path,
+    override_dir: Option<&str>,
+) -> Result<(PathBuf, u64, usize), String> {
+    let mut settings = store.get_settings().unwrap_or_default();
+    let target_dir = override_dir
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            let configured = settings.backup_dir.trim();
+            if configured.is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(configured))
+            }
+        })
+        .unwrap_or_else(|| data_dir.join("backups"));
+
+    std::fs::create_dir_all(&target_dir).map_err(|e| format!("无法创建备份目录: {e}"))?;
+    let stamp = format_utc_stamp();
+    let filename = format!("jotlite-backup-{stamp}.jex");
+    let out_path = target_dir.join(filename);
+    export_jex(store, &out_path, ExportScope::All).map_err(|e| e.to_string())?;
+    let size_bytes = std::fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
+
+    // Prune oldest `jotlite-backup-*.jex` files exceeding `backup_keep_count`
+    let keep = (settings.backup_keep_count.max(1)) as usize;
+    let mut backups: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&target_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let name = p.file_name().and_then(|s| s.to_str()).unwrap_or_default();
+            if name.starts_with("jotlite-backup-") && name.ends_with(".jex") {
+                let mtime = entry
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                backups.push((mtime, p));
+            }
+        }
+    }
+    backups.sort_by_key(|a| std::cmp::Reverse(a.0)); // newest first
+    let mut pruned = 0usize;
+    for (_, old_path) in backups.into_iter().skip(keep) {
+        if std::fs::remove_file(old_path).is_ok() {
+            pruned += 1;
+        }
+    }
+
+    settings.backup_last_run_ms = current_unix_ms();
+    let _ = store.set_settings(&settings);
+    Ok((out_path, size_bytes, pruned))
+}
+
+fn current_unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn format_utc_stamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    let hh = rem / 3600;
+    let mm = (rem % 3600) / 60;
+    let ss = rem % 60;
+    // Howard Hinnant civil-from-days algorithm
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    format!("{year:04}{m:02}{d:02}-{hh:02}{mm:02}{ss:02}")
 }
 
 fn sanitize_template_name(raw: &str) -> String {

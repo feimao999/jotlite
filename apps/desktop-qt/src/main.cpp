@@ -11,6 +11,7 @@
 #include "MainWindow.h"
 #include "core/JotClient.h"
 #include "core/ThemeManager.h"
+#include "platform/CrashLogger.h"
 #include "platform/SingleInstanceGuard.h"
 
 static QString resolveDataDir() {
@@ -28,7 +29,7 @@ int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("JotLite"));
     app.setOrganizationName(QStringLiteral("JotLite"));
-    app.setApplicationVersion(QStringLiteral("0.3.11"));
+    app.setApplicationVersion(QStringLiteral("0.3.12"));
     app.setWindowIcon(QIcon(QStringLiteral(":/icon.png")));
     app.setQuitOnLastWindowClosed(false);
     QPixmapCache::setCacheLimit(4096); // 4 MB cap instead of Qt's 10 MB default
@@ -38,6 +39,7 @@ int main(int argc, char *argv[]) {
 
     const QString dataDir = resolveDataDir();
     QDir().mkpath(dataDir);
+    CrashLogger::install(dataDir);
 
     // Enforce single running instance per data directory (prevents duplicate windows & SQLite lock contention).
     // If another instance is already open, wake it and exit immediately.

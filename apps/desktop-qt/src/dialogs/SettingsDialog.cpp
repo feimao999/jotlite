@@ -705,6 +705,9 @@ QWidget *SettingsDialog::buildEditorPage() {
     m_highlightActiveLineCheck = new QCheckBox(L("Markdown 编辑器：高亮当前行", "Markdown editor: Highlight active line"), w);
     c2->addWidget(m_highlightActiveLineCheck);
 
+    m_lineNumbersCheck = new QCheckBox(L("Markdown 编辑器：显示左侧行号", "Markdown editor: Show line numbers"), w);
+    c2->addWidget(m_lineNumbersCheck);
+
     m_editorMaxWidthSpin = new QSpinBox(w);
     m_editorMaxWidthSpin->setRange(0, 1600);
     m_editorMaxWidthSpin->setSingleStep(40);
@@ -976,6 +979,71 @@ QWidget *SettingsDialog::buildMaintenancePage() {
     row->addWidget(pruneRevBtn);
     row->addStretch();
     c1->addLayout(row);
+
+    // Scheduled local JEX auto-backup card
+    QVBoxLayout *c2 = nullptr;
+    root->addWidget(makeCard(L("本地定时自动备份 (.jex)", "Scheduled Local Backup (.jex)"), &c2, w));
+
+    m_backupEnabledCheck = new QCheckBox(L("启用后台定时自动备份为 Joplin .jex 归档", "Enable automatic scheduled .jex backups"), w);
+    c2->addWidget(m_backupEnabledCheck);
+
+    auto *dirRow = new QHBoxLayout();
+    dirRow->setSpacing(8);
+    m_backupDirEdit = new QLineEdit(w);
+    m_backupDirEdit->setPlaceholderText(L("留空则默认保存到 <数据目录>/backups", "Leave blank to use <data_dir>/backups"));
+    auto *browseBackupBtn = new QPushButton(L("选择目录…", "Browse…"), w);
+    connect(browseBackupBtn, &QPushButton::clicked, this, [this]() {
+        const QString picked = QFileDialog::getExistingDirectory(this, L("选择备份存放目录", "Choose Backup Folder"), m_backupDirEdit->text());
+        if (!picked.isEmpty()) m_backupDirEdit->setText(picked);
+    });
+    dirRow->addWidget(m_backupDirEdit, 1);
+    dirRow->addWidget(browseBackupBtn);
+    auto *dirWrap = new QWidget(w);
+    dirWrap->setLayout(dirRow);
+    addField(c2, L("备份存放目录", "Backup folder"), dirWrap);
+
+    auto *bkParamsRow = new QHBoxLayout();
+    bkParamsRow->setSpacing(12);
+    m_backupIntervalSpin = new QSpinBox(w);
+    m_backupIntervalSpin->setRange(1, 720);
+    m_backupIntervalSpin->setSuffix(L(" 小时", " hours"));
+    m_backupKeepSpin = new QSpinBox(w);
+    m_backupKeepSpin->setRange(1, 100);
+    m_backupKeepSpin->setSuffix(L(" 份", " backups"));
+    auto *iCol = new QVBoxLayout();
+    addField(iCol, L("备份周期", "Backup interval"), m_backupIntervalSpin);
+    auto *kCol = new QVBoxLayout();
+    addField(kCol, L("最多保留份数", "Max backups to keep"), m_backupKeepSpin);
+    bkParamsRow->addLayout(iCol, 1);
+    bkParamsRow->addLayout(kCol, 1);
+    c2->addLayout(bkParamsRow);
+
+    m_backupStatusLabel = new QLabel(w);
+    m_backupStatusLabel->setObjectName(QStringLiteral("SettingsFieldHint"));
+    c2->addWidget(m_backupStatusLabel);
+
+    auto *bkActRow = new QHBoxLayout();
+    bkActRow->setSpacing(8);
+    auto *backupNowBtn = new QPushButton(L("立即备份 (.jex)", "Back up now (.jex)"), w);
+    connect(backupNowBtn, &QPushButton::clicked, this, [this]() {
+        QJsonObject params;
+        const QString dir = m_backupDirEdit->text().trimmed();
+        if (!dir.isEmpty()) params.insert(QStringLiteral("dir"), dir);
+        const JotResult r = m_client->call(QStringLiteral("run_backup_now"), params);
+        if (r.ok) {
+            const QJsonObject o = r.value.toObject();
+            const qint64 szKb = qMax<qint64>(1, o.value(QStringLiteral("size_bytes")).toInteger() / 1024);
+            const QString path = o.value(QStringLiteral("path")).toString();
+            m_backupStatusLabel->setText(L("最近备份：", "Last backup: ") + path + QStringLiteral(" (%1 KB)").arg(szKb));
+            showFeedback(L("本地备份完成：", "Local backup saved: ") + path, false);
+        } else {
+            showFeedback(r.error, true);
+        }
+    });
+    bkActRow->addWidget(backupNowBtn);
+    bkActRow->addStretch();
+    c2->addLayout(bkActRow);
+
     return w;
 }
 
@@ -1074,7 +1142,21 @@ void SettingsDialog::loadFromDraft() {
     m_inlineRenderingCheck->setChecked(m_draft.value(QStringLiteral("editor_inline_rendering")).toBool(true));
     m_autoBracesCheck->setChecked(m_draft.value(QStringLiteral("editor_auto_matching_braces")).toBool(true));
     m_highlightActiveLineCheck->setChecked(m_draft.value(QStringLiteral("editor_highlight_active_line")).toBool(true));
+    m_lineNumbersCheck->setChecked(m_draft.value(QStringLiteral("editor_line_numbers")).toBool(false));
     m_editorMaxWidthSpin->setValue(m_draft.value(QStringLiteral("editor_max_width")).toInt(0));
+    m_backupEnabledCheck->setChecked(m_draft.value(QStringLiteral("backup_enabled")).toBool(false));
+    m_backupDirEdit->setText(m_draft.value(QStringLiteral("backup_dir")).toString());
+    m_backupIntervalSpin->setValue(qBound(1, m_draft.value(QStringLiteral("backup_interval_hours")).toInt(24), 720));
+    m_backupKeepSpin->setValue(qBound(1, m_draft.value(QStringLiteral("backup_keep_count")).toInt(7), 100));
+    const qint64 lastBkMs = m_draft.value(QStringLiteral("backup_last_run_ms")).toInteger(0);
+    if (lastBkMs > 0) {
+        m_backupStatusLabel->setText(
+            L("上次自动备份：", "Last backup: ")
+            + QDateTime::fromMSecsSinceEpoch(lastBkMs).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))
+        );
+    } else {
+        m_backupStatusLabel->setText(L("尚未执行过本地自动备份", "No local backup recorded yet"));
+    }
     m_revEnabledCheck->setChecked(m_draft.value(QStringLiteral("revision_enabled")).toBool(true));
     m_revTtlSpin->setValue(m_draft.value(QStringLiteral("revision_ttl_days")).toInt(90));
 
@@ -1148,7 +1230,12 @@ QJsonObject SettingsDialog::collectDraft() const {
     s.insert(QStringLiteral("editor_inline_rendering"), m_inlineRenderingCheck->isChecked());
     s.insert(QStringLiteral("editor_auto_matching_braces"), m_autoBracesCheck->isChecked());
     s.insert(QStringLiteral("editor_highlight_active_line"), m_highlightActiveLineCheck->isChecked());
+    s.insert(QStringLiteral("editor_line_numbers"), m_lineNumbersCheck->isChecked());
     s.insert(QStringLiteral("editor_max_width"), m_editorMaxWidthSpin->value());
+    s.insert(QStringLiteral("backup_enabled"), m_backupEnabledCheck->isChecked());
+    s.insert(QStringLiteral("backup_dir"), m_backupDirEdit->text().trimmed());
+    s.insert(QStringLiteral("backup_interval_hours"), m_backupIntervalSpin->value());
+    s.insert(QStringLiteral("backup_keep_count"), m_backupKeepSpin->value());
     s.insert(QStringLiteral("revision_enabled"), m_revEnabledCheck->isChecked());
     s.insert(QStringLiteral("revision_ttl_days"), m_revTtlSpin->value());
 

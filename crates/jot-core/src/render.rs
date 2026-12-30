@@ -578,6 +578,10 @@ fn apply_joplin_html_extensions(html: &str, opts: &MarkdownRenderOptions) -> Str
         i = next_tag;
     }
 
+    // Pass 1.5: Transform GitHub / Obsidian Callout blockquotes (`> [!NOTE]`, `> [!TIP]`,
+    // `> [!IMPORTANT]`, `> [!WARNING]`, `> [!CAUTION]`) into styled callout containers.
+    let transformed = transform_callout_blockquotes(&transformed);
+
     // Pass 2: Assign stable slug IDs to <h1>..<h6> headings and collect TOC entries.
     let mut with_ids = String::with_capacity(transformed.len() + 128);
     let mut headings: Vec<HeadingEntry> = Vec::new();
@@ -670,6 +674,99 @@ fn apply_joplin_html_extensions(html: &str, opts: &MarkdownRenderOptions) -> Str
     final_out
 }
 
+fn transform_callout_blockquotes(html: &str) -> String {
+    if !html.contains("<blockquote>") || !html.contains("[!") {
+        return html.to_string();
+    }
+    let mut out = String::with_capacity(html.len() + 128);
+    let mut cursor = 0usize;
+
+    while cursor < html.len() {
+        let rest = &html[cursor..];
+        let Some(bq_off) = rest.find("<blockquote>") else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..bq_off]);
+        let bq_start = cursor + bq_off;
+        let after_bq = bq_start + "<blockquote>".len();
+
+        let trimmed = html[after_bq..].trim_start();
+        let ws_len = html[after_bq..].len() - trimmed.len();
+        if let Some(after_p) = trimmed.strip_prefix("<p>[!") {
+            if let Some(close_br) = after_p.find(']') {
+                let kind_raw = after_p[..close_br].trim();
+                let kind_lower = kind_raw.to_ascii_lowercase();
+                let meta: Option<(&str, &str)> = match kind_lower.as_str() {
+                    "note" | "info" => Some(("note", "ℹ️ Note")),
+                    "tip" | "hint" => Some(("tip", "💡 Tip")),
+                    "important" => Some(("important", "📌 Important")),
+                    "warning" | "warn" => Some(("warning", "⚠️ Warning")),
+                    "caution" | "danger" => Some(("caution", "🔥 Caution")),
+                    _ => None,
+                };
+                if let Some((canonical, default_label)) = meta {
+                    let after_marker = &after_p[close_br + 1..];
+                    // Determine end of the callout title line (`\n`, `<br>`, `<br />`, or `</p>`)
+                    let line_end = after_marker.find("</p>").unwrap_or(after_marker.len());
+                    let first_para = &after_marker[..line_end];
+
+                    let (title_extra, remainder_html) = if let Some(br_pos) = first_para.find("<br")
+                    {
+                        let gt_off = first_para[br_pos..]
+                            .find('>')
+                            .map(|g| br_pos + g + 1)
+                            .unwrap_or(first_para.len());
+                        (&first_para[..br_pos], &first_para[gt_off..])
+                    } else if let Some(nl_pos) = first_para.find('\n') {
+                        (&first_para[..nl_pos], &first_para[nl_pos + 1..])
+                    } else {
+                        (first_para, "")
+                    };
+
+                    let custom_title = title_extra.trim();
+                    let display_title = if custom_title.is_empty() {
+                        default_label.to_string()
+                    } else {
+                        let icon = default_label.split_whitespace().next().unwrap_or("ℹ️");
+                        format!("{icon} {custom_title}")
+                    };
+
+                    out.push_str(&format!(
+                        "<blockquote class=\"callout callout-{canonical}\" data-callout=\"{canonical}\">"
+                    ));
+                    out.push_str("<p class=\"callout-title\">");
+                    out.push_str(&display_title);
+                    out.push_str("</p>");
+                    if !remainder_html.trim().is_empty() {
+                        out.push_str("<p>");
+                        out.push_str(remainder_html.trim_start());
+                        out.push_str("</p>");
+                    }
+                    // Advance past `<p>[!TYPE]...` + `</p>`
+                    let advance_from_after_bq = ws_len
+                        + "<p>[!".len()
+                        + close_br
+                        + 1
+                        + line_end
+                        + if after_marker[line_end..].starts_with("</p>") {
+                            4
+                        } else {
+                            0
+                        };
+                    cursor = after_bq + advance_from_after_bq;
+                    continue;
+                }
+            }
+        }
+
+        out.push_str("<blockquote>");
+        cursor = after_bq;
+    }
+
+    out
+}
+
 fn build_toc_html(headings: &[HeadingEntry]) -> String {
     if headings.is_empty() {
         return "<nav class=\"table-of-contents\" aria-label=\"Table of Contents\"><p class=\"toc-empty\">[TOC]</p></nav>".to_string();
@@ -714,7 +811,11 @@ fn sanitize_html(html: &str) -> String {
         ["type", "checked", "disabled"].into_iter().collect(),
     );
     tag_attrs.insert("code", ["class", "data-math-style"].into_iter().collect());
-    tag_attrs.insert("pre", ["class", "lang"].into_iter().collect());
+    tag_attrs.insert("pre", ["class", "lang", "data-lang"].into_iter().collect());
+    tag_attrs.insert(
+        "blockquote",
+        ["class", "data-callout"].into_iter().collect(),
+    );
     tag_attrs.insert("span", ["class", "data-math-style"].into_iter().collect());
     tag_attrs.insert("div", ["class"].into_iter().collect());
     tag_attrs.insert("p", ["class"].into_iter().collect());

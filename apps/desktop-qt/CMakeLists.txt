@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(JotLiteNative VERSION 0.3.11 LANGUAGES CXX)
+project(JotLiteNative VERSION 0.3.12 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -83,6 +83,8 @@ set(JOTLITE_WIDGET_SOURCES
     src/widgets/FindReplaceBar.cpp
     src/widgets/TagStatusBar.h
     src/widgets/TagStatusBar.cpp
+    src/widgets/OutlineBacklinksPanel.h
+    src/widgets/OutlineBacklinksPanel.cpp
 )
 
 set(JOTLITE_DIALOG_SOURCES
@@ -104,9 +106,13 @@ set(JOTLITE_DIALOG_SOURCES
     src/dialogs/GotoAnythingDialog.cpp
     src/dialogs/NoteWindow.h
     src/dialogs/NoteWindow.cpp
+    src/dialogs/ImageLightboxDialog.h
+    src/dialogs/ImageLightboxDialog.cpp
 )
 
 set(JOTLITE_PLATFORM_SOURCES
+    src/platform/CrashLogger.h
+    src/platform/CrashLogger.cpp
     src/platform/SingleInstanceGuard.h
     src/platform/SingleInstanceGuard.cpp
     src/platform/TrayAndHotkey.h

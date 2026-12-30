@@ -1,5 +1,6 @@
 #include "MarkdownPreview.h"
 
+#include <QAbstractTextDocumentLayout>
 #include <QApplication>
 #include <QClipboard>
 #include <QContextMenuEvent>
@@ -8,9 +9,11 @@
 #include <QJsonObject>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMouseEvent>
 #include <QRegularExpression>
 #include <QResizeEvent>
 #include <QScrollBar>
+#include <QTextBlock>
 #include <QTextFrame>
 #include <QTextImageFormat>
 #include <QTextTable>
@@ -37,6 +40,15 @@ MarkdownPreview::MarkdownPreview(JotClient *client, QWidget *parent)
 
     connect(this, &QTextBrowser::anchorClicked, this, [this](const QUrl &url) {
         const QString scheme = url.scheme().toLower();
+        if (scheme == QStringLiteral("jotcopy")) {
+            bool ok = false;
+            const int idx = url.host().toInt(&ok);
+            if (ok && idx >= 0 && idx < m_codeBlocks.size()) {
+                QApplication::clipboard()->setText(m_codeBlocks.at(idx));
+                emit codeBlockCopied();
+            }
+            return;
+        }
         if (scheme == QStringLiteral("jottask")) {
             bool ok = false;
             const int idx = url.host().toInt(&ok);
@@ -192,6 +204,121 @@ void MarkdownPreview::resizeEvent(QResizeEvent *event) {
     }
 }
 
+QString MarkdownPreview::imageResourceIdAt(const QPoint &pos) const {
+    const QTextCursor clickCur = cursorForPosition(pos);
+    QTextCharFormat cf = clickCur.charFormat();
+    if (!cf.isImageFormat()) {
+        QTextCursor probe = clickCur;
+        if (probe.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor, 1)) {
+            cf = probe.charFormat();
+        }
+    }
+    if (cf.isImageFormat()) {
+        const QUrl u(cf.toImageFormat().name());
+        if (u.scheme().toLower() == QStringLiteral("jot")) {
+            QString id = u.host();
+            if (id.isEmpty()) {
+                id = u.path();
+                while (id.startsWith(QLatin1Char('/'))) id.remove(0, 1);
+            }
+            return id;
+        }
+    }
+    return {};
+}
+
+void MarkdownPreview::mouseMoveEvent(QMouseEvent *event) {
+    if (anchorAt(event->pos()).isEmpty() && !imageResourceIdAt(event->pos()).isEmpty()) {
+        viewport()->setCursor(Qt::PointingHandCursor);
+    } else if (anchorAt(event->pos()).isEmpty() && viewport()->cursor().shape() == Qt::PointingHandCursor) {
+        viewport()->setCursor(Qt::IBeamCursor);
+    }
+    QTextBrowser::mouseMoveEvent(event);
+}
+
+void MarkdownPreview::mousePressEvent(QMouseEvent *event) {
+    if (event->button() == Qt::LeftButton && event->modifiers() == Qt::NoModifier) {
+        if (anchorAt(event->pos()).isEmpty()) {
+            const QString imgId = imageResourceIdAt(event->pos());
+            if (!imgId.isEmpty()) {
+                emit imageClicked(imgId);
+                event->accept();
+                return;
+            }
+        }
+    }
+    QTextBrowser::mousePressEvent(event);
+}
+
+QVector<double> MarkdownPreview::headingBlockYPositions() const {
+    QVector<double> ys;
+    if (!m_doc || !m_doc->documentLayout()) return ys;
+    auto *layout = m_doc->documentLayout();
+    for (QTextBlock blk = m_doc->begin(); blk.isValid(); blk = blk.next()) {
+        if (blk.blockFormat().headingLevel() > 0) {
+            ys.append(layout->blockBoundingRect(blk).top());
+        }
+    }
+    return ys;
+}
+
+void MarkdownPreview::jumpToHeadingIndex(int headingIndex) {
+    const QVector<double> ys = headingBlockYPositions();
+    if (headingIndex < 0 || headingIndex >= ys.size()) return;
+    verticalScrollBar()->setValue(qBound(0, qRound(ys.at(headingIndex) - 10.0), verticalScrollBar()->maximum()));
+}
+
+void MarkdownPreview::currentAnchorPosition(int *headingIndex, double *fraction) const {
+    if (headingIndex) *headingIndex = -1;
+    if (fraction) *fraction = 0.0;
+    const QScrollBar *sb = verticalScrollBar();
+    if (!sb || sb->maximum() <= 0) return;
+    const double scrollY = static_cast<double>(sb->value());
+    const double maxY = static_cast<double>(sb->maximum());
+
+    const QVector<double> ys = headingBlockYPositions();
+    if (ys.isEmpty()) {
+        if (fraction) *fraction = qBound(0.0, scrollY / maxY, 1.0);
+        return;
+    }
+    const double docBottom = qMax(maxY + viewport()->height(), ys.last() + 1.0);
+    if (scrollY < ys.first()) {
+        if (headingIndex) *headingIndex = -1;
+        if (fraction) *fraction = ys.first() > 1.0 ? qBound(0.0, scrollY / ys.first(), 1.0) : 0.0;
+        return;
+    }
+    for (int i = 0; i < ys.size(); ++i) {
+        const double nextY = (i + 1 < ys.size()) ? ys[i + 1] : docBottom;
+        if (scrollY < nextY || i + 1 == ys.size()) {
+            if (headingIndex) *headingIndex = i;
+            const double span = qMax(1.0, nextY - ys[i]);
+            if (fraction) *fraction = qBound(0.0, (scrollY - ys[i]) / span, 1.0);
+            return;
+        }
+    }
+}
+
+void MarkdownPreview::scrollToAnchorPosition(int headingIndex, double fraction) {
+    QScrollBar *sb = verticalScrollBar();
+    if (!sb || sb->maximum() <= 0) return;
+    const double maxY = static_cast<double>(sb->maximum());
+    const QVector<double> ys = headingBlockYPositions();
+    if (ys.isEmpty()) {
+        sb->setValue(qRound(qBound(0.0, fraction, 1.0) * maxY));
+        return;
+    }
+    const double docBottom = qMax(maxY + viewport()->height(), ys.last() + 1.0);
+    double targetY = 0.0;
+    if (headingIndex < 0) {
+        targetY = qBound(0.0, fraction, 1.0) * ys.first();
+    } else {
+        const int idx = qBound(0, headingIndex, static_cast<int>(ys.size()) - 1);
+        const double nextY = (idx + 1 < ys.size()) ? ys[idx + 1] : docBottom;
+        targetY = ys[idx] + qBound(0.0, fraction, 1.0) * qMax(1.0, nextY - ys[idx]);
+    }
+    sb->setValue(qBound(0, qRound(targetY), sb->maximum()));
+}
+
 void MarkdownPreview::contextMenuEvent(QContextMenuEvent *event) {
     QMenu menu(this);
     const QTextCursor clickCur = cursorForPosition(event->pos());
@@ -279,8 +406,9 @@ void MarkdownPreview::contextMenuEvent(QContextMenuEvent *event) {
     }
 }
 
-QString MarkdownPreview::adaptHtmlForQtDocument(const QString &html) const {
+QString MarkdownPreview::adaptHtmlForQtDocument(const QString &html) {
     QString out = html;
+    m_codeBlocks.clear();
 
     // 1. Replace `<input ... type="checkbox" ...>` with clickable Unicode checkboxes (`jottask://N`)
     //    because QTextDocument does not render HTML form <input> controls.
@@ -322,6 +450,119 @@ QString MarkdownPreview::adaptHtmlForQtDocument(const QString &html) const {
     ).arg(hrColor);
     static const QRegularExpression hrRe(QStringLiteral("<hr\\s*/?>"), QRegularExpression::CaseInsensitiveOption);
     out.replace(hrRe, hrHtml);
+
+    // 3b. Render GitHub/Obsidian Callout blockquotes as themed cards with a crisp 4px left accent bar
+    //     (Qt QTextDocument does not render CSS border-left on <blockquote>).
+    if (out.contains(QStringLiteral("data-callout="))) {
+        static const QRegularExpression calloutRe(
+            QStringLiteral("<blockquote\\b[^>]*data-callout=[\"']([a-z]+)[\"'][^>]*>([\\s\\S]*?)</blockquote>"),
+            QRegularExpression::CaseInsensitiveOption
+        );
+        QString callOut;
+        int cPos = 0;
+        auto cIt = calloutRe.globalMatch(out);
+        while (cIt.hasNext()) {
+            const auto cm = cIt.next();
+            callOut += out.mid(cPos, cm.capturedStart() - cPos);
+            const QString kind = cm.captured(1).toLower();
+            QString inner = cm.captured(2);
+
+            QString accentCol = QStringLiteral("#2563eb");
+            QString bgCol = m_palette.isDark ? QStringLiteral("#1c2738") : QStringLiteral("#eff6ff");
+            if (kind == QStringLiteral("tip")) {
+                accentCol = QStringLiteral("#16a34a");
+                bgCol = m_palette.isDark ? QStringLiteral("#172b22") : QStringLiteral("#f0fdf4");
+            } else if (kind == QStringLiteral("important")) {
+                accentCol = QStringLiteral("#7c3aed");
+                bgCol = m_palette.isDark ? QStringLiteral("#271e38") : QStringLiteral("#f5f3ff");
+            } else if (kind == QStringLiteral("warning")) {
+                accentCol = QStringLiteral("#d97706");
+                bgCol = m_palette.isDark ? QStringLiteral("#302514") : QStringLiteral("#fffbeb");
+            } else if (kind == QStringLiteral("caution")) {
+                accentCol = QStringLiteral("#dc2626");
+                bgCol = m_palette.isDark ? QStringLiteral("#331b1d") : QStringLiteral("#fef2f2");
+            }
+
+            inner.replace(
+                QStringLiteral("<p class=\"callout-title\">"),
+                QStringLiteral("<p style=\"font-weight:700; color:%1; margin-bottom:6px;\">").arg(accentCol)
+            );
+            callOut += QStringLiteral(
+                "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"border:none; margin-top:8px; margin-bottom:14px;\">"
+                "<tr>"
+                "<td width=\"4\" bgcolor=\"%1\" style=\"border:none; padding:0px;\"></td>"
+                "<td bgcolor=\"%2\" style=\"border:none; padding:10px 14px;\">%3</td>"
+                "</tr></table>"
+            ).arg(accentCol, bgCol, inner);
+            cPos = static_cast<int>(cm.capturedEnd());
+        }
+        callOut += out.mid(cPos);
+        out = callOut;
+    }
+
+    // 3c. Wrap fenced `<pre><code ...>...</code></pre>` blocks in a compact card with language badge + Copy link
+    if (out.contains(QStringLiteral("<pre"))) {
+        static const QRegularExpression preRe(
+            QStringLiteral("<pre([^>]*)>\\s*<code([^>]*)>([\\s\\S]*?)</code>\\s*</pre>"),
+            QRegularExpression::CaseInsensitiveOption
+        );
+        static const QRegularExpression langAttrRe(
+            QStringLiteral("(?:data-lang|lang)=[\"']([^\"']+)[\"']|class=[\"'][^\"']*language-([A-Za-z0-9_+\\-#]+)[^\"']*[\"']"),
+            QRegularExpression::CaseInsensitiveOption
+        );
+        static const QRegularExpression stripTagRe(QStringLiteral("<[^>]+>"));
+
+        const QString hdrBg = m_palette.isDark ? QStringLiteral("#252a33") : QStringLiteral("#ebedf0");
+        const QString bodyBg = m_palette.bgCode;
+        const QString copyLabel = L("复制", "Copy");
+
+        QString codeOut;
+        int pPos = 0;
+        auto pIt = preRe.globalMatch(out);
+        while (pIt.hasNext()) {
+            const auto pm = pIt.next();
+            codeOut += out.mid(pPos, pm.capturedStart() - pPos);
+
+            QString lang;
+            const QString attrs = pm.captured(1) + QLatin1Char(' ') + pm.captured(2);
+            if (const auto lm = langAttrRe.match(attrs); lm.hasMatch()) {
+                lang = !lm.captured(1).isEmpty() ? lm.captured(1) : lm.captured(2);
+            }
+            const QString innerHtml = pm.captured(3);
+            QString plainCode = innerHtml;
+            plainCode.remove(stripTagRe);
+            plainCode.replace(QStringLiteral("&lt;"), QStringLiteral("<"));
+            plainCode.replace(QStringLiteral("&gt;"), QStringLiteral(">"));
+            plainCode.replace(QStringLiteral("&quot;"), QStringLiteral("\""));
+            plainCode.replace(QStringLiteral("&#39;"), QStringLiteral("'"));
+            plainCode.replace(QStringLiteral("&#x27;"), QStringLiteral("'"));
+            plainCode.replace(QStringLiteral("&amp;"), QStringLiteral("&"));
+
+            const int blockIdx = static_cast<int>(m_codeBlocks.size());
+            m_codeBlocks.append(plainCode);
+
+            const QString langBadge = lang.isEmpty() ? QStringLiteral("CODE") : lang.toUpper();
+            codeOut += QStringLiteral(
+                "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"border:none; margin-top:8px; margin-bottom:14px;\">"
+                "<tr>"
+                "<td bgcolor=\"%1\" style=\"border:none; padding:4px 10px; font-size:11px; color:%2;\">"
+                "<b>%3</b>&nbsp;&nbsp;&nbsp;&nbsp;<a href=\"jotcopy://%4\" style=\"color:%5; font-size:11px; text-decoration:none;\">📋 %6</a>"
+                "</td>"
+                "</tr>"
+                "<tr>"
+                "<td bgcolor=\"%7\" style=\"border:none; padding:10px 12px;\">"
+                "<pre style=\"margin:0px; padding:0px; border:none; background-color:%7;\"><code style=\"background-color:%7; padding:0px;\">%8</code></pre>"
+                "</td>"
+                "</tr></table>"
+            ).arg(hdrBg, m_palette.fgMuted, langBadge.toHtmlEscaped())
+             .arg(blockIdx)
+             .arg(m_palette.accent, copyLabel, bodyBg, innerHtml);
+
+            pPos = static_cast<int>(pm.capturedEnd());
+        }
+        codeOut += out.mid(pPos);
+        out = codeOut;
+    }
 
     // 4. Apply alternating zebra row background onto <td> cells (applyJoplinTableFormatting() handles
     //    exact Joplin `padding: 0.5em 1em`, 2px header border, and Chromium-like column width distribution).
@@ -474,8 +715,8 @@ void MarkdownPreview::applyJoplinTableFormatting() {
         auto *table = qobject_cast<QTextTable *>(frame);
         if (!table) continue;
 
-        // Skip synthetic 1x1 borderless `<hr>` divider tables
-        if (table->rows() == 1 && table->columns() == 1 && table->format().border() == 0.0) {
+        // Skip synthetic borderless layout tables (`<hr>`, Callout cards, Code-block cards)
+        if (table->format().border() == 0.0) {
             continue;
         }
         formattedAnyTable = true;

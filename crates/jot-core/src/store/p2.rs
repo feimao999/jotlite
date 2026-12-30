@@ -981,6 +981,35 @@ impl Store {
         Ok(out)
     }
 
+    /// Lists all active (non-trashed) notes that contain a `:/<target_id>` link pointing to `target_id`.
+    pub fn list_backlinks(&self, target_id: JotId) -> CoreResult<Vec<ResourceNoteRef>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, title, body FROM notes
+             WHERE deleted_time IS NULL AND id != ?1 AND body LIKE '%:/%'
+             ORDER BY user_updated_time DESC, updated_time DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![target_id.to_string()], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut out = Vec::new();
+        for (id_str, title, body) in rows {
+            if jot_model::extract_joplin_link_ids(&body).contains(&target_id) {
+                if let Ok(nid) = id_str.parse::<JotId>() {
+                    out.push(ResourceNoteRef { id: nid, title });
+                }
+            }
+        }
+        Ok(out)
+    }
+
     /// Deletes all attachment resources not referenced by any active OR trashed note.
     /// Returns `(deleted_count, freed_bytes)`.
     pub fn delete_unused_resources(&self) -> CoreResult<(usize, u64)> {

@@ -24,17 +24,28 @@ public:
     void releaseDocument();
     void clearCache();
 
+    // Outline jump & heading-anchored synced scrolling
+    void jumpToHeadingIndex(int headingIndex);
+    void currentAnchorPosition(int *headingIndex, double *fraction) const;
+    void scrollToAnchorPosition(int headingIndex, double fraction);
+
 signals:
     void internalLinkClicked(const QString &targetId);
     void taskCheckboxToggled(int checkboxIndex);
     void externalUrlClicked(const QString &url);
+    void imageClicked(const QString &resourceId);
+    void codeBlockCopied();
 
 protected:
     void resizeEvent(QResizeEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
 
 private:
-    QString adaptHtmlForQtDocument(const QString &html) const;
+    QString adaptHtmlForQtDocument(const QString &html);
+    QString imageResourceIdAt(const QPoint &pos) const;
+    QVector<double> headingBlockYPositions() const;
     void applyJoplinTableFormatting();
     void applySearchHighlights(bool scrollToFirst);
 
@@ -50,4 +61,5 @@ private:
     QString m_appliedRawHtml;
     int m_appliedMaxImgWidth = -1;
     QStringList m_searchTerms;
+    QStringList m_codeBlocks;
 };

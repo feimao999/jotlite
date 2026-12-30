@@ -182,6 +182,28 @@ pub struct AppSettings {
     // --- Keyboard Shortcuts ---
     #[serde(default)]
     pub custom_keymaps: HashMap<String, String>,
+
+    // --- Pinned Notes & Auto-Backup ---
+    #[serde(default)]
+    pub pinned_note_ids: Vec<String>,
+    #[serde(default)]
+    pub backup_enabled: bool,
+    #[serde(default)]
+    pub backup_dir: String,
+    #[serde(default = "default_backup_interval_hours")]
+    pub backup_interval_hours: u32,
+    #[serde(default = "default_backup_keep_count")]
+    pub backup_keep_count: u16,
+    #[serde(default)]
+    pub backup_last_run_ms: i64,
+}
+
+fn default_backup_interval_hours() -> u32 {
+    24
+}
+
+fn default_backup_keep_count() -> u16 {
+    7
 }
 
 fn default_true() -> bool {
@@ -338,6 +360,12 @@ impl Default for AppSettings {
             clipper_port: default_clipper_port(),
             clipper_token: String::new(),
             custom_keymaps: HashMap::new(),
+            pinned_note_ids: Vec::new(),
+            backup_enabled: false,
+            backup_dir: String::new(),
+            backup_interval_hours: default_backup_interval_hours(),
+            backup_keep_count: default_backup_keep_count(),
+            backup_last_run_ms: 0,
         }
     }
 }

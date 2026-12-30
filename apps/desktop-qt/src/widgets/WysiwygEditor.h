@@ -31,6 +31,7 @@ public:
     void applyAction(const QString &action, const QString &dateTimeText = QString());
     void insertAttachment(const QString &filename, const QString &resourceId, bool isImage);
     void insertNoteLink(const QString &title, const QString &noteId);
+    void jumpToHeadingIndex(int headingIndex);
 
     // Find & replace
     bool findText(const QString &query, bool backward = false, bool caseSensitive = false);
@@ -43,11 +44,13 @@ signals:
     void filesDropped(const QStringList &paths);
     void internalLinkClicked(const QString &targetId);
     void externalUrlClicked(const QString &url);
+    void imageClicked(const QString &resourceId);
 
 protected:
     void keyPressEvent(QKeyEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
+    void mouseDoubleClickEvent(QMouseEvent *event) override;
     void contextMenuEvent(QContextMenuEvent *event) override;
     void insertFromMimeData(const QMimeData *source) override;
     void dragEnterEvent(QDragEnterEvent *event) override;

@@ -10,7 +10,7 @@
 #include "core/ThemeManager.h"
 
 struct SidebarFilter {
-    enum Kind { All, Todos, Folder, Tag, Conflicts, Trash };
+    enum Kind { All, Pinned, Todos, Folder, Tag, Conflicts, Trash };
     Kind kind = All;
     QString id;
     QString label;
@@ -22,7 +22,7 @@ public:
     explicit SidebarWidget(QWidget *parent = nullptr);
 
     void setTheme(const ThemePalette &palette);
-    void setCounts(int allNotes, int openTodos, int conflicts, int trash);
+    void setCounts(int allNotes, int openTodos, int conflicts, int trash, int pinned = 0);
     void setFolders(const QJsonArray &folders);
     void setTags(const QJsonArray &tags);
     void setActiveFilter(const SidebarFilter &filter);
@@ -68,6 +68,7 @@ private:
     QJsonArray m_folders;
     QJsonArray m_tags;
     int m_allCount = 0;
+    int m_pinnedCount = 0;
     int m_todoCount = 0;
     int m_conflictCount = 0;
     int m_trashCount = 0;

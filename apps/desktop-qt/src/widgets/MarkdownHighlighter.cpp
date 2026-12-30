@@ -14,6 +14,125 @@ bool isHrLine(const QString &line) {
     static const QRegularExpression hrRe(QStringLiteral("^\\s*([-*_]\\s*){3,}$"));
     return hrRe.match(line).hasMatch();
 }
+
+int classifyFenceLang(const QString &fenceLine) {
+    const QString trimmed = fenceLine.trimmed();
+    QString lang = trimmed.mid(3).trimmed().section(QLatin1Char(' '), 0, 0).toLower();
+    if (lang.isEmpty()) return MarkdownHighlighter::LangNone;
+    static const QSet<QString> cLike = {
+        QStringLiteral("rust"), QStringLiteral("rs"), QStringLiteral("js"), QStringLiteral("javascript"),
+        QStringLiteral("jsx"), QStringLiteral("ts"), QStringLiteral("typescript"), QStringLiteral("tsx"),
+        QStringLiteral("c"), QStringLiteral("h"), QStringLiteral("cpp"), QStringLiteral("c++"),
+        QStringLiteral("cxx"), QStringLiteral("hpp"), QStringLiteral("cs"), QStringLiteral("csharp"),
+        QStringLiteral("java"), QStringLiteral("go"), QStringLiteral("golang"), QStringLiteral("kotlin"),
+        QStringLiteral("kt"), QStringLiteral("swift"), QStringLiteral("dart"), QStringLiteral("php"),
+    };
+    static const QSet<QString> py = {QStringLiteral("py"), QStringLiteral("python"), QStringLiteral("python3")};
+    static const QSet<QString> sh = {
+        QStringLiteral("sh"), QStringLiteral("bash"), QStringLiteral("zsh"), QStringLiteral("shell"),
+        QStringLiteral("ps1"), QStringLiteral("powershell"), QStringLiteral("pwsh"), QStringLiteral("bat"), QStringLiteral("cmd"),
+    };
+    static const QSet<QString> sql = {
+        QStringLiteral("sql"), QStringLiteral("sqlite"), QStringLiteral("postgres"), QStringLiteral("postgresql"), QStringLiteral("mysql"),
+    };
+    static const QSet<QString> cfg = {
+        QStringLiteral("json"), QStringLiteral("jsonc"), QStringLiteral("yaml"), QStringLiteral("yml"),
+        QStringLiteral("toml"), QStringLiteral("ini"), QStringLiteral("conf"), QStringLiteral("env"),
+    };
+    static const QSet<QString> markup = {QStringLiteral("html"), QStringLiteral("htm"), QStringLiteral("xml"), QStringLiteral("svg")};
+    static const QSet<QString> css = {QStringLiteral("css"), QStringLiteral("scss"), QStringLiteral("less"), QStringLiteral("qss")};
+
+    if (cLike.contains(lang)) return MarkdownHighlighter::LangCLike;
+    if (py.contains(lang)) return MarkdownHighlighter::LangPython;
+    if (sh.contains(lang)) return MarkdownHighlighter::LangShell;
+    if (sql.contains(lang)) return MarkdownHighlighter::LangSql;
+    if (cfg.contains(lang)) return MarkdownHighlighter::LangConfig;
+    if (markup.contains(lang)) return MarkdownHighlighter::LangMarkup;
+    if (css.contains(lang)) return MarkdownHighlighter::LangCss;
+    return MarkdownHighlighter::LangNone;
+}
+
+bool isCodeKeyword(const QString &word, int fam) {
+    if (fam == MarkdownHighlighter::LangCLike) {
+        static const QSet<QString> kw = {
+            QStringLiteral("fn"), QStringLiteral("let"), QStringLiteral("mut"), QStringLiteral("const"), QStringLiteral("static"),
+            QStringLiteral("pub"), QStringLiteral("struct"), QStringLiteral("enum"), QStringLiteral("impl"), QStringLiteral("trait"),
+            QStringLiteral("type"), QStringLiteral("use"), QStringLiteral("mod"), QStringLiteral("match"), QStringLiteral("if"),
+            QStringLiteral("else"), QStringLiteral("for"), QStringLiteral("while"), QStringLiteral("loop"), QStringLiteral("break"),
+            QStringLiteral("continue"), QStringLiteral("return"), QStringLiteral("async"), QStringLiteral("await"), QStringLiteral("move"),
+            QStringLiteral("function"), QStringLiteral("var"), QStringLiteral("class"), QStringLiteral("import"), QStringLiteral("export"),
+            QStringLiteral("from"), QStringLiteral("default"), QStringLiteral("new"), QStringLiteral("try"), QStringLiteral("catch"),
+            QStringLiteral("finally"), QStringLiteral("throw"), QStringLiteral("switch"), QStringLiteral("case"), QStringLiteral("public"),
+            QStringLiteral("private"), QStringLiteral("protected"), QStringLiteral("virtual"), QStringLiteral("override"), QStringLiteral("namespace"),
+            QStringLiteral("using"), QStringLiteral("template"), QStringLiteral("auto"), QStringLiteral("package"), QStringLiteral("func"),
+            QStringLiteral("defer"), QStringLiteral("go"), QStringLiteral("true"), QStringLiteral("false"), QStringLiteral("null"),
+            QStringLiteral("nullptr"), QStringLiteral("nil"), QStringLiteral("undefined"), QStringLiteral("this"), QStringLiteral("self"),
+        };
+        return kw.contains(word);
+    }
+    if (fam == MarkdownHighlighter::LangPython) {
+        static const QSet<QString> kw = {
+            QStringLiteral("def"), QStringLiteral("class"), QStringLiteral("if"), QStringLiteral("elif"), QStringLiteral("else"),
+            QStringLiteral("for"), QStringLiteral("while"), QStringLiteral("break"), QStringLiteral("continue"), QStringLiteral("return"),
+            QStringLiteral("yield"), QStringLiteral("import"), QStringLiteral("from"), QStringLiteral("as"), QStringLiteral("with"),
+            QStringLiteral("try"), QStringLiteral("except"), QStringLiteral("finally"), QStringLiteral("raise"), QStringLiteral("pass"),
+            QStringLiteral("lambda"), QStringLiteral("async"), QStringLiteral("await"), QStringLiteral("and"), QStringLiteral("or"),
+            QStringLiteral("not"), QStringLiteral("in"), QStringLiteral("is"), QStringLiteral("None"), QStringLiteral("True"),
+            QStringLiteral("False"), QStringLiteral("self"), QStringLiteral("assert"),
+        };
+        return kw.contains(word);
+    }
+    if (fam == MarkdownHighlighter::LangShell) {
+        static const QSet<QString> kw = {
+            QStringLiteral("if"), QStringLiteral("then"), QStringLiteral("else"), QStringLiteral("elif"), QStringLiteral("fi"),
+            QStringLiteral("for"), QStringLiteral("in"), QStringLiteral("do"), QStringLiteral("done"), QStringLiteral("while"),
+            QStringLiteral("case"), QStringLiteral("esac"), QStringLiteral("function"), QStringLiteral("return"), QStringLiteral("export"),
+            QStringLiteral("local"), QStringLiteral("echo"), QStringLiteral("cd"), QStringLiteral("sudo"), QStringLiteral("set"),
+            QStringLiteral("exit"), QStringLiteral("true"), QStringLiteral("false"),
+        };
+        return kw.contains(word);
+    }
+    if (fam == MarkdownHighlighter::LangSql) {
+        static const QSet<QString> kw = {
+            QStringLiteral("SELECT"), QStringLiteral("FROM"), QStringLiteral("WHERE"), QStringLiteral("JOIN"), QStringLiteral("LEFT"),
+            QStringLiteral("RIGHT"), QStringLiteral("INNER"), QStringLiteral("ON"), QStringLiteral("AS"), QStringLiteral("AND"),
+            QStringLiteral("OR"), QStringLiteral("NOT"), QStringLiteral("IN"), QStringLiteral("IS"), QStringLiteral("NULL"),
+            QStringLiteral("ORDER"), QStringLiteral("BY"), QStringLiteral("GROUP"), QStringLiteral("HAVING"), QStringLiteral("LIMIT"),
+            QStringLiteral("INSERT"), QStringLiteral("INTO"), QStringLiteral("VALUES"), QStringLiteral("UPDATE"), QStringLiteral("SET"),
+            QStringLiteral("DELETE"), QStringLiteral("CREATE"), QStringLiteral("TABLE"), QStringLiteral("INDEX"), QStringLiteral("DROP"),
+            QStringLiteral("PRIMARY"), QStringLiteral("KEY"), QStringLiteral("DISTINCT"), QStringLiteral("UNION"), QStringLiteral("CASE"),
+            QStringLiteral("WHEN"), QStringLiteral("THEN"), QStringLiteral("ELSE"), QStringLiteral("END"), QStringLiteral("ASC"), QStringLiteral("DESC"),
+        };
+        return kw.contains(word.toUpper());
+    }
+    if (fam == MarkdownHighlighter::LangConfig) {
+        return word == QStringLiteral("true") || word == QStringLiteral("false") || word == QStringLiteral("null");
+    }
+    return false;
+}
+
+bool isCodeType(const QString &word, int fam) {
+    if (fam == MarkdownHighlighter::LangCLike) {
+        static const QSet<QString> typ = {
+            QStringLiteral("bool"), QStringLiteral("char"), QStringLiteral("str"), QStringLiteral("String"), QStringLiteral("Vec"),
+            QStringLiteral("Option"), QStringLiteral("Result"), QStringLiteral("Box"), QStringLiteral("Arc"), QStringLiteral("HashMap"),
+            QStringLiteral("i8"), QStringLiteral("i16"), QStringLiteral("i32"), QStringLiteral("i64"), QStringLiteral("isize"),
+            QStringLiteral("u8"), QStringLiteral("u16"), QStringLiteral("u32"), QStringLiteral("u64"), QStringLiteral("usize"),
+            QStringLiteral("f32"), QStringLiteral("f64"), QStringLiteral("int"), QStringLiteral("long"), QStringLiteral("float"),
+            QStringLiteral("double"), QStringLiteral("void"), QStringLiteral("size_t"), QStringLiteral("QString"), QStringLiteral("QWidget"),
+            QStringLiteral("number"), QStringLiteral("string"), QStringLiteral("boolean"), QStringLiteral("Promise"), QStringLiteral("Self"),
+        };
+        return typ.contains(word);
+    }
+    if (fam == MarkdownHighlighter::LangPython) {
+        static const QSet<QString> typ = {
+            QStringLiteral("int"), QStringLiteral("float"), QStringLiteral("str"), QStringLiteral("bool"),
+            QStringLiteral("list"), QStringLiteral("dict"), QStringLiteral("set"), QStringLiteral("tuple"),
+        };
+        return typ.contains(word);
+    }
+    return false;
+}
 } // namespace
 
 MarkdownHighlighter::MarkdownHighlighter(QTextDocument *parent) : QSyntaxHighlighter(parent) {
@@ -117,6 +236,22 @@ void MarkdownHighlighter::rebuildRules() {
     m_fenceFormat = m_codeBlockFormat;
     m_fenceFormat.setForeground(muted);
 
+    // Syntax highlighting formats inside fenced code blocks (matches right-side Rust preview palette)
+    auto makeCodeFmt = [this](const QColor &fg, bool bold = false, bool italic = false) {
+        QTextCharFormat f = m_codeBlockFormat;
+        f.setForeground(fg);
+        if (bold) f.setFontWeight(QFont::DemiBold);
+        if (italic) f.setFontItalic(true);
+        return f;
+    };
+    const bool dk = m_palette.isDark;
+    m_codeKwFormat  = makeCodeFmt(QColor(dk ? QStringLiteral("#c678dd") : QStringLiteral("#8959a8")), true);
+    m_codeStrFormat = makeCodeFmt(QColor(dk ? QStringLiteral("#98c379") : QStringLiteral("#22863a")));
+    m_codeComFormat = makeCodeFmt(QColor(dk ? QStringLiteral("#7f848e") : QStringLiteral("#6a737d")), false, true);
+    m_codeNumFormat = makeCodeFmt(QColor(dk ? QStringLiteral("#d19a66") : QStringLiteral("#005cc5")));
+    m_codeTypFormat = makeCodeFmt(QColor(dk ? QStringLiteral("#e5c07b") : QStringLiteral("#b05a00")));
+    m_codeFnFormat  = makeCodeFmt(QColor(dk ? QStringLiteral("#61afef") : QStringLiteral("#0550ae")));
+
     // Headings # .. ###### — Joplin CodeMirror charcoal bold
     for (int level = 1; level <= 6; ++level) {
         QTextCharFormat fmt;
@@ -132,12 +267,19 @@ void MarkdownHighlighter::rebuildRules() {
         m_rules.append({QRegularExpression(QStringLiteral("^#{1,6}\\s+")), fmt});
     }
 
-    // Blockquote
+    // Blockquote & GitHub/Obsidian Callout marker (`> [!NOTE]`, `> [!WARNING]`, etc.)
     {
         QTextCharFormat fmt;
         fmt.setForeground(muted);
         fmt.setFontItalic(true);
         m_rules.append({QRegularExpression(QStringLiteral("^>.*$")), fmt});
+
+        QTextCharFormat calloutFmt;
+        calloutFmt.setForeground(accent);
+        calloutFmt.setFontWeight(QFont::Bold);
+        calloutFmt.setFontItalic(false);
+        m_rules.append({QRegularExpression(QStringLiteral("^>\\s*\\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION|INFO|HINT|WARN|DANGER)\\]"),
+                                           QRegularExpression::CaseInsensitiveOption), calloutFmt});
     }
 
     // Horizontal rule (* * * / --- / ___)
@@ -279,20 +421,140 @@ bool MarkdownHighlighter::isTableLine(const QString &text) const {
     return false;
 }
 
+void MarkdownHighlighter::highlightCodeLine(const QString &text, int langFamily) {
+    if (langFamily == LangNone || text.length() > 2048) return;
+    const int n = static_cast<int>(text.length());
+    int i = 0;
+
+    if (langFamily == LangMarkup) {
+        while (i < n) {
+            if (text.mid(i, 4) == QStringLiteral("<!--")) {
+                const int end = text.indexOf(QStringLiteral("-->"), i + 4);
+                const int len = (end >= 0 ? (end + 3 - i) : (n - i));
+                setFormat(i, len, m_codeComFormat);
+                i += len;
+                continue;
+            }
+            if (text.at(i) == QLatin1Char('<')) {
+                const int end = text.indexOf(QLatin1Char('>'), i + 1);
+                if (end > i) {
+                    setFormat(i, end - i + 1, m_codeKwFormat);
+                    i = end + 1;
+                    continue;
+                }
+            }
+            ++i;
+        }
+        return;
+    }
+
+    while (i < n) {
+        const QChar ch = text.at(i);
+        // Line comments
+        if ((langFamily == LangCLike || langFamily == LangCss) && ch == QLatin1Char('/') && i + 1 < n && text.at(i + 1) == QLatin1Char('/')) {
+            setFormat(i, n - i, m_codeComFormat);
+            return;
+        }
+        if ((langFamily == LangPython || langFamily == LangShell || langFamily == LangConfig) && ch == QLatin1Char('#')) {
+            setFormat(i, n - i, m_codeComFormat);
+            return;
+        }
+        if (langFamily == LangSql && ch == QLatin1Char('-') && i + 1 < n && text.at(i + 1) == QLatin1Char('-')) {
+            setFormat(i, n - i, m_codeComFormat);
+            return;
+        }
+        // Inline block comment /* ... */
+        if ((langFamily == LangCLike || langFamily == LangCss || langFamily == LangSql) && ch == QLatin1Char('/') && i + 1 < n && text.at(i + 1) == QLatin1Char('*')) {
+            const int end = text.indexOf(QStringLiteral("*/"), i + 2);
+            const int len = (end >= 0 ? (end + 2 - i) : (n - i));
+            setFormat(i, len, m_codeComFormat);
+            i += len;
+            continue;
+        }
+        // Strings
+        if (ch == QLatin1Char('"') || ch == QLatin1Char('\'') ||
+            (ch == QLatin1Char('`') && (langFamily == LangCLike || langFamily == LangShell))) {
+            const QChar q = ch;
+            const int start = i++;
+            while (i < n) {
+                if (text.at(i) == QLatin1Char('\\') && i + 1 < n && langFamily != LangSql) {
+                    i += 2;
+                    continue;
+                }
+                if (text.at(i) == q) {
+                    ++i;
+                    break;
+                }
+                ++i;
+            }
+            bool isCfgKey = false;
+            if (langFamily == LangConfig && q == QLatin1Char('"')) {
+                int j = i;
+                while (j < n && (text.at(j) == QLatin1Char(' ') || text.at(j) == QLatin1Char('\t'))) ++j;
+                isCfgKey = (j < n && text.at(j) == QLatin1Char(':'));
+            }
+            setFormat(start, i - start, isCfgKey ? m_codeTypFormat : m_codeStrFormat);
+            continue;
+        }
+        // Numbers
+        if (ch.isDigit() && (i == 0 || (!text.at(i - 1).isLetterOrNumber() && text.at(i - 1) != QLatin1Char('_')))) {
+            const int start = i++;
+            while (i < n && (text.at(i).isLetterOrNumber() || text.at(i) == QLatin1Char('.') || text.at(i) == QLatin1Char('_'))) {
+                ++i;
+            }
+            setFormat(start, i - start, m_codeNumFormat);
+            continue;
+        }
+        // Identifiers / Keywords / Types / Functions
+        if (ch.isLetter() || ch == QLatin1Char('_') || (langFamily == LangShell && ch == QLatin1Char('$'))) {
+            const int start = i++;
+            while (i < n && (text.at(i).isLetterOrNumber() || text.at(i) == QLatin1Char('_') ||
+                             (langFamily == LangCss && text.at(i) == QLatin1Char('-')))) {
+                ++i;
+            }
+            const QString word = text.mid(start, i - start);
+            if (langFamily == LangShell && word.startsWith(QLatin1Char('$'))) {
+                setFormat(start, i - start, m_codeTypFormat);
+            } else if (isCodeKeyword(word, langFamily)) {
+                setFormat(start, i - start, m_codeKwFormat);
+            } else if (isCodeType(word, langFamily)) {
+                setFormat(start, i - start, m_codeTypFormat);
+            } else if (i < n && text.at(i) == QLatin1Char('(')) {
+                setFormat(start, i - start, m_codeFnFormat);
+            } else if (langFamily == LangConfig) {
+                int j = i;
+                while (j < n && (text.at(j) == QLatin1Char(' ') || text.at(j) == QLatin1Char('\t'))) ++j;
+                if (j < n && (text.at(j) == QLatin1Char(':') || text.at(j) == QLatin1Char('='))) {
+                    setFormat(start, i - start, m_codeTypFormat);
+                }
+            }
+            continue;
+        }
+        ++i;
+    }
+}
+
 void MarkdownHighlighter::highlightBlock(const QString &text) {
     const int prevState = previousBlockState();
     const bool inCodeBlock = (prevState > 0) && (prevState & StateCodeBlock);
+    const int prevLang = inCodeBlock ? ((prevState >> CodeLangShift) & 0x0F) : LangNone;
     const bool isFence = text.trimmed().startsWith(QStringLiteral("```"));
 
     if (isFence) {
         setFormat(0, static_cast<int>(text.length()), m_fenceFormat);
-        setCurrentBlockState(inCodeBlock ? 0 : StateCodeBlock);
+        if (inCodeBlock) {
+            setCurrentBlockState(0);
+        } else {
+            const int lang = classifyFenceLang(text);
+            setCurrentBlockState(StateCodeBlock | (lang << CodeLangShift));
+        }
         return;
     }
 
     if (inCodeBlock) {
         setFormat(0, static_cast<int>(text.length()), m_codeBlockFormat);
-        setCurrentBlockState(StateCodeBlock);
+        highlightCodeLine(text, prevLang);
+        setCurrentBlockState(StateCodeBlock | (prevLang << CodeLangShift));
         return;
     }
 

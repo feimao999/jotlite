@@ -14,6 +14,18 @@ public:
         StateCodeBlock = 1,
         StateTableRow  = 2,
         StateHiddenHr  = 4,
+        CodeLangShift  = 3,
+    };
+
+    enum CodeLangFamily {
+        LangNone   = 0,
+        LangCLike  = 1,
+        LangPython = 2,
+        LangShell  = 3,
+        LangSql    = 4,
+        LangConfig = 5,
+        LangMarkup = 6,
+        LangCss    = 7,
     };
 
     explicit MarkdownHighlighter(QTextDocument *parent = nullptr);
@@ -36,6 +48,7 @@ private:
     void mergeFormatRange(int start, int count, const QTextCharFormat &extra);
     void hideRange(int start, int count);
     bool isTableLine(const QString &text) const;
+    void highlightCodeLine(const QString &text, int langFamily);
 
     ThemePalette m_palette;
     QString m_customMonoFamily;
@@ -48,6 +61,12 @@ private:
     QTextCharFormat m_tableRowFormat;
     QTextCharFormat m_codeBlockFormat;
     QTextCharFormat m_fenceFormat;
+    QTextCharFormat m_codeKwFormat;
+    QTextCharFormat m_codeStrFormat;
+    QTextCharFormat m_codeComFormat;
+    QTextCharFormat m_codeNumFormat;
+    QTextCharFormat m_codeTypFormat;
+    QTextCharFormat m_codeFnFormat;
     QTextCharFormat m_hiddenMarkerFormat;
     QTextCharFormat m_hiddenHrFormat;
 };

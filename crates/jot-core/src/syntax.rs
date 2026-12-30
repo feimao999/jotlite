@@ -50,7 +50,18 @@ pub fn highlight_code_blocks(html: &str) -> String {
         };
         let body_end = body_start + close_rel;
 
-        out.push_str(&html[tag_start..body_start]);
+        out.push_str(&html[tag_start..tag_start + 4]);
+        let safe_lang: String = lang_raw
+            .trim()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+' | '#'))
+            .collect();
+        if !safe_lang.is_empty() {
+            out.push_str(" data-lang=\"");
+            out.push_str(&safe_lang);
+            out.push('"');
+        }
+        out.push_str(&html[tag_start + 4..body_start]);
         let lang_lower = lang_raw.trim().to_ascii_lowercase();
         let code_html = &html[body_start..body_end];
 

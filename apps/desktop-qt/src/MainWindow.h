@@ -27,6 +27,7 @@ class WysiwygEditor;
 class TagStatusBar;
 class TrayAndHotkey;
 class NoteWindow;
+class OutlineBacklinksPanel;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -78,6 +79,11 @@ private:
     void handleFormatAction(const QString &action);
     void handlePreviewCheckboxToggle(int checkboxIndex);
     void handleInternalLink(const QString &targetId);
+    void handleOpenImageLightbox(const QString &resourceId);
+    void handleTogglePinNote(const QString &noteId);
+    void refreshOutlinePanel();
+    void refreshBacklinksPanel();
+    void toggleOutlinePanel();
     void handleAttachImage(const QImage &img);
     void handleAttachFiles(const QStringList &paths);
     void handlePickAttachment();
@@ -169,13 +175,16 @@ private:
     QLabel *m_updatedLabel = nullptr;
     QToolButton *m_hdrAlarmBtn = nullptr;
     QToolButton *m_hdrLayoutBtn = nullptr;
+    QToolButton *m_hdrOutlineBtn = nullptr;
     QToolButton *m_hdrHistoryBtn = nullptr;
     QToolButton *m_hdrShareBtn = nullptr;
     QToolButton *m_hdrInfoBtn = nullptr;
     QToolButton *m_hdrDeleteBtn = nullptr;
     EditorToolbar *m_toolbar = nullptr;
     FindReplaceBar *m_findBar = nullptr;
+    QSplitter *m_editorOutlineSplit = nullptr;
     QStackedWidget *m_editorStack = nullptr;
+    OutlineBacklinksPanel *m_outlinePanel = nullptr;
     QSplitter *m_mdSplit = nullptr;
     MarkdownCodeEditor *m_codeEditor = nullptr;
     MarkdownPreview *m_preview = nullptr;
@@ -188,6 +197,8 @@ private:
     QAction *m_layoutEditAct = nullptr;
     QAction *m_layoutPreviewAct = nullptr;
     QAction *m_layoutWysiwygAct = nullptr;
+    QAction *m_outlinePanelAct = nullptr;
+    QAction *m_lineNumbersAct = nullptr;
     QAction *m_densityCompactAct = nullptr;
     QAction *m_densityDetailedAct = nullptr;
     QAction *m_noteSortUpdatedAct = nullptr;
@@ -230,6 +241,7 @@ private:
     QStringList m_navHistory;
     int m_navIndex = -1;
     QStringList m_externalEditingIds;
+    QSet<QString> m_pinnedNoteIds;
     QHash<QString, QPointer<NoteWindow>> m_noteWindows;
     QSet<QString> m_notifiedAlarmKeys;
 

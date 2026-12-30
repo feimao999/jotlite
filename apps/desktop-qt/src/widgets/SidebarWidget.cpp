@@ -577,8 +577,9 @@ void SidebarWidget::refreshIcons() {
     m_settingsBtn->setIcon(IconProvider::icon(QStringLiteral("settings"), iconCol, 14));
 }
 
-void SidebarWidget::setCounts(int allNotes, int openTodos, int conflicts, int trash) {
+void SidebarWidget::setCounts(int allNotes, int openTodos, int conflicts, int trash, int pinned) {
     m_allCount = allNotes;
+    m_pinnedCount = pinned;
     m_todoCount = openTodos;
     m_conflictCount = conflicts;
     m_trashCount = trash;
@@ -665,6 +666,9 @@ void SidebarWidget::rebuildNavTree() {
     addRow("header_notebooks", {}, L("笔记本", "Notebooks"), "book", 0, false, 0,
            false, m_notebooksExpanded, true, true);
     addRow("all", {}, L("全部笔记", "All notes"), "all-notes", 0, false, m_allCount);
+    if (m_pinnedCount > 0 || m_active.kind == SidebarFilter::Pinned) {
+        addRow("pinned", {}, L("已置顶", "Pinned"), "pin", 0, m_showNoteCounts && m_pinnedCount > 0, m_pinnedCount);
+    }
 
     if (m_notebooksExpanded) {
         struct FolderInfo {
@@ -819,6 +823,7 @@ void SidebarWidget::updateActiveSelection() {
         const QString id = item->data(0, RoleId).toString();
         const bool match =
             (m_active.kind == SidebarFilter::All && kind == QStringLiteral("all")) ||
+            (m_active.kind == SidebarFilter::Pinned && kind == QStringLiteral("pinned")) ||
             (m_active.kind == SidebarFilter::Todos && kind == QStringLiteral("todos")) ||
             (m_active.kind == SidebarFilter::Folder && kind == QStringLiteral("folder") && id == m_active.id) ||
             (m_active.kind == SidebarFilter::Tag && kind == QStringLiteral("tag") && id == m_active.id) ||
@@ -849,6 +854,8 @@ void SidebarWidget::onTreeItemClicked(QTreeWidgetItem *item, int) {
     }
     if (kind == QStringLiteral("all")) {
         emit filterSelected({SidebarFilter::All, {}, title});
+    } else if (kind == QStringLiteral("pinned")) {
+        emit filterSelected({SidebarFilter::Pinned, {}, title});
     } else if (kind == QStringLiteral("todos")) {
         emit filterSelected({SidebarFilter::Todos, {}, title});
     } else if (kind == QStringLiteral("folder")) {

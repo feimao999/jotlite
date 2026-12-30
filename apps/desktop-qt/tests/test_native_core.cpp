@@ -833,13 +833,17 @@ private slots:
         QCOMPARE(sInput->text(), QStringLiteral("notebook:"));
         QVERIFY(searchNl.isFilterPopupVisible()); // transitions directly to live notebook list!
         QTest::keyClick(sInput, Qt::Key_Return);
-        QCOMPARE(sInput->text(), QStringLiteral("notebook:工作研发/项目周报 "));
+        // Plan A: completed structured filter promotes to a removable Chip, leaving input wide open for keywords!
+        QCOMPARE(sInput->text(), QString());
+        QCOMPARE(searchNl.activeFilterChips(), QStringList{QStringLiteral("notebook:工作研发/项目周报")});
+        QCOMPARE(searchNl.searchText(), QStringLiteral("notebook:工作研发/项目周报"));
         QVERIFY(!searchNl.isFilterPopupVisible());
         QTest::keyClick(sInput, Qt::Key_Escape);
         QCOMPARE(sInput->text(), QString());
+        QVERIFY(searchNl.activeFilterChips().isEmpty());
 
         // Mouse-click regression guard: click filter icon -> mouse-click `notebook:` -> wait 200ms (>120ms FocusOut timer!)
-        // -> notebook candidate popup MUST remain open and mouse-clicking notebook item MUST insert it!
+        // -> notebook candidate popup MUST remain open and mouse-clicking notebook item MUST promote it to a chip!
         QAction *filterAct = nullptr;
         for (QAction *act : sInput->actions()) {
             if (act->toolTip().contains(QStringLiteral("/"))) {
@@ -863,7 +867,9 @@ private slots:
         const QPoint nbItemPt = popupList->visualItemRect(popupList->item(0)).center();
         QTest::mouseClick(popupList->viewport(), Qt::LeftButton, Qt::NoModifier, nbItemPt);
         QTest::qWait(40);
-        QCOMPARE(sInput->text(), QStringLiteral("notebook:工作研发/项目周报 "));
+        QCOMPARE(sInput->text(), QString());
+        QCOMPARE(searchNl.activeFilterChips(), QStringList{QStringLiteral("notebook:工作研发/项目周报")});
+        QCOMPARE(searchNl.searchText(), QStringLiteral("notebook:工作研发/项目周报"));
         QVERIFY(!searchNl.isFilterPopupVisible());
         searchNl.close();
 
@@ -944,6 +950,89 @@ private slots:
         QVERIFY(hitLv->model()->index(0, 0).data(NoteListModel::IsTodoRole).toBool());
         // Search results MUST respect compact density (34px single-line title, no 52px excerpt row!)
         QCOMPARE(hitLv->visualRect(hitLv->model()->index(0, 0)).height(), 34);
+
+        client.close();
+    }
+
+    void testPasteCrashRegressionAndMatureFeatures() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        JotClient client;
+        QString err;
+        QVERIFY2(client.open(dir.path(), &err), qPrintable(err));
+
+        // 1. Regression test for 0xC0000005 crash when pasting a 67+ line Markdown note ending with `\n`
+        //    (previously crashed QTextDocumentLayout::draw -> QTextLine::textStart due to QSignalBlocker on document()).
+        MarkdownCodeEditor ed;
+        ed.setClient(&client);
+        ed.resize(480, 360);
+        ed.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&ed));
+
+        QString longMd = QStringLiteral("# Welcome!\n\nParagraph with **bold**, *italic* and `code`.\n\n![](:/0123456789abcdef0123456789abcdef)\n\n* * *\n\n");
+        for (int i = 1; i <= 55; ++i) {
+            longMd += QStringLiteral("- Item %1 with **marker** and `inline`\n").arg(i);
+        }
+        longMd += QStringLiteral("\n## Section Two\n\n```rust\n// comment\nfn main() {\n    let x: i32 = 42;\n}\n```\n\n> [!NOTE]\n> Important callout body.\n");
+        QTextCursor cur = ed.textCursor();
+        cur.select(QTextCursor::Document);
+        cur.insertText(longMd);
+        ed.setTextCursor(cur);
+        // Force synchronous repaints & event processing (would immediately SIGSEGV before the fix!)
+        QTest::qWait(80);
+        ed.repaint();
+        QApplication::processEvents();
+
+        // Verify left editor line numbers & heading extraction
+        ed.setLineNumbersVisible(true);
+        QVERIFY(ed.lineNumbersVisible());
+        ed.repaint();
+        const auto headings = ed.extractHeadings();
+        QCOMPARE(headings.size(), 2);
+        QCOMPARE(headings[0].title, QStringLiteral("Welcome!"));
+        QCOMPARE(headings[1].title, QStringLiteral("Section Two"));
+        ed.close();
+
+        // 2. Preview Callouts + Code block card (language badge + copy link)
+        const QString renderedHtml = client.call(QStringLiteral("render_markdown_cmd"), {
+            {QStringLiteral("markdown"), longMd},
+        }).value.toObject().value(QStringLiteral("html")).toString();
+        QVERIFY(renderedHtml.contains(QStringLiteral("data-callout=\"note\"")));
+        QVERIFY(renderedHtml.contains(QStringLiteral("data-lang=\"rust\"")));
+        MarkdownPreview pv(&client);
+        pv.setRenderedHtml(renderedHtml, true);
+        QVERIFY(pv.toHtml().contains(QStringLiteral("jotcopy://0")));
+
+        // 3. Backlinks, Pinned Notes, and Scheduled Local .jex Backup
+        const QString fid = client.call(QStringLiteral("list_folders")).value.toArray().first().toObject().value(QStringLiteral("id")).toString();
+        const QString targetId = client.call(QStringLiteral("create_note"), {
+            {QStringLiteral("parent_id"), fid},
+            {QStringLiteral("title"), QStringLiteral("目标笔记")},
+            {QStringLiteral("body"), QStringLiteral("Target body")},
+        }).value.toObject().value(QStringLiteral("id")).toString();
+        const QString linkerId = client.call(QStringLiteral("create_note"), {
+            {QStringLiteral("parent_id"), fid},
+            {QStringLiteral("title"), QStringLiteral("引用笔记")},
+            {QStringLiteral("body"), QStringLiteral("详见 [目标笔记](:/") + targetId + QStringLiteral(")")},
+        }).value.toObject().value(QStringLiteral("id")).toString();
+
+        const QJsonArray backlinks = client.call(QStringLiteral("list_backlinks"), {
+            {QStringLiteral("note_id"), targetId},
+        }).value.toArray();
+        QCOMPARE(backlinks.size(), 1);
+        QCOMPARE(backlinks[0].toObject().value(QStringLiteral("id")).toString(), linkerId);
+
+        const JotResult pinRes = client.call(QStringLiteral("toggle_pin_note"), {{QStringLiteral("note_id"), targetId}});
+        QVERIFY(pinRes.ok);
+        QVERIFY(pinRes.value.toObject().value(QStringLiteral("pinned")).toBool());
+
+        const QString backupSubdir = dir.filePath(QStringLiteral("my_backups"));
+        const JotResult bkRes = client.call(QStringLiteral("run_backup_now"), {{QStringLiteral("dir"), backupSubdir}});
+        QVERIFY2(bkRes.ok, qPrintable(bkRes.error));
+        const QString bkPath = bkRes.value.toObject().value(QStringLiteral("path")).toString();
+        QVERIFY(QFileInfo::exists(bkPath));
+        QVERIFY(bkRes.value.toObject().value(QStringLiteral("size_bytes")).toInteger() > 0);
 
         client.close();
     }

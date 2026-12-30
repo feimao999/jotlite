@@ -1,12 +1,19 @@
 #pragma once
 
 #include <QImage>
+#include <QList>
 #include <QTextEdit>
 
 #include "core/ThemeManager.h"
 
 class JotClient;
 class MarkdownHighlighter;
+
+struct MarkdownHeadingAnchor {
+    int blockNumber = 0;
+    int level = 1;
+    QString title;
+};
 
 class MarkdownCodeEditor : public QTextEdit {
     Q_OBJECT
@@ -20,11 +27,19 @@ public:
     bool isInlineRenderingEnabled() const;
     void setAutoMatchingBraces(bool enabled);
     void setHighlightActiveLine(bool enabled);
+    void setLineNumbersVisible(bool visible);
+    bool lineNumbersVisible() const { return m_showLineNumbers; }
     void setContentMaxWidth(int maxWidthPx);
     void setMarkdownQuietly(const QString &markdown);
     void setSearchHighlightTerms(const QStringList &terms, bool scrollToFirst = false);
     void pasteAsText();
     void pasteAsMarkdown();
+
+    // Outline extraction & anchor-based scroll sync
+    QList<MarkdownHeadingAnchor> extractHeadings() const;
+    void jumpToBlock(int blockNumber);
+    void currentAnchorPosition(int *headingIndex, double *fraction) const;
+    void scrollToAnchorPosition(int headingIndex, double fraction);
 
     // Formatting actions matching Joplin toolbar
     void applyAction(const QString &action, const QString &dateTimeText = QString());
@@ -54,10 +69,15 @@ protected:
 
 private:
     void applyLineSpacing();
+    void scheduleLineSpacingForRange(int pos, int added);
+    void flushPendingLineSpacing();
     void applyLineSpacingForRange(int pos, int added);
     void updateActiveCursorBlocks();
     void updateActiveLineHighlight();
     void updateContentWidthMargins();
+    int lineNumberGutterWidth() const;
+    void updateLineNumberGutterGeometry();
+    void paintLineNumberGutter(QPaintEvent *event);
     bool detectLinkAtPos(const QPoint &pos, QString *internalId, QString *externalUrl) const;
     void wrapSelection(const QString &prefix, const QString &suffix, const QString &placeholder = QString());
     void prefixSelectedLines(const QString &prefix, bool toggle = true);
@@ -74,7 +94,13 @@ private:
     int m_contentMaxWidth = 0;
     bool m_autoMatchingBraces = true;
     bool m_highlightActiveLine = true;
+    bool m_showLineNumbers = false;
     bool m_applyingFormat = false;
+    bool m_spacingScheduled = false;
+    int m_pendingSpacingStart = -1;
+    int m_pendingSpacingEnd = -1;
+    QWidget *m_lineGutter = nullptr;
     QStringList m_searchTerms;
     MarkdownHighlighter *m_highlighter = nullptr;
+    friend class LineNumberGutterWidget;
 };

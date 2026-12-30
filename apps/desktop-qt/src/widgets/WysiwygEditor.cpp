@@ -1,5 +1,6 @@
 #include "WysiwygEditor.h"
 
+#include <QAbstractTextDocumentLayout>
 #include <QApplication>
 #include <QClipboard>
 #include <QContextMenuEvent>
@@ -155,7 +156,8 @@ void WysiwygEditor::applyJoplinTableFormatting() {
     const bool wasMod = m_doc->isModified();
     m_loading = true;
     const QSignalBlocker edBlocker(this);
-    const QSignalBlocker docBlocker(m_doc);
+    // Note: Never block signals on m_doc (QTextDocument); QTextDocumentLayout relies on
+    // document signals to stay synchronized with cell/frame layout mutations.
 
     const QColor tableBg(m_palette.isDark ? QStringLiteral("#262a31") : QStringLiteral("#f7f7f7"));
     const QColor tableBorder(m_palette.isDark ? QStringLiteral("#3e434c") : m_palette.borderCode);
@@ -593,6 +595,28 @@ void WysiwygEditor::insertNoteLink(const QString &title, const QString &noteId) 
     setFocus();
 }
 
+void WysiwygEditor::jumpToHeadingIndex(int headingIndex) {
+    if (!m_doc || headingIndex < 0) return;
+    int idx = 0;
+    for (QTextBlock blk = m_doc->begin(); blk.isValid(); blk = blk.next()) {
+        if (blk.blockFormat().headingLevel() > 0) {
+            if (idx == headingIndex) {
+                QTextCursor c(blk);
+                setTextCursor(c);
+                if (auto *layout = m_doc->documentLayout()) {
+                    const QRectF br = layout->blockBoundingRect(blk);
+                    verticalScrollBar()->setValue(qBound(0, qRound(br.top() - 12.0), verticalScrollBar()->maximum()));
+                } else {
+                    ensureCursorVisible();
+                }
+                setFocus();
+                return;
+            }
+            ++idx;
+        }
+    }
+}
+
 bool WysiwygEditor::findText(const QString &query, bool backward, bool caseSensitive) {
     if (query.isEmpty()) return false;
     QTextDocument::FindFlags flags;
@@ -985,6 +1009,35 @@ void WysiwygEditor::mousePressEvent(QMouseEvent *event) {
         }
     }
     QTextEdit::mousePressEvent(event);
+}
+
+void WysiwygEditor::mouseDoubleClickEvent(QMouseEvent *event) {
+    if (event->button() == Qt::LeftButton) {
+        const QTextCursor clickCur = cursorForPosition(event->pos());
+        QTextCharFormat cf = clickCur.charFormat();
+        if (!cf.isImageFormat()) {
+            QTextCursor probe = clickCur;
+            if (probe.movePosition(QTextCursor::Right, QTextCursor::KeepAnchor, 1)) {
+                cf = probe.charFormat();
+            }
+        }
+        if (cf.isImageFormat()) {
+            const QUrl u(cf.toImageFormat().name());
+            if (u.scheme().toLower() == QStringLiteral("jot")) {
+                QString id = u.host();
+                if (id.isEmpty()) {
+                    id = u.path();
+                    while (id.startsWith(QLatin1Char('/'))) id.remove(0, 1);
+                }
+                if (!id.isEmpty()) {
+                    emit imageClicked(id);
+                    event->accept();
+                    return;
+                }
+            }
+        }
+    }
+    QTextEdit::mouseDoubleClickEvent(event);
 }
 
 void WysiwygEditor::keyPressEvent(QKeyEvent *event) {

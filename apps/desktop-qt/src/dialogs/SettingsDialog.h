@@ -129,7 +129,15 @@ private:
     QCheckBox *m_inlineRenderingCheck = nullptr;
     QCheckBox *m_autoBracesCheck = nullptr;
     QCheckBox *m_highlightActiveLineCheck = nullptr;
+    QCheckBox *m_lineNumbersCheck = nullptr;
     QSpinBox *m_editorMaxWidthSpin = nullptr;
+
+    // Local Auto-Backup (Maintenance)
+    QCheckBox *m_backupEnabledCheck = nullptr;
+    QLineEdit *m_backupDirEdit = nullptr;
+    QSpinBox *m_backupIntervalSpin = nullptr;
+    QSpinBox *m_backupKeepSpin = nullptr;
+    QLabel *m_backupStatusLabel = nullptr;
 
     // Encryption
     QLabel *m_e2eeStatusLabel = nullptr;

@@ -40,6 +40,14 @@ pub fn html_to_markdown(html: &str) -> String {
     let mut cell_p_count: usize = 0;
     let mut current_cell = String::new();
     let mut blockquote_depth: usize = 0;
+    let mut active_callout_kind: Option<String> = None;
+    let mut in_callout_title = false;
+    let mut just_closed_callout_title = false;
+    let mut callout_title_buf = String::new();
+    let mut in_footnotes_section = false;
+    let mut in_footnote_ref = false;
+    let mut in_footnote_backref = false;
+    let mut footnote_id_active: Option<String> = None;
     let mut p_content_start: Option<usize> = None;
 
     // Track active inline formatting depths across both semantic tags (`strong`, `mark`, ...)
@@ -138,8 +146,34 @@ pub fn html_to_markdown(html: &str) -> String {
                             dst.push('\n');
                         }
                     }
+                    "section" => {
+                        if !is_closing {
+                            let is_fn = body_tag.to_ascii_lowercase().contains("data-footnotes")
+                                || parse_attr(body_tag, "class").is_some_and(|c| {
+                                    c.split_whitespace().any(|t| t == "footnotes")
+                                });
+                            if is_fn {
+                                in_footnotes_section = true;
+                                ensure_blank_line(dst);
+                            }
+                        } else if in_footnotes_section {
+                            in_footnotes_section = false;
+                            ensure_newline(dst);
+                            dst.push('\n');
+                        }
+                    }
                     "p" | "div" => {
                         if !is_closing {
+                            if tag_name == "p"
+                                && active_callout_kind.is_some()
+                                && parse_attr(body_tag, "class").is_some_and(|c| {
+                                    c.split_whitespace().any(|t| t == "callout-title")
+                                })
+                            {
+                                in_callout_title = true;
+                                callout_title_buf.clear();
+                                continue;
+                            }
                             let is_qt_empty = parse_attr(body_tag, "style")
                                 .map(|s| {
                                     s.to_ascii_lowercase().contains("-qt-paragraph-type:empty")
@@ -167,11 +201,28 @@ pub fn html_to_markdown(html: &str) -> String {
                                 }
                                 continue;
                             }
+                            if in_footnotes_section && footnote_id_active.is_some() {
+                                continue;
+                            }
+                            if !list_stack.is_empty() {
+                                // Inside a list item: avoid splitting nested lists with blank lines.
+                                if !dst.ends_with("- ")
+                                    && !dst.ends_with(". ")
+                                    && !dst.ends_with("[ ] ")
+                                    && !dst.ends_with("[x] ")
+                                    && !dst.ends_with('\n')
+                                {
+                                    dst.push('\n');
+                                }
+                                continue;
+                            }
                             // Detect Qt blockquote simulated via paragraph margin-left when not inside <blockquote>
                             if !dst.is_empty() && !dst.ends_with('\n') {
                                 dst.push('\n');
                             }
-                            if tag_name == "p"
+                            if just_closed_callout_title {
+                                just_closed_callout_title = false;
+                            } else if tag_name == "p"
                                 && list_stack.is_empty()
                                 && !dst.is_empty()
                                 && !dst.ends_with("\n\n")
@@ -185,6 +236,23 @@ pub fn html_to_markdown(html: &str) -> String {
                                 p_content_start = Some(dst.len());
                             }
                         } else {
+                            if in_callout_title {
+                                in_callout_title = false;
+                                if let Some(kind) = active_callout_kind.take() {
+                                    let marker = kind.to_ascii_uppercase();
+                                    let raw_title = callout_title_buf.trim();
+                                    let stripped = strip_callout_icon_prefix(raw_title);
+                                    let is_default = stripped.eq_ignore_ascii_case(&kind);
+                                    if is_default || stripped.is_empty() {
+                                        dst.push_str(&format!("[!{marker}]\n"));
+                                    } else {
+                                        dst.push_str(&format!("[!{marker}] {stripped}\n"));
+                                    }
+                                    just_closed_callout_title = true;
+                                }
+                                callout_title_buf.clear();
+                                continue;
+                            }
                             if in_qt_empty_p {
                                 in_qt_empty_p = false;
                                 continue;
@@ -322,6 +390,13 @@ pub fn html_to_markdown(html: &str) -> String {
                     }
                     "sup" => {
                         if !is_closing {
+                            let is_fn_ref = parse_attr(body_tag, "class")
+                                .is_some_and(|c| c.split_whitespace().any(|t| t == "footnote-ref"));
+                            if is_fn_ref {
+                                in_footnote_ref = true;
+                                tag_emitted_sup.push(false);
+                                continue;
+                            }
                             let emit = fmt_state.sup == 0;
                             if emit {
                                 dst.push('^');
@@ -329,6 +404,11 @@ pub fn html_to_markdown(html: &str) -> String {
                             fmt_state.sup += 1;
                             tag_emitted_sup.push(emit);
                         } else {
+                            if in_footnote_ref {
+                                in_footnote_ref = false;
+                                tag_emitted_sup.pop();
+                                continue;
+                            }
                             fmt_state.sup = fmt_state.sup.saturating_sub(1);
                             if tag_emitted_sup.pop().unwrap_or(false) {
                                 dst.push('^');
@@ -431,16 +511,27 @@ pub fn html_to_markdown(html: &str) -> String {
                     "blockquote" => {
                         if !is_closing {
                             blockquote_depth += 1;
+                            active_callout_kind = parse_attr(body_tag, "data-callout");
                             ensure_blank_line(dst);
                             push_blockquote_prefix(dst, blockquote_depth);
                         } else {
                             blockquote_depth = blockquote_depth.saturating_sub(1);
+                            active_callout_kind = None;
+                            in_callout_title = false;
+                            // Trim trailing bare `> ` left after callout title when body was empty
+                            while dst.ends_with("> ") {
+                                let new_len = dst.len() - 2;
+                                dst.truncate(new_len);
+                            }
                             ensure_newline(dst);
                             dst.push('\n');
                         }
                     }
                     "ul" => {
                         if !is_closing {
+                            if in_footnotes_section {
+                                continue;
+                            }
                             if list_stack.is_empty() {
                                 ensure_blank_line(dst);
                             } else {
@@ -448,6 +539,9 @@ pub fn html_to_markdown(html: &str) -> String {
                             }
                             list_stack.push(ListKind::Unordered);
                         } else {
+                            if in_footnotes_section {
+                                continue;
+                            }
                             list_stack.pop();
                             if list_stack.is_empty() {
                                 ensure_newline(dst);
@@ -457,6 +551,9 @@ pub fn html_to_markdown(html: &str) -> String {
                     }
                     "ol" => {
                         if !is_closing {
+                            if in_footnotes_section {
+                                continue;
+                            }
                             if list_stack.is_empty() {
                                 ensure_blank_line(dst);
                             } else {
@@ -464,6 +561,9 @@ pub fn html_to_markdown(html: &str) -> String {
                             }
                             list_stack.push(ListKind::Ordered(1));
                         } else {
+                            if in_footnotes_section {
+                                continue;
+                            }
                             list_stack.pop();
                             if list_stack.is_empty() {
                                 ensure_newline(dst);
@@ -473,6 +573,16 @@ pub fn html_to_markdown(html: &str) -> String {
                     }
                     "li" => {
                         if !is_closing {
+                            if in_footnotes_section {
+                                let id = parse_attr(body_tag, "id").unwrap_or_default();
+                                let label = id.strip_prefix("fn-").unwrap_or(&id).to_string();
+                                ensure_newline(dst);
+                                if !label.is_empty() {
+                                    dst.push_str(&format!("[^{label}]: "));
+                                    footnote_id_active = Some(label);
+                                }
+                                continue;
+                            }
                             ensure_newline(dst);
                             let indent = list_stack.len().saturating_sub(1);
                             for _ in 0..indent {
@@ -489,6 +599,14 @@ pub fn html_to_markdown(html: &str) -> String {
                                 dst.push_str(if checked { "[x] " } else { "[ ] " });
                             }
                         } else {
+                            if in_footnotes_section {
+                                footnote_id_active = None;
+                                while dst.ends_with(' ') {
+                                    dst.pop();
+                                }
+                                ensure_newline(dst);
+                                continue;
+                            }
                             ensure_newline(dst);
                         }
                     }
@@ -513,6 +631,23 @@ pub fn html_to_markdown(html: &str) -> String {
                     }
                     "a" => {
                         if !is_closing {
+                            let lower_body = body_tag.to_ascii_lowercase();
+                            if lower_body.contains("data-footnote-backref") {
+                                in_footnote_backref = true;
+                                link_href_stack.push(None);
+                                continue;
+                            }
+                            if in_footnote_ref || lower_body.contains("data-footnote-ref") {
+                                let href = parse_attr(body_tag, "href").unwrap_or_default();
+                                let label =
+                                    href.strip_prefix("#fn-").unwrap_or_default().to_string();
+                                if !label.is_empty() {
+                                    dst.push_str(&format!("[^{label}]"));
+                                    in_footnote_backref = true; // skip inner anchor text (`1`)
+                                    link_href_stack.push(None);
+                                    continue;
+                                }
+                            }
                             let href = parse_attr(body_tag, "href")
                                 .map(|h| normalize_jot_uri(&h))
                                 .filter(|h| !h.is_empty());
@@ -520,10 +655,17 @@ pub fn html_to_markdown(html: &str) -> String {
                                 dst.push('[');
                             }
                             link_href_stack.push(href);
-                        } else if let Some(Some(href)) = link_href_stack.pop() {
-                            dst.push_str("](");
-                            dst.push_str(&href);
-                            dst.push(')');
+                        } else {
+                            if in_footnote_backref {
+                                in_footnote_backref = false;
+                                link_href_stack.pop();
+                                continue;
+                            }
+                            if let Some(Some(href)) = link_href_stack.pop() {
+                                dst.push_str("](");
+                                dst.push_str(&href);
+                                dst.push(')');
+                            }
                         }
                     }
                     "img" => {
@@ -618,7 +760,11 @@ pub fn html_to_markdown(html: &str) -> String {
         let text = decode_html_entities(&slice[i..next_lt]);
         i = next_lt;
 
-        if in_qt_empty_p {
+        if in_qt_empty_p || in_footnote_backref {
+            continue;
+        }
+        if in_callout_title {
+            callout_title_buf.push_str(&text);
             continue;
         }
 
@@ -705,7 +851,28 @@ fn normalize_jot_uri(raw: &str) -> String {
     }
 }
 
+fn strip_callout_icon_prefix(s: &str) -> &str {
+    for prefix in ["ℹ️", "💡", "📌", "⚠️", "🔥"] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            return rest.trim();
+        }
+    }
+    s.trim()
+}
+
 fn parse_code_lang(tag_body: &str) -> Option<String> {
+    for attr in ["data-lang", "lang"] {
+        if let Some(raw) = parse_attr(tag_body, attr) {
+            let clean: String = raw
+                .trim()
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '+' | '#'))
+                .collect();
+            if !clean.is_empty() {
+                return Some(clean);
+            }
+        }
+    }
     let class = parse_attr(tag_body, "class")?;
     for token in class.split_whitespace() {
         if let Some(lang) = token
@@ -1255,5 +1422,43 @@ mod tests {
             }
             cur = next;
         }
+    }
+
+    #[test]
+    fn roundtrips_callouts_nested_lists_code_lang_and_footnotes() {
+        let md = concat!(
+            "> [!NOTE]\n> Important detail here.\n\n",
+            "> [!WARNING] Custom Title\n> Watch out for edge cases.\n\n",
+            "- Parent A\n  - Child A1\n  - Child A2\n- Parent B\n\n",
+            "```python\ndef greet(name):\n    return name\n```\n\n",
+            "Text with footnote[^1].\n\n",
+            "[^1]: Footnote explanation.\n"
+        );
+        let rendered = crate::render::render_markdown(md);
+        assert!(rendered.html.contains("data-callout=\"note\""));
+        assert!(rendered.html.contains("data-callout=\"warning\""));
+        assert!(rendered.html.contains("data-lang=\"python\""));
+
+        let back = html_to_markdown(&rendered.html);
+        assert!(back.contains("> [!NOTE]"), "callout note lost: {back}");
+        assert!(
+            back.contains("> [!WARNING] Custom Title"),
+            "callout custom title lost: {back}"
+        );
+        assert!(back.contains("  - Child A1"), "nested list lost: {back}");
+        assert!(
+            back.contains("```python\ndef greet(name):"),
+            "code lang lost: {back}"
+        );
+        assert!(back.contains("[^1]"), "footnote ref lost: {back}");
+        assert!(
+            back.contains("[^1]: Footnote explanation."),
+            "footnote def lost: {back}"
+        );
+
+        // Second round-trip remains stable
+        let rendered2 = crate::render::render_markdown(&back);
+        let back2 = html_to_markdown(&rendered2.html);
+        assert_eq!(back, back2, "round-trip drifted on second pass!");
     }
 }

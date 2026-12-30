@@ -52,12 +52,14 @@
 #include "dialogs/AttachmentsDialog.h"
 #include "dialogs/GotoAnythingDialog.h"
 #include "dialogs/HistoryDialog.h"
+#include "dialogs/ImageLightboxDialog.h"
 #include "dialogs/InfoDialog.h"
 #include "dialogs/NotePropertiesDialog.h"
 #include "dialogs/NoteWindow.h"
 #include "dialogs/SettingsDialog.h"
 #include "dialogs/ShareDialog.h"
 #include "dialogs/SyncStatusDialog.h"
+#include "platform/CrashLogger.h"
 #include "platform/TrayAndHotkey.h"
 #include "widgets/EditorToolbar.h"
 #include "widgets/FindReplaceBar.h"
@@ -66,6 +68,7 @@
 #include "widgets/MarkdownHighlighter.h"
 #include "widgets/MarkdownPreview.h"
 #include "widgets/NoteListWidget.h"
+#include "widgets/OutlineBacklinksPanel.h"
 #include "widgets/TagStatusBar.h"
 #include "widgets/WysiwygEditor.h"
 
@@ -402,6 +405,7 @@ void MainWindow::buildUi() {
     });
     m_hdrAlarmBtn->setVisible(false);
     m_hdrLayoutBtn = addHdrBtn(L("切换分屏 / 预览 (Ctrl+L)", "Toggle Split / Preview (Ctrl+L)"), [this]() { cycleEditorLayout(); });
+    m_hdrOutlineBtn = addHdrBtn(L("文档大纲与反向链接 (Ctrl+Shift+O)", "Outline & Backlinks (Ctrl+Shift+O)"), [this]() { toggleOutlinePanel(); });
     m_hdrHistoryBtn = addHdrBtn(L("笔记历史版本", "Note history"), [this]() { handleOpenHistory(); });
     m_hdrShareBtn = addHdrBtn(L("公开分享", "Share note"), [this]() { handleOpenShare(); });
     m_hdrInfoBtn = addHdrBtn(L("笔记属性", "Note properties"), [this]() { handleOpenProperties(); });
@@ -452,8 +456,11 @@ void MainWindow::buildUi() {
     });
     edLayout->addWidget(m_findBar);
 
-    // Stacked editor area: index 0 = Markdown Split (Code + Preview), index 1 = Native WYSIWYG
-    m_editorStack = new QStackedWidget(editorPane);
+    // Stacked editor area + collapsible right Outline & Backlinks panel
+    m_editorOutlineSplit = new QSplitter(Qt::Horizontal, editorPane);
+    m_editorOutlineSplit->setHandleWidth(1);
+
+    m_editorStack = new QStackedWidget(m_editorOutlineSplit);
 
     m_mdSplit = new QSplitter(Qt::Horizontal, m_editorStack);
     m_mdSplit->setObjectName(QStringLiteral("MdSplit"));
@@ -494,6 +501,13 @@ void MainWindow::buildUi() {
     connect(m_preview, &MarkdownPreview::externalUrlClicked, this, [this](const QString &url) {
         m_client->call(QStringLiteral("open_external_url"), {{QStringLiteral("url"), url}});
     });
+    connect(m_preview, &MarkdownPreview::imageClicked, this, &MainWindow::handleOpenImageLightbox);
+    connect(m_preview, &MarkdownPreview::codeBlockCopied, this, [this]() {
+        m_tagStatusBar->setSaveState(L("代码已复制", "Code copied"));
+        QTimer::singleShot(1600, this, [this]() {
+            if (!m_dirty) m_tagStatusBar->setSaveState({});
+        });
+    });
 
     m_wysiwyg = new WysiwygEditor(m_client, m_editorStack);
     connect(m_wysiwyg, &WysiwygEditor::markdownEdited, this, [this](const QString &md) {
@@ -502,6 +516,7 @@ void MainWindow::buildUi() {
         m_currentMarkdown = md;
         m_codeEditor->setMarkdownQuietly(md);
         m_tagStatusBar->setTextStats(md);
+        refreshOutlinePanel();
         scheduleSave();
     });
     connect(m_wysiwyg, &WysiwygEditor::imagePasted, this, &MainWindow::handleAttachImage);
@@ -510,10 +525,33 @@ void MainWindow::buildUi() {
     connect(m_wysiwyg, &WysiwygEditor::externalUrlClicked, this, [this](const QString &url) {
         m_client->call(QStringLiteral("open_external_url"), {{QStringLiteral("url"), url}});
     });
+    connect(m_wysiwyg, &WysiwygEditor::imageClicked, this, &MainWindow::handleOpenImageLightbox);
 
     m_editorStack->addWidget(m_mdSplit);
     m_editorStack->addWidget(m_wysiwyg);
-    edLayout->addWidget(m_editorStack, 1);
+
+    m_outlinePanel = new OutlineBacklinksPanel(m_editorOutlineSplit);
+    m_outlinePanel->setVisible(false);
+    connect(m_outlinePanel, &OutlineBacklinksPanel::headingClicked, this, [this](int headingIdx, int blockNum) {
+        if (m_layout == LayoutWysiwyg) {
+            m_wysiwyg->jumpToHeadingIndex(headingIdx);
+        } else {
+            m_codeEditor->jumpToBlock(blockNum);
+            m_preview->jumpToHeadingIndex(headingIdx);
+        }
+    });
+    connect(m_outlinePanel, &OutlineBacklinksPanel::backlinkClicked, this, [this](const QString &targetNoteId) {
+        selectNote(targetNoteId, true);
+    });
+    connect(m_outlinePanel, &OutlineBacklinksPanel::closeRequested, this, [this]() {
+        toggleOutlinePanel();
+    });
+
+    m_editorOutlineSplit->addWidget(m_editorStack);
+    m_editorOutlineSplit->addWidget(m_outlinePanel);
+    m_editorOutlineSplit->setStretchFactor(0, 1);
+    m_editorOutlineSplit->setStretchFactor(1, 0);
+    edLayout->addWidget(m_editorOutlineSplit, 1);
 
     // Bottom tag & status bar
     m_tagStatusBar = new TagStatusBar(editorPane);
@@ -682,6 +720,18 @@ void MainWindow::buildMenus() {
     });
     reg(viewMenu, "toggleNoteList", L("切换笔记列表", "Toggle Note List"), [this]() {
         m_noteList->setVisible(!m_noteList->isVisible());
+    });
+    m_outlinePanelAct = viewMenu->addAction(L("文档大纲与反向链接", "Outline & Backlinks"));
+    m_outlinePanelAct->setCheckable(true);
+    m_outlinePanelAct->setShortcut(QKeySequence(QStringLiteral("Ctrl+Shift+O")));
+    connect(m_outlinePanelAct, &QAction::triggered, this, [this]() { toggleOutlinePanel(); });
+
+    m_lineNumbersAct = viewMenu->addAction(L("显示编辑器行号", "Show Editor Line Numbers"));
+    m_lineNumbersAct->setCheckable(true);
+    connect(m_lineNumbersAct, &QAction::triggered, this, [this](bool checked) {
+        m_codeEditor->setLineNumbersVisible(checked);
+        m_settings.insert(QStringLiteral("editor_line_numbers"), checked);
+        m_client->call(QStringLiteral("set_settings"), {{QStringLiteral("settings"), m_settings}});
     });
     reg(viewMenu, "cycleLayout", L("循环切换编辑器布局", "Toggle Editor Layout"), [this]() { cycleEditorLayout(); });
     reg(viewMenu, "toggleWysiwyg", L("切换 Markdown / 富文本", "Toggle Markdown / Rich Text"), [this]() {
@@ -941,6 +991,9 @@ void MainWindow::buildMenus() {
         });
     });
     helpMenu->addAction(L("键盘快捷键", "Keyboard Shortcuts"), [this]() { InfoDialog::showShortcuts(m_keymap, this); });
+    helpMenu->addAction(L("打开日志与数据目录…", "Open Logs & Data Folder…"), [this]() {
+        m_client->call(QStringLiteral("open_app_data_dir"));
+    });
     helpMenu->addSeparator();
     helpMenu->addAction(L("检查更新…", "Check for Updates…"), [this]() { handleCheckForUpdates(); });
     helpMenu->addAction(L("关于 JotLite", "About JotLite"), [this]() { InfoDialog::showAbout(this); });
@@ -971,6 +1024,7 @@ void MainWindow::applySettings(const QJsonObject &settings) {
     m_noteList->setPaletteColors(m_palette);
     m_toolbar->setTheme(m_palette);
     m_tagStatusBar->setTheme(m_palette);
+    if (m_outlinePanel) m_outlinePanel->setTheme(m_palette);
     refreshHeaderIcons();
     m_updatedLabel->setStyleSheet(QStringLiteral("font-size: 11.5px; color: %1; padding: 0px 6px;").arg(m_palette.fgMuted));
     m_noteList->setDateFormat(
@@ -988,7 +1042,17 @@ void MainWindow::applySettings(const QJsonObject &settings) {
     m_codeEditor->setInlineRenderingEnabled(settings.value(QStringLiteral("editor_inline_rendering")).toBool(true));
     m_codeEditor->setAutoMatchingBraces(settings.value(QStringLiteral("editor_auto_matching_braces")).toBool(true));
     m_codeEditor->setHighlightActiveLine(settings.value(QStringLiteral("editor_highlight_active_line")).toBool(true));
+    const bool showLineNums = settings.value(QStringLiteral("editor_line_numbers")).toBool(false);
+    m_codeEditor->setLineNumbersVisible(showLineNums);
+    if (m_lineNumbersAct) m_lineNumbersAct->setChecked(showLineNums);
     m_codeEditor->setContentMaxWidth(maxW);
+
+    m_pinnedNoteIds.clear();
+    for (const QJsonValue &pv : settings.value(QStringLiteral("pinned_note_ids")).toArray()) {
+        const QString pid = pv.toString().trimmed();
+        if (!pid.isEmpty()) m_pinnedNoteIds.insert(pid);
+    }
+    m_noteList->setPinnedNoteIds(m_pinnedNoteIds);
     m_preview->setThemeAndStyle(m_palette, editorFontPx, userStyle, customFont);
     m_preview->setContentMaxWidth(maxW);
     m_wysiwyg->setThemeAndStyle(m_palette, editorFontPx, userStyle, customFont);
@@ -1064,6 +1128,10 @@ void MainWindow::refreshHeaderIcons() {
                                : (m_layout == LayoutPreviewOnly) ? QStringLiteral("layout-preview")
                                                                  : QStringLiteral("layout-split");
         m_hdrLayoutBtn->setIcon(IconProvider::icon(iconName, ic, 14));
+    }
+    if (m_hdrOutlineBtn) {
+        const bool open = m_outlinePanel && m_outlinePanel->isVisible();
+        m_hdrOutlineBtn->setIcon(IconProvider::icon(QStringLiteral("outline"), open ? QColor(m_palette.accent) : ic, 14));
     }
     if (m_hdrHistoryBtn) m_hdrHistoryBtn->setIcon(IconProvider::icon(QStringLiteral("history"), ic, 14));
     if (m_hdrShareBtn) m_hdrShareBtn->setIcon(IconProvider::icon(QStringLiteral("share"), ic, 14));
@@ -1158,7 +1226,7 @@ void MainWindow::restoreLastSession() {
     const int openTodos = m_client->call(QStringLiteral("open_todo_count")).value.toInt();
     const int conflicts = m_client->call(QStringLiteral("conflict_count")).value.toInt();
     const int trash = m_client->call(QStringLiteral("trash_count")).value.toInt();
-    m_sidebar->setCounts(allCount, openTodos, conflicts, trash);
+    m_sidebar->setCounts(allCount, openTodos, conflicts, trash, static_cast<int>(m_pinnedNoteIds.size()));
 
     if (m_hasPendingRestore) {
         m_hasPendingRestore = false;
@@ -1214,7 +1282,7 @@ void MainWindow::refreshAll(bool keepSelection) {
     const int openTodos = m_client->call(QStringLiteral("open_todo_count")).value.toInt();
     const int conflicts = m_client->call(QStringLiteral("conflict_count")).value.toInt();
     const int trash = m_client->call(QStringLiteral("trash_count")).value.toInt();
-    m_sidebar->setCounts(allCount, openTodos, conflicts, trash);
+    m_sidebar->setCounts(allCount, openTodos, conflicts, trash, static_cast<int>(m_pinnedNoteIds.size()));
 
     const QString prevId = keepSelection ? m_activeNoteId : QString();
     loadCurrentNoteList();
@@ -1267,6 +1335,22 @@ void MainWindow::loadCurrentNoteList(bool selectFirstOnSwitch) {
     case SidebarFilter::All:
         r = m_client->call(QStringLiteral("list_notes"), {{QStringLiteral("sort"), sortKey}});
         break;
+    case SidebarFilter::Pinned: {
+        const JotResult allR = m_client->call(QStringLiteral("list_notes"), {{QStringLiteral("sort"), sortKey}});
+        if (allR.ok) {
+            QJsonArray pinnedArr;
+            for (const QJsonValue &v : allR.value.toArray()) {
+                if (m_pinnedNoteIds.contains(v.toObject().value(QStringLiteral("id")).toString())) {
+                    pinnedArr.append(v);
+                }
+            }
+            r.ok = true;
+            r.value = pinnedArr;
+        } else {
+            r = allR;
+        }
+        break;
+    }
     case SidebarFilter::Todos:
         r = m_client->call(QStringLiteral("list_todos"), {{QStringLiteral("include_completed"), m_showCompletedTodos}, {QStringLiteral("sort"), sortKey}});
         break;
@@ -1383,6 +1467,9 @@ void MainWindow::selectNote(const QString &noteId, bool recordHistory) {
     m_noteList->setSelectedNoteId(noteId);
     m_loadingNote = false;
 
+    refreshOutlinePanel();
+    refreshBacklinksPanel();
+
     QSettings qs(QStringLiteral("JotLite"), QStringLiteral("JotLiteNative"));
     qs.setValue(QStringLiteral("lastActiveNoteId"), m_activeNoteId);
 }
@@ -1409,6 +1496,7 @@ void MainWindow::clearEditor() {
     m_wysiwyg->loadFromMarkdown({});
     m_tagStatusBar->setNoteTags({});
     m_tagStatusBar->setTextStats({});
+    if (m_outlinePanel) m_outlinePanel->clearContent();
     m_loadingNote = false;
 }
 
@@ -1445,6 +1533,7 @@ void MainWindow::flushPendingSave() {
 }
 
 void MainWindow::updatePreviewNow(bool resetScroll) {
+    refreshOutlinePanel();
     if (m_layout == LayoutEditOnly || m_layout == LayoutWysiwyg) return;
     const JotResult r = m_client->call(QStringLiteral("render_markdown_cmd"), {{QStringLiteral("markdown"), m_currentMarkdown}});
     if (r.ok) {
@@ -1533,18 +1622,70 @@ void MainWindow::syncMarkdownScroll(bool fromEditor) {
             continue;
         }
 
-        // 1. Fenced code block
+        // 1. Fenced code block (renders as a 2-row borderless QTextTable card in MarkdownPreview)
         if (trimmed.startsWith(QStringLiteral("```"))) {
             const qreal eTop = edLayout->blockBoundingRect(eb).top();
-            if (QTextBlock pb = pvIt.currentBlock(); pb.isValid()) {
-                pushPair(eTop, pvLayout->blockBoundingRect(pb).top());
+            while (!pvIt.atEnd() && pvIt.currentBlock().isValid() && pvIt.currentBlock().text().trimmed().isEmpty()) {
                 ++pvIt;
+            }
+            if (!pvIt.atEnd()) {
+                if (auto *codeTbl = qobject_cast<QTextTable *>(pvIt.currentFrame())) {
+                    pushPair(eTop, pvLayout->frameBoundingRect(codeTbl).top());
+                    ++pvIt;
+                } else if (QTextBlock pb = pvIt.currentBlock(); pb.isValid()) {
+                    pushPair(eTop, pvLayout->blockBoundingRect(pb).top());
+                    ++pvIt;
+                }
             }
             eb = eb.next();
             while (eb.isValid() && !eb.text().trimmed().startsWith(QStringLiteral("```"))) {
                 eb = eb.next();
             }
             if (eb.isValid()) eb = eb.next();
+            continue;
+        }
+
+        // 1b. Callout blockquote (`> [!NOTE]` etc. -> 1-row 2-cell borderless QTextTable card in preview)
+        static const QRegularExpression calloutStartRe(
+            QStringLiteral("^>\\s*\\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION|INFO|HINT|WARN|DANGER)\\]"),
+            QRegularExpression::CaseInsensitiveOption
+        );
+        if (calloutStartRe.match(trimmed).hasMatch()) {
+            const qreal eTop = edLayout->blockBoundingRect(eb).top();
+            while (!pvIt.atEnd() && pvIt.currentBlock().isValid() && pvIt.currentBlock().text().trimmed().isEmpty()) {
+                ++pvIt;
+            }
+            if (!pvIt.atEnd()) {
+                if (auto *cTbl = qobject_cast<QTextTable *>(pvIt.currentFrame())) {
+                    pushPair(eTop, pvLayout->frameBoundingRect(cTbl).top());
+                    ++pvIt;
+                } else if (QTextBlock pb = pvIt.currentBlock(); pb.isValid()) {
+                    pushPair(eTop, pvLayout->blockBoundingRect(pb).top());
+                    ++pvIt;
+                }
+            }
+            while (eb.isValid() && eb.text().trimmed().startsWith(QLatin1Char('>'))) {
+                eb = eb.next();
+            }
+            continue;
+        }
+
+        // 1c. Explicit Markdown headings (`#`..`######`): re-lock directly to the matching preview heading block
+        //     so tall images or HTML blocks never cause cumulative scroll drift!
+        static const QRegularExpression mdHeadingRe(QStringLiteral("^#{1,6}\\s+"));
+        if (mdHeadingRe.match(line).hasMatch()) {
+            const qreal eTop = edLayout->blockBoundingRect(eb).top();
+            QTextFrame::iterator probe = pvIt;
+            while (!probe.atEnd()) {
+                if (QTextBlock pb = probe.currentBlock(); pb.isValid() && pb.blockFormat().headingLevel() > 0) {
+                    pushPair(eTop, pvLayout->blockBoundingRect(pb).top());
+                    pvIt = probe;
+                    ++pvIt;
+                    break;
+                }
+                ++probe;
+            }
+            eb = eb.next();
             continue;
         }
 
@@ -2424,6 +2565,10 @@ void MainWindow::handleNoteContextMenu(const QString &noteId, const QPoint &glob
     }
 
     selectNote(noteId, true);
+    const bool isPinned = m_pinnedNoteIds.contains(noteId);
+    menu.addAction(isPinned ? L("取消置顶", "Unpin note") : L("置顶笔记", "Pin note to top"), [this, noteId]() {
+        handleTogglePinNote(noteId);
+    });
     menu.addAction(L("在新窗口中打开", "Open in new window"), [this, noteId]() { handleOpenInNewWindow(noteId); });
     menu.addAction(L("在外部编辑器中打开", "Open in external editor"), [this]() { handleToggleExternalEditor(); });
     menu.addSeparator();
@@ -3479,7 +3624,7 @@ void MainWindow::handleManageTemplates() {
 
 void MainWindow::handleCheckForUpdates() {
     const QString curVer = QCoreApplication::applicationVersion().isEmpty()
-        ? QStringLiteral("0.3.11")
+        ? QStringLiteral("0.3.12")
         : QCoreApplication::applicationVersion();
     m_client->callAsync(
         QStringLiteral("check_for_updates"),
@@ -3519,4 +3664,62 @@ void MainWindow::handleCheckForUpdates() {
             }
         }
     );
+}
+
+void MainWindow::handleOpenImageLightbox(const QString &resourceId) {
+    if (resourceId.isEmpty() || !m_client || !m_client->isOpen()) return;
+    const ResourceBytes blob = m_client->readResourceBytes(resourceId);
+    if (!blob.found || blob.data.isEmpty()) return;
+    QImage img;
+    if (!img.loadFromData(blob.data)) return;
+    auto *dlg = new ImageLightboxDialog(m_client, resourceId, img, blob.filename, this);
+    dlg->show();
+}
+
+void MainWindow::handleTogglePinNote(const QString &noteId) {
+    if (noteId.isEmpty() || !m_client || !m_client->isOpen()) return;
+    const JotResult r = m_client->call(QStringLiteral("toggle_pin_note"), {{QStringLiteral("note_id"), noteId}});
+    if (!r.ok) return;
+    const QJsonArray arr = r.value.toObject().value(QStringLiteral("pinned_note_ids")).toArray();
+    m_settings.insert(QStringLiteral("pinned_note_ids"), arr);
+    m_pinnedNoteIds.clear();
+    for (const QJsonValue &v : arr) {
+        const QString id = v.toString().trimmed();
+        if (!id.isEmpty()) m_pinnedNoteIds.insert(id);
+    }
+    m_noteList->setPinnedNoteIds(m_pinnedNoteIds);
+    refreshAll(true);
+}
+
+void MainWindow::refreshOutlinePanel() {
+    if (!m_outlinePanel) return;
+    if (m_activeNoteId.isEmpty()) {
+        m_outlinePanel->setHeadings({});
+        return;
+    }
+    m_outlinePanel->setHeadings(m_codeEditor->extractHeadings());
+}
+
+void MainWindow::refreshBacklinksPanel() {
+    if (!m_outlinePanel) return;
+    if (m_activeNoteId.isEmpty() || !m_client || !m_client->isOpen()) {
+        m_outlinePanel->setBacklinks({});
+        return;
+    }
+    const JotResult r = m_client->call(QStringLiteral("list_backlinks"), {{QStringLiteral("note_id"), m_activeNoteId}});
+    m_outlinePanel->setBacklinks(r.ok ? r.value.toArray() : QJsonArray());
+}
+
+void MainWindow::toggleOutlinePanel() {
+    if (!m_outlinePanel) return;
+    const bool nextVis = !m_outlinePanel->isVisible();
+    m_outlinePanel->setVisible(nextVis);
+    if (nextVis && m_editorOutlineSplit) {
+        const int total = qMax(500, m_editorOutlineSplit->width());
+        m_editorOutlineSplit->setSizes({total - 220, 220});
+        refreshOutlinePanel();
+        refreshBacklinksPanel();
+    }
+    if (m_outlinePanelAct) m_outlinePanelAct->setChecked(nextVis);
+    refreshHeaderIcons();
 }
