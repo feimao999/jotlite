@@ -236,7 +236,30 @@ void MainWindow::closeEvent(QCloseEvent *event) {
         event->ignore();
         return;
     }
+    // Close any open pop-out NoteWindows cleanly and allow QApplication::exec() to return
+    // so main() executes client.close() (flushing WAL & sealing vault_lock if enabled).
+    for (auto it = m_noteWindows.begin(); it != m_noteWindows.end(); ++it) {
+        if (it.value()) {
+            it.value()->close();
+        }
+    }
+    qApp->setQuitOnLastWindowClosed(true);
     QMainWindow::closeEvent(event);
+    emit mainWindowClosed();
+}
+
+bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
+    if (watched == m_editorTabs && event && event->type() == QEvent::MouseButtonRelease) {
+        auto *me = static_cast<QMouseEvent *>(event);
+        if (me->button() == Qt::MiddleButton) {
+            const int idx = m_editorTabs->tabAt(me->pos());
+            if (idx >= 0) {
+                closeNoteTab(idx);
+                return true;
+            }
+        }
+    }
+    return QMainWindow::eventFilter(watched, event);
 }
 
 void MainWindow::changeEvent(QEvent *event) {
@@ -472,6 +495,7 @@ void MainWindow::buildUi() {
     m_editorTabs->setFixedHeight(28);
     m_editorTabs->setVisible(false);
     m_editorTabs->setContextMenuPolicy(Qt::CustomContextMenu);
+    m_editorTabs->installEventFilter(this);
     connect(m_editorTabs, &QTabBar::currentChanged, this, [this](int idx) {
         if (m_updatingTabs || idx < 0) return;
         const QString nid = m_editorTabs->tabData(idx).toString();
@@ -1267,7 +1291,7 @@ void MainWindow::applySettings(const QJsonObject &settings) {
         m_editorTabs->setStyleSheet(QStringLiteral(
             "QTabBar#EditorTabBar { background: %1; border-bottom: 1px solid %2; }"
             "QTabBar#EditorTabBar::tab { background: transparent; color: %3; padding: 4px 10px; "
-            "  border-right: 1px solid %2; max-width: 180px; font-size: 12px; }"
+            "  border-right: 1px solid %2; max-width: 220px; font-size: 12px; }"
             "QTabBar#EditorTabBar::tab:selected { background: %4; color: %5; font-weight: 600; "
             "  border-bottom: 2px solid %6; }"
             "QTabBar#EditorTabBar::tab:hover:!selected { background: %7; }"
@@ -2793,6 +2817,7 @@ void MainWindow::handleTrashNotes(const QStringList &noteIds) {
     if (noteIds.isEmpty()) return;
     for (const QString &nid : noteIds) {
         m_client->call(QStringLiteral("trash_note"), {{QStringLiteral("id"), nid}});
+        removeNoteTabById(nid);
         if (nid == m_activeNoteId) clearEditor();
     }
     refreshAll(false);
@@ -2801,6 +2826,7 @@ void MainWindow::handleTrashNotes(const QStringList &noteIds) {
 void MainWindow::handleTrashNote(const QString &noteId) {
     const JotResult r = m_client->call(QStringLiteral("trash_note"), {{QStringLiteral("id"), noteId}});
     if (r.ok) {
+        removeNoteTabById(noteId);
         if (noteId == m_activeNoteId) clearEditor();
         refreshAll(false);
     }
@@ -2819,6 +2845,7 @@ void MainWindow::handlePurgeNote(const QString &noteId) {
     }
     const JotResult r = m_client->call(QStringLiteral("purge_note"), {{QStringLiteral("id"), noteId}});
     if (r.ok) {
+        removeNoteTabById(noteId);
         if (noteId == m_activeNoteId) clearEditor();
         refreshAll(false);
     }
@@ -3409,9 +3436,7 @@ void MainWindow::handlePrintPdf(bool toPdfFile) {
     if (rendered.ok) {
         const ThemePalette lightPal = ThemeManager::paletteFor(QStringLiteral("light"));
         const int fontPx = m_settings.value(QStringLiteral("editor_font_size")).toInt(15);
-        JotTextDocument printDoc(m_client);
-        printDoc.setDefaultFont(ThemeManager::editorFont(QString(), fontPx));
-        printDoc.setDefaultStyleSheet(ThemeManager::buildDocumentCss(lightPal, fontPx));
+        const QString customFont = m_settings.value(QStringLiteral("editor_monospace_font")).toString();
         const QString bodyHtml = rendered.value.toObject().value(QStringLiteral("html")).toString();
         const QString headerHtml = QStringLiteral(
             "<div style=\"border-bottom:1px solid #d8dee4; padding-bottom:8px; margin-bottom:14px;\">"
@@ -3419,8 +3444,11 @@ void MainWindow::handlePrintPdf(bool toPdfFile) {
             "<div style=\"font-size:11px; color:#6b7280;\">%2</div>"
             "</div>"
         ).arg(noteTitle.toHtmlEscaped(), updatedTxt.toHtmlEscaped());
-        printDoc.setHtml(QStringLiteral("<html><body>") + headerHtml + bodyHtml + QStringLiteral("</body></html>"));
-        printDoc.print(&printer);
+        MarkdownPreview printView(m_client);
+        printView.setThemeAndStyle(lightPal, fontPx, QString(), customFont);
+        printView.resize(720, 960);
+        printView.setRenderedHtmlForPrint(headerHtml + bodyHtml);
+        printView.document()->print(&printer);
     } else if (m_layout == LayoutWysiwyg) {
         m_wysiwyg->document()->print(&printer);
     } else {
@@ -3450,7 +3478,7 @@ void MainWindow::handleExportPdfBatch(const QStringList &noteIds, const QString 
 
     const QString dateFmt = m_settings.value(QStringLiteral("date_format")).toString(QStringLiteral("YYYY/MM/DD"));
     const QString timeFmt = m_settings.value(QStringLiteral("time_format")).toString(QStringLiteral("HH:mm"));
-    QString combinedHtml = QStringLiteral("<html><body>");
+    QString combinedHtml;
     int exported = 0;
     for (const QString &nid : noteIds) {
         const JotResult nr = m_client->call(QStringLiteral("get_note"), {{QStringLiteral("id"), nid}});
@@ -3474,15 +3502,15 @@ void MainWindow::handleExportPdfBatch(const QStringList &noteIds, const QString 
               bodyHtml);
         ++exported;
     }
-    combinedHtml += QStringLiteral("</body></html>");
 
     const ThemePalette lightPal = ThemeManager::paletteFor(QStringLiteral("light"));
     const int fontPx = m_settings.value(QStringLiteral("editor_font_size")).toInt(15);
-    JotTextDocument printDoc(m_client);
-    printDoc.setDefaultFont(ThemeManager::editorFont(QString(), fontPx));
-    printDoc.setDefaultStyleSheet(ThemeManager::buildDocumentCss(lightPal, fontPx));
-    printDoc.setHtml(combinedHtml);
-    printDoc.print(&printer);
+    const QString customFont = m_settings.value(QStringLiteral("editor_monospace_font")).toString();
+    MarkdownPreview printView(m_client);
+    printView.setThemeAndStyle(lightPal, fontPx, QString(), customFont);
+    printView.resize(720, 960);
+    printView.setRenderedHtmlForPrint(combinedHtml);
+    printView.document()->print(&printer);
     QMessageBox::information(this, L("PDF 导出完成", "PDF Export Completed"),
                              L("已合并导出 %1 篇笔记到 PDF。", "Exported %1 notes to PDF.").arg(exported));
 }
@@ -3548,6 +3576,13 @@ void MainWindow::handleOpenSettings() {
         refreshE2eeBanner();
     });
     connect(&dlg, &SettingsDialog::syncDataResetCompleted, this, [this]() {
+        if (m_editorTabs) {
+            m_updatingTabs = true;
+            while (m_editorTabs->count() > 0) m_editorTabs->removeTab(0);
+            m_editorTabs->setVisible(false);
+            m_pinnedTabIds.clear();
+            m_updatingTabs = false;
+        }
         clearEditor();
         refreshAll(false);
     });
@@ -4232,7 +4267,7 @@ void MainWindow::handleManageTemplates() {
 
 void MainWindow::handleCheckForUpdates() {
     const QString curVer = QCoreApplication::applicationVersion().isEmpty()
-        ? QStringLiteral("0.4.0")
+        ? QStringLiteral("0.4.1")
         : QCoreApplication::applicationVersion();
     m_client->callAsync(
         QStringLiteral("check_for_updates"),
@@ -4480,6 +4515,19 @@ void MainWindow::closeNoteTab(int index) {
         const QString nextId = m_editorTabs->tabData(nextIdx).toString();
         if (!nextId.isEmpty()) selectNote(nextId, false);
     }
+}
+
+void MainWindow::removeNoteTabById(const QString &noteId) {
+    if (!m_editorTabs || noteId.isEmpty()) return;
+    m_pinnedTabIds.remove(noteId);
+    m_updatingTabs = true;
+    for (int i = m_editorTabs->count() - 1; i >= 0; --i) {
+        if (m_editorTabs->tabData(i).toString() == noteId) {
+            m_editorTabs->removeTab(i);
+        }
+    }
+    m_editorTabs->setVisible(m_editorTabs->count() >= 2);
+    m_updatingTabs = false;
 }
 
 void MainWindow::updateEditorTabTitle(const QString &noteId, const QString &title) {

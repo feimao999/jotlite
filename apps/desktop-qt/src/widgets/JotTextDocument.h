@@ -17,6 +17,7 @@ public:
     void setClient(JotClient *client) { m_client = client; }
     void setMaxImageWidth(int widthPx);
     int maxImageWidth() const { return m_maxImageWidth; }
+    void setSynchronousImageLoad(bool sync) { m_synchronousLoad = sync; }
     void resetForNewDocument();
     void clearImageCache();
     QSize registerSvgResource(const QUrl &url, const QByteArray &svgUtf8, int maxWidthPx = 0);
@@ -35,6 +36,7 @@ private:
 
     JotClient *m_client = nullptr;
     int m_maxImageWidth = 720;
+    bool m_synchronousLoad = false;
     quint64 m_generation = 0;
     QHash<QString, quint64> m_inflightGen;
     QHash<QUrl, QImage> m_pendingResources;

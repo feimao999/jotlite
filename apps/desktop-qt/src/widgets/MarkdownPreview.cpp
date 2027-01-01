@@ -117,7 +117,7 @@ void MarkdownPreview::setRenderedHtml(const QString &sanitizedHtml, bool resetSc
     const int scrollVal = resetScroll ? 0 : verticalScrollBar()->value();
     m_doc->resetForNewDocument();
     m_doc->setDefaultStyleSheet(m_documentCss);
-    const QString adapted = adaptHtmlForQtDocument(sanitizedHtml);
+    const QString adapted = adaptHtmlForQtDocument(sanitizedHtml, false);
     m_doc->setHtml(QStringLiteral("<html><body>") + adapted + QStringLiteral("</body></html>"));
     m_appliedRawHtml = sanitizedHtml;
     m_appliedMaxImgWidth = targetImgW;
@@ -126,6 +126,18 @@ void MarkdownPreview::setRenderedHtml(const QString &sanitizedHtml, bool resetSc
     moveCursor(QTextCursor::Start);
     verticalScrollBar()->setValue(scrollVal);
     applySearchHighlights(resetScroll && !m_searchTerms.isEmpty());
+}
+
+void MarkdownPreview::setRenderedHtmlForPrint(const QString &sanitizedHtml) {
+    m_doc->setSynchronousImageLoad(true);
+    m_doc->setMaxImageWidth(640);
+    m_doc->resetForNewDocument();
+    m_doc->setDefaultStyleSheet(m_documentCss);
+    const QString adapted = adaptHtmlForQtDocument(sanitizedHtml, true);
+    m_doc->setHtml(QStringLiteral("<html><body>") + adapted + QStringLiteral("</body></html>"));
+    m_lastTableViewportWidth = -1;
+    applyJoplinTableFormatting();
+    m_doc->setSynchronousImageLoad(false);
 }
 
 void MarkdownPreview::setSearchHighlightTerms(const QStringList &terms, bool scrollToFirst) {
@@ -268,7 +280,15 @@ void MarkdownPreview::resizeEvent(QResizeEvent *event) {
         const int pad = qMax(0, (avail - m_contentMaxWidth) / 2);
         setViewportMargins(pad, 0, pad, 0);
     }
-    m_doc->setMaxImageWidth(qMax(240, viewport()->width() - 48));
+    const int targetImgW = qMax(240, viewport()->width() - 48);
+    m_doc->setMaxImageWidth(targetImgW);
+    if (!m_lastRawHtml.isEmpty() && m_appliedMaxImgWidth > 0 &&
+        qAbs(targetImgW - m_appliedMaxImgWidth) > 24 &&
+        (m_lastRawHtml.contains(QStringLiteral("mermaid"), Qt::CaseInsensitive) ||
+         m_lastRawHtml.contains(QStringLiteral("data-math-style=")))) {
+        setRenderedHtml(m_lastRawHtml, false);
+        return;
+    }
     if (!m_formattingTables && qAbs(viewport()->width() - m_lastTableViewportWidth) > 4) {
         applyJoplinTableFormatting();
     }
@@ -476,7 +496,7 @@ void MarkdownPreview::contextMenuEvent(QContextMenuEvent *event) {
     }
 }
 
-QString MarkdownPreview::adaptHtmlForQtDocument(const QString &html) {
+QString MarkdownPreview::adaptHtmlForQtDocument(const QString &html, bool forPrint) {
     QString out = html;
     m_codeBlocks.clear();
 
@@ -633,21 +653,24 @@ QString MarkdownPreview::adaptHtmlForQtDocument(const QString &html) {
             }
 
             const QString langBadge = lang.isEmpty() ? QStringLiteral("CODE") : lang.toUpper();
+            const QString copyFragment = forPrint
+                ? QString()
+                : QStringLiteral("&nbsp;&nbsp;&nbsp;&nbsp;<a href=\"jotcopy://%1\" style=\"color:%2; font-size:11px; text-decoration:none;\">📋 %3</a>")
+                      .arg(blockIdx)
+                      .arg(m_palette.accent, copyLabel);
             codeOut += QStringLiteral(
                 "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"border:none; margin-top:8px; margin-bottom:14px;\">"
                 "<tr>"
                 "<td bgcolor=\"%1\" style=\"border:none; padding:4px 10px; font-size:11px; color:%2;\">"
-                "<b>%3</b>&nbsp;&nbsp;&nbsp;&nbsp;<a href=\"jotcopy://%4\" style=\"color:%5; font-size:11px; text-decoration:none;\">📋 %6</a>"
+                "<b>%3</b>%4"
                 "</td>"
                 "</tr>"
                 "<tr>"
-                "<td bgcolor=\"%7\" style=\"border:none; padding:10px 12px;\">"
-                "<pre style=\"margin:0px; padding:0px; border:none; background-color:%7;\"><code style=\"background-color:%7; padding:0px;\">%8</code></pre>"
+                "<td bgcolor=\"%5\" style=\"border:none; padding:10px 12px;\">"
+                "<pre style=\"margin:0px; padding:0px; border:none; background-color:%5;\"><code style=\"background-color:%5; padding:0px;\">%6</code></pre>"
                 "</td>"
                 "</tr></table>"
-            ).arg(hdrBg, m_palette.fgMuted, langBadge.toHtmlEscaped())
-             .arg(blockIdx)
-             .arg(m_palette.accent, copyLabel, bodyBg, innerHtml);
+            ).arg(hdrBg, m_palette.fgMuted, langBadge.toHtmlEscaped(), copyFragment, bodyBg, innerHtml);
 
             pPos = static_cast<int>(pm.capturedEnd());
         }

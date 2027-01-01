@@ -208,7 +208,7 @@ void GotoAnythingDialog::refreshResults() {
                     const QString nbPath = folderPaths.value(o.value(QStringLiteral("parent_id")).toString());
                     const QString disp = nbPath.isEmpty() ? title : QStringLiteral("%1   [%2]").arg(title, nbPath);
                     addItem(Note, id, title, disp, QStringLiteral("all-notes"));
-                    if (++added >= 50) break;
+                    if (++added >= 80) break;
                 }
             }
         }

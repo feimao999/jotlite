@@ -38,9 +38,13 @@ public:
 
     bool shouldStartMinimized() const;
 
+signals:
+    void mainWindowClosed();
+
 protected:
     void closeEvent(QCloseEvent *event) override;
     void changeEvent(QEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 
 private:
     enum EditorLayout { LayoutSplit, LayoutEditOnly, LayoutPreviewOnly, LayoutWysiwyg };
@@ -124,6 +128,7 @@ private:
     void handleExportDiagnosticReport();
     void ensureNoteTab(const QString &noteId, const QString &title);
     void closeNoteTab(int index);
+    void removeNoteTabById(const QString &noteId);
     void updateEditorTabTitle(const QString &noteId, const QString &title);
     void updateWysiwygNotice();
     void handleExportNotesBatch(const QStringList &noteIds);

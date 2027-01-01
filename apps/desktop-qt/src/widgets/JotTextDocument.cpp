@@ -273,10 +273,10 @@ QVariant JotTextDocument::loadResource(int type, const QUrl &name) {
             hdrReader.setAutoTransform(true);
             const QSize origSize = hdrReader.size();
 
-            // Small images (<= 512x512 and <= 96 KB, including unit tests & small icons) decode synchronously in <1ms
-            const bool isTiny = origSize.isValid()
+            // Small images (<= 512x512 and <= 96 KB) or synchronous print mode decode immediately
+            const bool isTiny = m_synchronousLoad || (origSize.isValid()
                 && (static_cast<qint64>(origSize.width()) * origSize.height() <= 512LL * 512LL)
-                && (blob.data.size() <= 96 * 1024);
+                && (blob.data.size() <= 96 * 1024));
             if (isTiny) {
                 const QImage baseImg = decodeAndCapBaseImage(blob.data);
                 if (!baseImg.isNull()) {

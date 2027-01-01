@@ -91,7 +91,9 @@ public:
             return;
         }
 
-        const bool isHeader = (kind == QStringLiteral("header_notebooks") || kind == QStringLiteral("header_tags"));
+        const bool isHeader = (kind == QStringLiteral("header_notebooks")
+                               || kind == QStringLiteral("header_saved_searches")
+                               || kind == QStringLiteral("header_tags"));
         const bool selected = !isHeader && (opt.state & QStyle::State_Selected);
         const bool hovered = opt.state & QStyle::State_MouseOver;
 
@@ -134,6 +136,7 @@ public:
             p->drawPolygon(tri);
             x += 15;
         } else if (kind == QStringLiteral("folder") || kind == QStringLiteral("tag") ||
+                   kind == QStringLiteral("saved_search") || kind == QStringLiteral("pinned") ||
                    kind == QStringLiteral("all") || kind == QStringLiteral("todos")) {
             x += 15;
         }
@@ -318,7 +321,8 @@ protected:
                 onNotesDroppedOnFolder(ids, item->data(0, RoleId).toString());
                 event->acceptProposedAction();
             } else if (kind == QStringLiteral("tag") && onNotesDroppedOnTag) {
-                onNotesDroppedOnTag(ids, item->data(0, RoleTitle).toString());
+                const QString fullTag = item->data(0, RoleRawIcon).toString();
+                onNotesDroppedOnTag(ids, fullTag.isEmpty() ? item->data(0, RoleTitle).toString() : fullTag);
                 event->acceptProposedAction();
             } else if (kind == QStringLiteral("trash") && onNotesDroppedOnTrash) {
                 onNotesDroppedOnTrash(ids);

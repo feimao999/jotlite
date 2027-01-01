@@ -19,6 +19,7 @@ public:
         const QString &customFamily = QString()
     );
     void setRenderedHtml(const QString &sanitizedHtml, bool resetScroll = false);
+    void setRenderedHtmlForPrint(const QString &sanitizedHtml);
     void setSearchHighlightTerms(const QStringList &terms, bool scrollToFirst = false);
     bool findText(const QString &query, bool backward = false, bool caseSensitive = false,
                   bool wholeWord = false, bool useRegex = false);
@@ -47,7 +48,7 @@ protected:
     void contextMenuEvent(QContextMenuEvent *event) override;
 
 private:
-    QString adaptHtmlForQtDocument(const QString &html);
+    QString adaptHtmlForQtDocument(const QString &html, bool forPrint = false);
     QString imageResourceIdAt(const QPoint &pos) const;
     QVector<double> headingBlockYPositions() const;
     void applyJoplinTableFormatting();

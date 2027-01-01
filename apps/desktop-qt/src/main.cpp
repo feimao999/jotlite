@@ -31,7 +31,7 @@ int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("JotLite"));
     app.setOrganizationName(QStringLiteral("JotLite"));
-    app.setApplicationVersion(QStringLiteral("0.4.0"));
+    app.setApplicationVersion(QStringLiteral("0.4.1"));
     app.setWindowIcon(QIcon(QStringLiteral(":/icon.png")));
     app.setQuitOnLastWindowClosed(false);
     QPixmapCache::setCacheLimit(4096); // 4 MB cap instead of Qt's 10 MB default
@@ -86,6 +86,7 @@ int main(int argc, char *argv[]) {
     }
 
     MainWindow win(&client);
+    QObject::connect(&win, &MainWindow::mainWindowClosed, &app, &QCoreApplication::quit, Qt::QueuedConnection);
     QObject::connect(&instanceGuard, &SingleInstanceGuard::activateRequested, &win, [&win]() {
         if (win.isMinimized() || !win.isVisible()) {
             win.showNormal();

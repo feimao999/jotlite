@@ -1096,6 +1096,8 @@ void NoteListWidget::insertSearchTemplate(const QString &syntax) {
         m_searchInput->setCursorPosition(cur.length());
     }
     m_applyingPopup = false;
+    promoteCompleteTokensToChips();
+    updateSearchTrailingIcon();
     m_searchInput->setFocus();
     updateFilterPopup(false);
     emitEffectiveSearch();

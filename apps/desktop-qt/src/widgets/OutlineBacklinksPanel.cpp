@@ -96,7 +96,7 @@ OutlineBacklinksPanel::OutlineBacklinksPanel(QWidget *parent) : QWidget(parent) 
         if (!item) return;
         const QString tid = item->data(Qt::UserRole).toString();
         const QString kind = item->data(Qt::UserRole + 1).toString();
-        if (!tid.isEmpty() && kind != QStringLiteral("broken")) {
+        if (!tid.isEmpty()) {
             emit outgoingLinkClicked(tid, kind);
         }
     });

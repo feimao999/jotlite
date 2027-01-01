@@ -1,10 +1,19 @@
+#include <QAbstractButton>
 #include <QAbstractTextDocumentLayout>
 #include <QBuffer>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QFile>
 #include <QImage>
+#include <QMessageBox>
+#include <QNetworkAccessManager>
+#include <QNetworkReply>
+#include <QNetworkRequest>
+#include <QPageSize>
+#include <QPrinter>
 #include <QScrollBar>
+#include <QTabBar>
 #include <QTemporaryDir>
 #include <QThreadPool>
 #include <QtTest/QtTest>
@@ -1236,6 +1245,398 @@ private slots:
         QVERIFY(client.call(QStringLiteral("disable_vault_lock"), {{QStringLiteral("passphrase"), QStringLiteral("vault-pass-999")}}).ok);
         client.close();
         QVERIFY(!JotClient::isVaultLocked(dir.path()));
+    }
+
+    void testWindowsFullInteractiveE2E() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        JotClient client;
+        QString err;
+        QVERIFY2(client.open(dir.path(), &err), qPrintable(err));
+
+        const QString fid = client.call(QStringLiteral("list_folders"))
+            .value.toArray().first().toObject().value(QStringLiteral("id")).toString();
+
+        // 1. Create realistic multi-feature notes (LaTeX Math, Mermaid Flowchart & Sequence, Callout, Table, Tasks, Links, Image)
+        QImage bigImg(800, 600, QImage::Format_RGB32);
+        bigImg.fill(QColor(QStringLiteral("#3b82f6")));
+        QByteArray bigPng;
+        QBuffer pngBuf(&bigPng);
+        pngBuf.open(QIODevice::WriteOnly);
+        QVERIFY(bigImg.save(&pngBuf, "PNG"));
+        const QString imgResId = client.call(QStringLiteral("attach_bytes"), {
+            {QStringLiteral("filename"), QStringLiteral("diagram-preview.png")},
+            {QStringLiteral("mime"), QStringLiteral("image/png")},
+            {QStringLiteral("data_base64"), QString::fromLatin1(bigPng.toBase64())},
+        }).value.toObject().value(QStringLiteral("id")).toString();
+        QVERIFY(!imgResId.isEmpty());
+
+        const QString targetNoteId = client.call(QStringLiteral("create_note"), {
+            {QStringLiteral("parent_id"), fid},
+            {QStringLiteral("title"), QStringLiteral("Architecture Spec")},
+            {QStringLiteral("body"), QStringLiteral("# Architecture\n\nCore module reference.\n")},
+        }).value.toObject().value(QStringLiteral("id")).toString();
+
+        const QString showcaseBody = QStringLiteral(
+            "# v0.4.0 Showcase\n\n"
+            "Inline math $E = mc^2$ and $\\alpha + \\beta = \\gamma$, plus quadratic formula:\n\n"
+            "$$\n\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}\n$$\n\n"
+            "Matrix example:\n\n"
+            "$$\n\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}\n$$\n\n"
+            "## Flowchart Diagram\n\n"
+            "```mermaid\nflowchart LR\n  Input[Markdown Source] --> Parser[Rust Core]\n  Parser --> SVG[Native SVG]\n  SVG --> Qt[Qt 6 Preview]\n```\n\n"
+            "## Sequence Diagram\n\n"
+            "```mermaid\nsequenceDiagram\n  Client->>Server: Sync Delta\n  Server-->>Client: Updated Items\n```\n\n"
+            "> [!TIP]\n> Zero WebView native rendering keeps memory footprint minimal.\n\n"
+            "| Feature | Engine | Status |\n"
+            "| --- | --- | --- |\n"
+            "| LaTeX Math | Pure Rust SVG | Done |\n"
+            "| Mermaid | Pure Rust SVG | Done |\n\n"
+            "- [x] Native SVG rendering\n"
+            "- [ ] Review links: [Architecture Spec](:/%1), ![img](:/%2), [Dead Link](:/11111111222222223333333344444444)\n"
+        ).arg(targetNoteId, imgResId);
+
+        const QString showcaseId = client.call(QStringLiteral("create_note"), {
+            {QStringLiteral("parent_id"), fid},
+            {QStringLiteral("title"), QStringLiteral("Showcase Math & Mermaid")},
+            {QStringLiteral("body"), showcaseBody},
+        }).value.toObject().value(QStringLiteral("id")).toString();
+
+        // Nested tags + saved searches
+        QVERIFY(client.call(QStringLiteral("add_tag_to_note"), {{QStringLiteral("note_id"), showcaseId}, {QStringLiteral("title"), QStringLiteral("dev/rust")}}).ok);
+        QVERIFY(client.call(QStringLiteral("add_tag_to_note"), {{QStringLiteral("note_id"), showcaseId}, {QStringLiteral("title"), QStringLiteral("dev/qt")}}).ok);
+        QVERIFY(client.call(QStringLiteral("add_tag_to_note"), {{QStringLiteral("note_id"), targetNoteId}, {QStringLiteral("title"), QStringLiteral("dev/rust")}}).ok);
+
+        QJsonObject sObj = client.call(QStringLiteral("get_settings")).value.toObject();
+        sObj.insert(QStringLiteral("saved_searches"), QJsonArray{
+            QJsonObject{{QStringLiteral("name"), QStringLiteral("Rust Notes")}, {QStringLiteral("query"), QStringLiteral("tag:dev/rust")}},
+        });
+        QVERIFY(client.call(QStringLiteral("set_settings"), {{QStringLiteral("settings"), sObj}}).ok);
+
+        // 2. Interactive MainWindow test: Multi-Tab Bar, Outline/Backlinks/Outgoing, WYSIWYG notice, Screenshots
+        MainWindow win(&client);
+        win.resize(1360, 820);
+        win.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&win));
+        QTest::qWait(120);
+
+        auto *noteList = win.findChild<NoteListWidget *>();
+        auto *codeEd = win.findChild<MarkdownCodeEditor *>();
+        auto *preview = win.findChild<MarkdownPreview *>();
+        auto *tabs = win.findChild<QTabBar *>(QStringLiteral("EditorTabBar"));
+        auto *outline = win.findChild<OutlineBacklinksPanel *>();
+        QVERIFY(noteList && codeEd && preview && tabs && outline);
+
+        // Click two notes in the note list so Multi-Tab bar opens and displays 2+ tabs
+        auto *lv = noteList->findChild<QListView *>();
+        QVERIFY(lv && lv->model()->rowCount() >= 2);
+        auto selectIdInList = [lv](const QString &id) {
+            for (int r = 0; r < lv->model()->rowCount(); ++r) {
+                const QModelIndex idx = lv->model()->index(r, 0);
+                if (idx.data(NoteListModel::IdRole).toString() == id) {
+                    lv->setCurrentIndex(idx);
+                    return true;
+                }
+            }
+            return false;
+        };
+        QVERIFY(selectIdInList(targetNoteId));
+        QTest::qWait(60);
+        QVERIFY(selectIdInList(showcaseId));
+        QTest::qWait(100);
+        QVERIFY2(tabs->count() >= 2, qPrintable(QStringLiteral("Expected >= 2 tabs, got %1").arg(tabs->count())));
+        QVERIFY(tabs->isVisible());
+
+        // Open Outline/Backlinks/Outgoing panel and verify outgoing links (1 note + 1 resource + 1 broken)
+        for (QAction *a : win.findChildren<QAction *>()) {
+            if (a->text().contains(QStringLiteral("文档大纲"))) {
+                a->trigger();
+                break;
+            }
+        }
+        QTest::qWait(80);
+        QVERIFY(outline->isVisible());
+
+        const QString qaShotDir = qEnvironmentVariable("JOTLITE_QA_SHOT_DIR").trimmed();
+        if (!qaShotDir.isEmpty()) {
+            QDir().mkpath(qaShotDir);
+            win.grab().save(QDir(qaShotDir).filePath(QStringLiteral("qa_01_light_showcase_tabs_outline.png")));
+
+            // Switch to Dark theme to verify SVG Math & Mermaid dark-mode contrast
+            for (QAction *a : win.findChildren<QAction *>()) {
+                if (a->text().contains(QStringLiteral("深色 (Dark)"))) {
+                    a->trigger();
+                    break;
+                }
+            }
+            QTest::qWait(150);
+            win.grab().save(QDir(qaShotDir).filePath(QStringLiteral("qa_02_dark_showcase.png")));
+
+            // Switch back to Light & test WYSIWYG complex-block notice banner
+            for (QAction *a : win.findChildren<QAction *>()) {
+                if (a->text().contains(QStringLiteral("浅色 (Light)"))) {
+                    a->trigger();
+                    break;
+                }
+            }
+            for (QAction *a : win.findChildren<QAction *>()) {
+                if (a->text().contains(QStringLiteral("WYSIWYG"))) {
+                    a->trigger();
+                    break;
+                }
+            }
+            QTest::qWait(150);
+            win.grab().save(QDir(qaShotDir).filePath(QStringLiteral("qa_03_wysiwyg_notice.png")));
+
+            // Switch back to Split
+            for (QAction *a : win.findChildren<QAction *>()) {
+                if (a->text().contains(QStringLiteral("分屏"))) {
+                    a->trigger();
+                    break;
+                }
+            }
+            QTest::qWait(80);
+        }
+
+        // 3. Test [[ Wikilink Autocomplete (both auto-braces ON and OFF) inserting real non-empty note_id!
+        MarkdownCodeEditor wlEd;
+        wlEd.setClient(&client);
+        wlEd.resize(460, 260);
+        wlEd.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&wlEd));
+        wlEd.setAutoMatchingBraces(true);
+        wlEd.setMarkdownQuietly(QStringLiteral("Link: "));
+        QTextCursor wc = wlEd.textCursor();
+        wc.movePosition(QTextCursor::End);
+        wlEd.setTextCursor(wc);
+        QTest::keyClicks(&wlEd, QStringLiteral("[[Arch"));
+        QTest::qWait(40);
+        QVERIFY2(wlEd.isWikilinkPopupVisible(), "Wikilink popup must open after typing [[Arch!");
+        QTest::keyClick(&wlEd, Qt::Key_Return);
+        QTest::qWait(40);
+        QVERIFY2(!wlEd.isWikilinkPopupVisible(), "Wikilink popup must close after Enter");
+        const QString wlOut = wlEd.toPlainText();
+        QVERIFY2(wlOut.contains(QStringLiteral("[Architecture Spec](:/") + targetNoteId + QStringLiteral(")")),
+                 qPrintable(QStringLiteral("Unexpected wikilink output: %1").arg(wlOut)));
+        QVERIFY2(!wlOut.contains(QStringLiteral("]]")), qPrintable(QStringLiteral("Leftover auto-paired ]] in: %1").arg(wlOut)));
+
+        // Also test GFM table Tab / Shift+Tab navigation
+        wlEd.setMarkdownQuietly(QStringLiteral("| Col1 | Col2 |\n| --- | --- |\n| v1 | v2 |\n"));
+        wc = wlEd.textCursor();
+        wc.setPosition(3); // inside Col1
+        wlEd.setTextCursor(wc);
+        QTest::keyClick(&wlEd, Qt::Key_Tab);
+        QCOMPARE(wlEd.textCursor().selectedText(), QStringLiteral("Col2"));
+        QTest::keyClick(&wlEd, Qt::Key_Tab); // skips separator row -> lands on v1
+        QCOMPARE(wlEd.textCursor().selectedText(), QStringLiteral("v1"));
+        wlEd.close();
+
+        // 4. Real PDF print test with SVG Math + SVG Mermaid + Callout + Image (> 100ms sync image load)
+        const QString pdfPath = dir.filePath(QStringLiteral("showcase_export.pdf"));
+        QPrinter printer(QPrinter::HighResolution);
+        printer.setPageSize(QPageSize(QPageSize::A4));
+        printer.setOutputFormat(QPrinter::PdfFormat);
+        printer.setOutputFileName(pdfPath);
+        const QString renderedHtml = client.call(QStringLiteral("render_markdown_cmd"), {
+            {QStringLiteral("markdown"), showcaseBody},
+        }).value.toObject().value(QStringLiteral("html")).toString();
+        MarkdownPreview printView(&client);
+        printView.setThemeAndStyle(ThemeManager::paletteFor(QStringLiteral("light")), 15);
+        printView.resize(720, 960);
+        printView.setRenderedHtmlForPrint(renderedHtml);
+        QVERIFY(printView.toHtml().contains(QStringLiteral("jotsvg://mermaid/")));
+        QVERIFY(printView.toHtml().contains(QStringLiteral("jotsvg://math/")));
+        QVERIFY(!printView.toHtml().contains(QStringLiteral("jotcopy://"))); // Copy links hidden in print mode!
+        printView.document()->print(&printer);
+        QVERIFY2(QFileInfo(pdfPath).size() > 10000, qPrintable(QStringLiteral("PDF too small: %1").arg(QFileInfo(pdfPath).size())));
+
+        // 5. SettingsDialog smoke test across all 12 tabs + screenshots of Encryption & Maintenance
+        {
+            const JotResult sLatest = client.call(QStringLiteral("get_settings"));
+            SettingsDialog sd(&client, sLatest.value.toObject(), &win);
+            sd.show();
+            QVERIFY(QTest::qWaitForWindowExposed(&sd));
+            auto *tabList = sd.findChild<QListWidget *>();
+            QVERIFY(tabList && tabList->count() >= 12);
+            for (int i = 0; i < tabList->count(); ++i) {
+                tabList->setCurrentRow(i);
+                QTest::qWait(30);
+                if (!qaShotDir.isEmpty() && i == 6) {
+                    sd.grab().save(QDir(qaShotDir).filePath(QStringLiteral("qa_04_settings_encryption.png")));
+                } else if (!qaShotDir.isEmpty() && i == tabList->count() - 1) {
+                    sd.grab().save(QDir(qaShotDir).filePath(QStringLiteral("qa_05_settings_maintenance.png")));
+                }
+            }
+            sd.close();
+        }
+
+        // 6. Real localhost Web Clipper HTTP test (POST /auth -> approve -> GET /auth/check -> POST /notes w/ image)
+        {
+            QJsonObject cs = client.call(QStringLiteral("get_settings")).value.toObject();
+            cs.insert(QStringLiteral("clipper_enabled"), true);
+            cs.insert(QStringLiteral("clipper_port"), 41191);
+            QVERIFY(client.call(QStringLiteral("set_settings"), {{QStringLiteral("settings"), cs}}).ok);
+            QTest::qWait(250); // wait for Axum listener bind
+
+            QNetworkAccessManager nam;
+            auto httpReq = [&nam](const QString &method, const QString &url, const QByteArray &body = QByteArray()) {
+                QNetworkRequest req((QUrl(url)));
+                if (!body.isEmpty()) req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+                QNetworkReply *reply = (method == QStringLiteral("POST"))
+                    ? nam.post(req, body)
+                    : nam.get(req);
+                QEventLoop loop;
+                QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+                QTimer::singleShot(3000, &loop, &QEventLoop::quit);
+                loop.exec();
+                const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                const QByteArray data = reply->readAll();
+                reply->deleteLater();
+                return QPair<int, QByteArray>(code, data);
+            };
+
+            const auto ping = httpReq(QStringLiteral("GET"), QStringLiteral("http://127.0.0.1:41191/ping"));
+            QCOMPARE(ping.first, 200);
+            QCOMPARE(QString::fromUtf8(ping.second), QStringLiteral("JotLiteClipperServer"));
+
+            // MainWindow listens to clipperAuthRequested and pops up a real modal QMessageBox::question!
+            // Auto-click Yes on that dialog once it appears to verify the full desktop UX flow end-to-end.
+            QTimer autoApproveTimer;
+            autoApproveTimer.setInterval(40);
+            bool approvedDialog = false;
+            QObject::connect(&autoApproveTimer, &QTimer::timeout, &win, [&approvedDialog, &autoApproveTimer]() {
+                for (QWidget *w : QApplication::topLevelWidgets()) {
+                    if (auto *mb = qobject_cast<QMessageBox *>(w)) {
+                        if (mb->isVisible()) {
+                            if (auto *yesBtn = mb->button(QMessageBox::Yes)) {
+                                approvedDialog = true;
+                                autoApproveTimer.stop();
+                                yesBtn->click();
+                                return;
+                            }
+                        }
+                    }
+                }
+            });
+            autoApproveTimer.start();
+
+            const auto authStart = httpReq(QStringLiteral("POST"), QStringLiteral("http://127.0.0.1:41191/auth"), QByteArray("{}"));
+            QCOMPARE(authStart.first, 200);
+            const QString authTok = QJsonDocument::fromJson(authStart.second).object().value(QStringLiteral("auth_token")).toString();
+            QVERIFY(!authTok.isEmpty());
+
+            // Wait briefly for queued event -> QMessageBox popup -> auto-click Yes -> respond_clipper_auth
+            QTRY_VERIFY_WITH_TIMEOUT(approvedDialog, 3000);
+            autoApproveTimer.stop();
+
+            const auto authCheck = httpReq(QStringLiteral("GET"), QStringLiteral("http://127.0.0.1:41191/auth/check?auth_token=") + authTok);
+            QCOMPARE(authCheck.first, 200);
+            const QJsonObject acObj = QJsonDocument::fromJson(authCheck.second).object();
+            QCOMPARE(acObj.value(QStringLiteral("status")).toString(), QStringLiteral("accepted"));
+            const QString apiTok = acObj.value(QStringLiteral("token")).toString();
+            QVERIFY(!apiTok.isEmpty());
+
+            const QJsonObject clipPayload{
+                {QStringLiteral("title"), QStringLiteral("Clipped Article")},
+                {QStringLiteral("body"), QStringLiteral("Hello ![pic](__CLIP_IMG_0__)")},
+                {QStringLiteral("parent_id"), fid},
+                {QStringLiteral("attachments"), QJsonArray{
+                    QJsonObject{
+                        {QStringLiteral("placeholder"), QStringLiteral("__CLIP_IMG_0__")},
+                        {QStringLiteral("filename"), QStringLiteral("pic.png")},
+                        {QStringLiteral("mime"), QStringLiteral("image/png")},
+                        {QStringLiteral("data_base64"), QString::fromLatin1(bigPng.toBase64())},
+                    }
+                }},
+            };
+            const auto clipResp = httpReq(
+                QStringLiteral("POST"),
+                QStringLiteral("http://127.0.0.1:41191/notes?token=") + apiTok,
+                QJsonDocument(clipPayload).toJson(QJsonDocument::Compact)
+            );
+            QCOMPARE(clipResp.first, 201);
+            const QString clippedId = QJsonDocument::fromJson(clipResp.second).object().value(QStringLiteral("id")).toString();
+            QVERIFY(!clippedId.isEmpty());
+            const QString clippedBody = client.call(QStringLiteral("get_note"), {{QStringLiteral("id"), clippedId}})
+                .value.toObject().value(QStringLiteral("body")).toString();
+            QVERIFY2(clippedBody.contains(QStringLiteral(":/")), qPrintable(clippedBody));
+            QVERIFY(!clippedBody.contains(QStringLiteral("__CLIP_IMG_0__")));
+        }
+
+        // 7. Integrity Check detects real tampered blob & broken link + Backup Sidecar strips secrets + Restore creates .bak
+        {
+            const QJsonObject integ1 = client.call(QStringLiteral("run_integrity_check")).value.toObject();
+            QVERIFY(integ1.value(QStringLiteral("sqlite_ok")).toBool());
+            QVERIFY(integ1.value(QStringLiteral("broken_links")).toArray().size() >= 1);
+
+            // Backup & verify sanitized sidecar strips passwords/tokens
+            QJsonObject secSet = client.call(QStringLiteral("get_settings")).value.toObject();
+            secSet.insert(QStringLiteral("server_password"), QStringLiteral("super-secret-pass"));
+            secSet.insert(QStringLiteral("webdav_password"), QStringLiteral("dav-secret-pass"));
+            QVERIFY(client.call(QStringLiteral("set_settings"), {{QStringLiteral("settings"), secSet}}).ok);
+
+            const QString bkDir = dir.filePath(QStringLiteral("qa_backups"));
+            const JotResult bkR = client.call(QStringLiteral("run_backup_now"), {{QStringLiteral("dir"), bkDir}});
+            QVERIFY2(bkR.ok, qPrintable(bkR.error));
+            const QJsonArray bkList = client.call(QStringLiteral("list_local_backups"), {{QStringLiteral("dir"), bkDir}}).value.toArray();
+            QCOMPARE(bkList.size(), 1);
+            QVERIFY(bkList[0].toObject().value(QStringLiteral("has_settings_sidecar")).toBool());
+
+            // Verify sidecar JSON has ZERO passwords or clipper tokens
+            const QString jexPath = bkList[0].toObject().value(QStringLiteral("path")).toString();
+            const QString sidecarPath = jexPath.left(jexPath.size() - 4) + QStringLiteral(".settings.json");
+            QFile scFile(sidecarPath);
+            QVERIFY(scFile.open(QIODevice::ReadOnly));
+            const QString scRaw = QString::fromUtf8(scFile.readAll());
+            QVERIFY(!scRaw.contains(QStringLiteral("super-secret-pass")));
+            QVERIFY(!scRaw.contains(QStringLiteral("dav-secret-pass")));
+
+            // Restore backup & verify pre-restore safety DB backup created
+            const JotResult rstR = client.call(QStringLiteral("restore_local_backup"), {{QStringLiteral("path"), jexPath}});
+            QVERIFY2(rstR.ok, qPrintable(rstR.error));
+            QVERIFY(QFileInfo::exists(rstR.value.toObject().value(QStringLiteral("safety_backup")).toString()));
+
+            // Diagnostic report strips secrets & note contents
+            const QString diagPath = dir.filePath(QStringLiteral("qa_diag.txt"));
+            QVERIFY(client.call(QStringLiteral("export_diagnostic_bundle"), {{QStringLiteral("dest_file"), diagPath}}).ok);
+            QFile df(diagPath);
+            QVERIFY(df.open(QIODevice::ReadOnly));
+            const QString dRaw = QString::fromUtf8(df.readAll());
+            QVERIFY(!dRaw.contains(QStringLiteral("super-secret-pass")));
+            QVERIFY(!dRaw.contains(QStringLiteral("Architecture Spec")));
+            QVERIFY(dRaw.contains(QStringLiteral("SQLite Integrity OK: true")));
+
+            // Tamper a blob on disk -> integrity check catches corrupt_blobs
+            const QString blobFile = dir.filePath(QStringLiteral("resources/") + imgResId);
+            QVERIFY(QFileInfo::exists(blobFile));
+            QFile bf(blobFile);
+            QVERIFY(bf.open(QIODevice::WriteOnly | QIODevice::Truncate));
+            bf.write("corrupted-bytes");
+            bf.close();
+            const QJsonObject integ2 = client.call(QStringLiteral("run_integrity_check")).value.toObject();
+            QCOMPARE(integ2.value(QStringLiteral("corrupt_blobs")).toArray().size(), 1);
+        }
+
+        win.close();
+        client.close();
+
+        // 8. Two-cycle Local Vault Lock seal -> unlock -> reopen -> re-seal verification!
+        QVERIFY2(client.open(dir.path(), &err), qPrintable(err));
+        QVERIFY(client.call(QStringLiteral("enable_vault_lock"), {{QStringLiteral("passphrase"), QStringLiteral("cycle-pass-123")}}).ok);
+        client.close();
+        QVERIFY(JotClient::isVaultLocked(dir.path()));
+        QVERIFY(!QFileInfo::exists(dir.filePath(QStringLiteral("jotlite.db"))));
+        QVERIFY(QFileInfo::exists(dir.filePath(QStringLiteral("jotlite.db.enc"))));
+
+        QVERIFY2(JotClient::unlockVault(dir.path(), QStringLiteral("cycle-pass-123"), &err), qPrintable(err));
+        QVERIFY(!JotClient::isVaultLocked(dir.path()));
+        QVERIFY2(client.open(dir.path(), &err), qPrintable(err));
+        // Close a SECOND time without calling enable_vault_lock -> MUST automatically re-seal via PENDING_VAULT_KEY!
+        client.close();
+        QVERIFY2(JotClient::isVaultLocked(dir.path()), "Vault MUST re-seal automatically on subsequent exits!");
+        QVERIFY(!QFileInfo::exists(dir.filePath(QStringLiteral("jotlite.db"))));
+        QVERIFY(QFileInfo::exists(dir.filePath(QStringLiteral("jotlite.db.enc"))));
     }
 };
 

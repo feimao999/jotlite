@@ -1628,19 +1628,20 @@ void MarkdownCodeEditor::keyPressEvent(QKeyEvent *event) {
         return;
     }
 
-    // Tab / Shift+Tab: GFM table cell navigation first, otherwise indentation
+    // Tab / Shift+Tab: GFM table cell navigation first (unless multi-line selection), otherwise indentation
+    const bool hasMultiLineSel = textCursor().hasSelection() && textCursor().selectedText().contains(QChar(0x2029));
     if (event->key() == Qt::Key_Backtab || (event->key() == Qt::Key_Tab && (event->modifiers() & Qt::ShiftModifier))) {
-        if (!textCursor().hasSelection() && navigateTableCell(true)) {
+        if (!hasMultiLineSel && navigateTableCell(true)) {
             return;
         }
         indentSelectedLines(true);
         return;
     }
     if (event->key() == Qt::Key_Tab && event->modifiers() == Qt::NoModifier) {
-        if (!textCursor().hasSelection() && navigateTableCell(false)) {
+        if (!hasMultiLineSel && navigateTableCell(false)) {
             return;
         }
-        if (textCursor().hasSelection() && textCursor().selectedText().contains(QChar(0x2029))) {
+        if (hasMultiLineSel) {
             indentSelectedLines(false);
         } else {
             textCursor().insertText(QStringLiteral("  "));
@@ -1843,7 +1844,10 @@ void MarkdownCodeEditor::updateWikilinkPopup() {
     m_wikilinkList->clear();
     for (const QJsonValue &v : items) {
         const QJsonObject o = v.toObject();
-        const QString id = o.value(QStringLiteral("id")).toString();
+        const QString id = o.contains(QStringLiteral("note_id"))
+            ? o.value(QStringLiteral("note_id")).toString()
+            : o.value(QStringLiteral("id")).toString();
+        if (id.isEmpty()) continue;
         QString title = o.value(QStringLiteral("title")).toString().trimmed();
         if (title.isEmpty()) title = L("无标题", "Untitled");
         auto *it = new QListWidgetItem(title, m_wikilinkList);
