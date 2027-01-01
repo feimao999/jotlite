@@ -349,6 +349,41 @@ void MarkdownHighlighter::rebuildRules() {
         m_rules.append({QRegularExpression(QStringLiteral("==[^=\\n]+==")), fmt});
     }
 
+    // Footnotes [^id] & [^id]: ...
+    {
+        QTextCharFormat fmt;
+        fmt.setForeground(accent);
+        fmt.setFontWeight(QFont::DemiBold);
+        m_rules.append({QRegularExpression(QStringLiteral("\\[\\^[^\\]\\s]+\\]:?")), fmt});
+    }
+
+    // [toc] / [[toc]] marker & definition list prefix `: `
+    {
+        QTextCharFormat fmt;
+        fmt.setForeground(accent);
+        fmt.setFontWeight(QFont::DemiBold);
+        m_rules.append({QRegularExpression(QStringLiteral("^\\s*\\[\\[?toc\\]?\\]\\s*$"), QRegularExpression::CaseInsensitiveOption), fmt});
+        m_rules.append({QRegularExpression(QStringLiteral("^:\\s+")), fmt});
+    }
+
+    // Subscript ~sub~ & Superscript ^sup^
+    {
+        QTextCharFormat fmt;
+        fmt.setForeground(QColor(m_palette.isDark ? QStringLiteral("#a78bfa") : QStringLiteral("#6d28d9")));
+        m_rules.append({QRegularExpression(QStringLiteral("(?<!~)~[^~\\s\\n][^~\\n]*~(?!~)")), fmt});
+        m_rules.append({QRegularExpression(QStringLiteral("\\^[^^\\s\\n][^^\\n]*\\^")), fmt});
+    }
+
+    // Math inline $...$ and display $$...$$
+    {
+        QTextCharFormat fmt;
+        fmt.setFontFamilies(m_monoFamilies);
+        fmt.setForeground(QColor(m_palette.isDark ? QStringLiteral("#38bdf8") : QStringLiteral("#0369a1")));
+        fmt.setBackground(codeBg);
+        m_rules.append({QRegularExpression(QStringLiteral("\\$\\$[^\\n]+\\$\\$")), fmt});
+        m_rules.append({QRegularExpression(QStringLiteral("(?<!\\$)\\$[^$\\n]+\\$(?!\\$)")), fmt});
+    }
+
     // HTML entities (&nbsp;, &lt;, ...) -> green; inline HTML tags (<br>, <br/>) -> dark brackets + `#986801` tag name
     {
         QTextCharFormat entityFmt;

@@ -133,17 +133,74 @@ void MarkdownPreview::setSearchHighlightTerms(const QStringList &terms, bool scr
     applySearchHighlights(scrollToFirst);
 }
 
-bool MarkdownPreview::findText(const QString &query, bool backward, bool caseSensitive) {
+bool MarkdownPreview::findText(
+    const QString &query,
+    bool backward,
+    bool caseSensitive,
+    bool wholeWord,
+    bool useRegex
+) {
     if (query.isEmpty() || !m_doc) return false;
     QTextDocument::FindFlags flags;
     if (backward) flags |= QTextDocument::FindBackward;
     if (caseSensitive) flags |= QTextDocument::FindCaseSensitively;
-    if (find(query, flags)) return true;
+    if (wholeWord) flags |= QTextDocument::FindWholeWords;
 
+    if (useRegex) {
+        QRegularExpression::PatternOptions opts = QRegularExpression::UseUnicodePropertiesOption;
+        if (!caseSensitive) opts |= QRegularExpression::CaseInsensitiveOption;
+        const QString pat = wholeWord ? (QStringLiteral("\\b(?:") + query + QStringLiteral(")\\b")) : query;
+        const QRegularExpression re(pat, opts);
+        if (!re.isValid()) return false;
+        QTextCursor found = m_doc->find(re, textCursor(), flags);
+        if (found.isNull()) {
+            QTextCursor c = textCursor();
+            c.movePosition(backward ? QTextCursor::End : QTextCursor::Start);
+            found = m_doc->find(re, c, flags);
+        }
+        if (!found.isNull()) {
+            setTextCursor(found);
+            ensureCursorVisible();
+            return true;
+        }
+        return false;
+    }
+
+    if (find(query, flags)) return true;
     QTextCursor c = textCursor();
     c.movePosition(backward ? QTextCursor::End : QTextCursor::Start);
     setTextCursor(c);
     return find(query, flags);
+}
+
+QPair<int, int> MarkdownPreview::matchCountInfo(
+    const QString &query,
+    bool caseSensitive,
+    bool wholeWord,
+    bool useRegex
+) const {
+    if (query.isEmpty() || !m_doc) return {0, 0};
+    const QString raw = m_doc->toPlainText();
+    const int selStart = textCursor().selectionStart();
+    const int selEnd = textCursor().selectionEnd();
+    QRegularExpression::PatternOptions opts = QRegularExpression::UseUnicodePropertiesOption;
+    if (!caseSensitive) opts |= QRegularExpression::CaseInsensitiveOption;
+    QString pat = useRegex ? query : QRegularExpression::escape(query);
+    if (wholeWord) pat = QStringLiteral("\\b(?:") + pat + QStringLiteral(")\\b");
+    const QRegularExpression re(pat, opts);
+    if (!re.isValid()) return {0, 0};
+    int total = 0;
+    int curIdx = 0;
+    auto it = re.globalMatch(raw);
+    while (it.hasNext() && total < 5000) {
+        const auto m = it.next();
+        if (m.capturedLength() == 0) continue;
+        ++total;
+        if (curIdx == 0 && m.capturedStart() == selStart && m.capturedEnd() == selEnd) {
+            curIdx = total;
+        }
+    }
+    return {curIdx, total};
 }
 
 void MarkdownPreview::applySearchHighlights(bool scrollToFirst) {
@@ -554,6 +611,27 @@ QString MarkdownPreview::adaptHtmlForQtDocument(const QString &html) {
             const int blockIdx = static_cast<int>(m_codeBlocks.size());
             m_codeBlocks.append(plainCode);
 
+            // Native zero-WebView Mermaid SVG rendering (flowchart / graph / sequenceDiagram)
+            if (lang.compare(QStringLiteral("mermaid"), Qt::CaseInsensitive) == 0 && m_client && m_client->isOpen()) {
+                const JotResult mr = m_client->call(QStringLiteral("render_mermaid_svg"), {
+                    {QStringLiteral("source"), plainCode},
+                    {QStringLiteral("dark"), m_palette.isDark},
+                });
+                if (mr.ok && mr.value.isString() && !mr.value.toString().isEmpty()) {
+                    const QUrl svgUrl(QStringLiteral("jotsvg://mermaid/%1").arg(blockIdx));
+                    const QSize sz = m_doc->registerSvgResource(svgUrl, mr.value.toString().toUtf8());
+                    if (sz.isValid()) {
+                        codeOut += QStringLiteral(
+                            "<div style=\"margin-top:8px; margin-bottom:14px; text-align:center;\">"
+                            "<img src=\"%1\" width=\"%2\" height=\"%3\"/>"
+                            "</div>"
+                        ).arg(svgUrl.toString()).arg(sz.width()).arg(sz.height());
+                        pPos = static_cast<int>(pm.capturedEnd());
+                        continue;
+                    }
+                }
+            }
+
             const QString langBadge = lang.isEmpty() ? QStringLiteral("CODE") : lang.toUpper();
             codeOut += QStringLiteral(
                 "<table width=\"100%\" cellspacing=\"0\" cellpadding=\"0\" style=\"border:none; margin-top:8px; margin-bottom:14px;\">"
@@ -685,16 +763,52 @@ QString MarkdownPreview::adaptHtmlForQtDocument(const QString &html) {
         );
         QString mathOut;
         int mPos = 0;
+        int mathIdx = 0;
         auto mIt = mathRe.globalMatch(out);
         while (mIt.hasNext()) {
             const auto mm = mIt.next();
             mathOut += out.mid(mPos, mm.capturedStart() - mPos);
             const bool isDisplay = (mm.captured(2).toLower() == QStringLiteral("display"));
-            const QString formatted = formatLatexToHtml(mm.captured(3));
-            if (isDisplay) {
-                mathOut += QStringLiteral("<div class=\"jot-math-block\">") + formatted + QStringLiteral("</div>");
-            } else {
-                mathOut += QStringLiteral("<span class=\"jot-math-inline\">") + formatted + QStringLiteral("</span>");
+            QString rawLatex = mm.captured(3);
+            rawLatex.replace(QStringLiteral("&lt;"), QStringLiteral("<"));
+            rawLatex.replace(QStringLiteral("&gt;"), QStringLiteral(">"));
+            rawLatex.replace(QStringLiteral("&amp;"), QStringLiteral("&"));
+            rawLatex.replace(QStringLiteral("&quot;"), QStringLiteral("\""));
+
+            bool renderedSvg = false;
+            if (m_client && m_client->isOpen()) {
+                const JotResult sr = m_client->call(QStringLiteral("render_math_svg"), {
+                    {QStringLiteral("expr"), rawLatex},
+                    {QStringLiteral("display"), isDisplay},
+                    {QStringLiteral("fg"), m_palette.fg},
+                    {QStringLiteral("font_size"), static_cast<double>(m_fontSizePx)},
+                });
+                if (sr.ok && sr.value.isString() && !sr.value.toString().isEmpty()) {
+                    const QUrl svgUrl(QStringLiteral("jotsvg://math/%1").arg(mathIdx++));
+                    const QSize sz = m_doc->registerSvgResource(svgUrl, sr.value.toString().toUtf8());
+                    if (sz.isValid()) {
+                        if (isDisplay) {
+                            mathOut += QStringLiteral(
+                                "<div style=\"text-align:center; margin:10px 0;\">"
+                                "<img src=\"%1\" width=\"%2\" height=\"%3\"/>"
+                                "</div>"
+                            ).arg(svgUrl.toString()).arg(sz.width()).arg(sz.height());
+                        } else {
+                            mathOut += QStringLiteral(
+                                "<img src=\"%1\" width=\"%2\" height=\"%3\" style=\"vertical-align:middle;\"/>"
+                            ).arg(svgUrl.toString()).arg(sz.width()).arg(sz.height());
+                        }
+                        renderedSvg = true;
+                    }
+                }
+            }
+            if (!renderedSvg) {
+                const QString formatted = formatLatexToHtml(mm.captured(3));
+                if (isDisplay) {
+                    mathOut += QStringLiteral("<div class=\"jot-math-block\">") + formatted + QStringLiteral("</div>");
+                } else {
+                    mathOut += QStringLiteral("<span class=\"jot-math-inline\">") + formatted + QStringLiteral("</span>");
+                }
             }
             mPos = static_cast<int>(mm.capturedEnd());
         }

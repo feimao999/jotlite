@@ -1,4 +1,4 @@
-import { ext, loadConfig, sendClippedNote } from '../lib/client.js';
+import { ext, loadConfig, resolvePendingImages, sendClippedNote } from '../lib/client.js';
 import { extractPageInTab } from '../lib/extract.js';
 
 const MENU_CLIP_PAGE = 'jotlite-clip-page';
@@ -84,20 +84,27 @@ ext.contextMenus.onClicked.addListener(async (info, tab) => {
     const [result] = await ext.scripting.executeScript({
       target: { tabId: tab.id },
       func: extractPageInTab,
-      args: [mode],
+      args: [mode, cfg.saveImages !== false],
     });
     const extracted = result?.result;
     if (!extracted) {
       throw new Error('无法读取当前页面内容');
     }
 
+    const resolved = await resolvePendingImages(
+      extracted.body,
+      extracted.attachments,
+      extracted.pendingImages,
+    );
+
     await sendClippedNote(cfg.port, cfg.token, {
       title: extracted.title,
-      body: extracted.body,
+      body: resolved.body,
       parent_id: cfg.lastFolderId || null,
       source_url: extracted.url,
       is_todo: false,
       tags: ['web-clipper'],
+      attachments: resolved.attachments,
     });
 
     await notifyTab(tab.id, `✓ 已剪藏到 JotLite：${extracted.title}`, false);

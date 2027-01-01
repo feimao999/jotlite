@@ -8,17 +8,20 @@ pub mod sync_service;
 
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use jot_core::{
-    check_github_latest_release, export_all_markdown, export_all_markdown_frontmatter,
-    export_html_dir, export_html_file, export_jex, export_note_markdown,
-    export_note_markdown_frontmatter, export_raw_dir, html_to_markdown, import_enex, import_html,
-    import_jex, import_joplin_database, import_markdown, import_markdown_frontmatter,
-    import_obsidian_vault, import_raw_dir, import_txt, render_markdown_with_options, AppSettings,
-    ExportScope, MarkdownRenderOptions, NetOptions, NoteUpdate, Store, SyncClient, SyncDiagnostics,
+    check_github_latest_release, disable_vault_lock, enable_vault_lock, export_all_markdown,
+    export_all_markdown_frontmatter, export_html_dir, export_html_file, export_jex,
+    export_note_markdown, export_note_markdown_frontmatter, export_raw_dir, html_to_markdown,
+    import_enex, import_html, import_jex, import_joplin_database, import_markdown,
+    import_markdown_frontmatter, import_obsidian_vault, import_raw_dir, import_txt,
+    render_latex_to_svg, render_markdown_with_options, render_mermaid_to_svg, seal_vault_db,
+    unlock_vault, vault_lock_status, AppSettings, ExportScope, MarkdownRenderOptions, NetOptions,
+    NoteUpdate, Store, SyncClient, SyncDiagnostics,
 };
 use jot_model::{
     extract_joplin_link_ids, CreateShareRequest, JotId, NoteSort, OidcPollResponse,
@@ -30,6 +33,41 @@ use serde_json::{json, Value};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tokio::task::JoinHandle;
 use tracing::info;
+use zeroize::Zeroizing;
+
+static PENDING_VAULT_KEY: std::sync::Mutex<Option<Zeroizing<[u8; 32]>>> =
+    std::sync::Mutex::new(None);
+
+/// Checks if `data_dir` has local startup lock enabled and requires unlocking.
+pub fn is_vault_locked_dir(data_dir: impl AsRef<Path>) -> bool {
+    let status = vault_lock_status(data_dir.as_ref());
+    if !status.enabled {
+        return false;
+    }
+    if status.locked {
+        return true;
+    }
+    // Even if an unexpected crash left plaintext `jotlite.db` on disk, still require
+    // startup passphrase verification unless `unlock_vault_dir` already unlocked this process.
+    PENDING_VAULT_KEY
+        .lock()
+        .map(|g| g.is_none())
+        .unwrap_or(true)
+}
+
+/// Verifies `passphrase`, decrypts `jotlite.db.enc` if present, and caches the key for re-sealing on exit.
+pub fn unlock_vault_dir(data_dir: impl AsRef<Path>, passphrase: &str) -> Result<(), String> {
+    let key = unlock_vault(data_dir.as_ref(), passphrase).map_err(|e| e.to_string())?;
+    if let Ok(mut guard) = PENDING_VAULT_KEY.lock() {
+        *guard = Some(key);
+    }
+    Ok(())
+}
+
+/// Seals `jotlite.db` back to `jotlite.db.enc` using `key` after SQLite connection has been dropped.
+pub fn seal_vault_dir_with_key(data_dir: &Path, key: &[u8; 32]) -> Result<(), String> {
+    seal_vault_db(data_dir, key).map_err(|e| e.to_string())
+}
 
 #[cfg(feature = "clipper")]
 pub use clipper::{ClipperController, ClipperStatus};
@@ -85,11 +123,13 @@ pub struct JotRuntime {
     pub store: Arc<Store>,
     pub data_dir: PathBuf,
     pub sync_lock: Arc<AsyncMutex<()>>,
+    pub sync_cancel: Arc<AtomicBool>,
     pub edit_notify: Arc<Notify>,
     pub events: Arc<dyn EventSink>,
     #[cfg(feature = "clipper")]
     pub clipper: Arc<ClipperController>,
     pub external_editors: ExternalEditorManager,
+    vault_key: std::sync::Mutex<Option<Zeroizing<[u8; 32]>>>,
     bg_sync_handle: std::sync::Mutex<Option<JoinHandle<()>>>,
     bg_backup_handle: std::sync::Mutex<Option<JoinHandle<()>>>,
 }
@@ -105,18 +145,29 @@ impl JotRuntime {
         seed_welcome_if_empty(&store);
         let _ = ensure_clipper_token(&store);
 
+        let initial_vault_key = PENDING_VAULT_KEY.lock().ok().and_then(|mut g| g.take());
+
         Ok(Self {
             store,
             data_dir,
             sync_lock: Arc::new(AsyncMutex::new(())),
+            sync_cancel: Arc::new(AtomicBool::new(false)),
             edit_notify: Arc::new(Notify::new()),
             events,
             #[cfg(feature = "clipper")]
             clipper: Arc::new(ClipperController::new()),
             external_editors: ExternalEditorManager::new(),
+            vault_key: std::sync::Mutex::new(initial_vault_key),
             bg_sync_handle: std::sync::Mutex::new(None),
             bg_backup_handle: std::sync::Mutex::new(None),
         })
+    }
+
+    /// Extracts `(data_dir, vault_key)` if local vault lock is active, after checkpointing WAL.
+    pub fn take_vault_seal_info(&self) -> Option<(PathBuf, Zeroizing<[u8; 32]>)> {
+        let key = self.vault_key.lock().ok().and_then(|mut g| g.take())?;
+        let _ = self.store.checkpoint_wal();
+        Some((self.data_dir.clone(), key))
     }
 
     /// Starts startup maintenance pruning, background auto-sync loop, and Web Clipper server.
@@ -154,6 +205,7 @@ impl JotRuntime {
             self.events.clone(),
             self.store.clone(),
             self.sync_lock.clone(),
+            self.sync_cancel.clone(),
             self.edit_notify.clone(),
         );
         if let Ok(mut guard) = self.bg_sync_handle.lock() {
@@ -560,6 +612,19 @@ impl JotRuntime {
                 let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(2000) as usize;
                 to_val(self.store.list_trashed_notes(offset, limit))
             }
+            "list_trashed_folders" => to_val(self.store.list_trashed_folders()),
+            "restore_folder" => {
+                let fid = parse_id(&req_str(&params, "id")?)?;
+                let n = self.store.restore_folder(fid).map_err(|e| e.to_string())?;
+                self.edit_notify.notify_one();
+                to_ok(n)
+            }
+            "purge_folder" => {
+                let fid = parse_id(&req_str(&params, "id")?)?;
+                let n = self.store.purge_folder(fid).map_err(|e| e.to_string())?;
+                self.edit_notify.notify_one();
+                to_ok(n)
+            }
             "trash_count" => to_val(self.store.trash_count()),
             "list_conflict_notes" => {
                 let offset = params.get("offset").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -576,6 +641,15 @@ impl JotRuntime {
                     .map_err(|e| e.to_string())?;
                 self.edit_notify.notify_one();
                 to_ok(note)
+            }
+            "overwrite_note_from_conflict" => {
+                let nid = parse_id(&req_str(&params, "id")?)?;
+                let orig = self
+                    .store
+                    .overwrite_note_from_conflict(nid)
+                    .map_err(|e| e.to_string())?;
+                self.edit_notify.notify_one();
+                to_ok(orig)
             }
 
             // ======================== Tags ========================
@@ -795,6 +869,35 @@ impl JotRuntime {
             "list_templates" => {
                 let dir = self.data_dir.join("templates");
                 let mut items = Vec::new();
+                let mut seen_names = std::collections::HashSet::new();
+                // 1. Synced note-based templates (any non-deleted note tagged `template`, Joplin-compatible)
+                if let Ok(tags) = self.store.list_tags() {
+                    if let Some(tpl_tag) = tags
+                        .into_iter()
+                        .find(|t| t.title.eq_ignore_ascii_case("template"))
+                    {
+                        if let Ok(notes) =
+                            self.store
+                                .list_notes_by_tag(tpl_tag.id, NoteSort::TitleAsc, 0, 500)
+                        {
+                            for ns in notes {
+                                if let Ok(Some(full)) = self.store.get_note(ns.id) {
+                                    let key = full.title.trim().to_lowercase();
+                                    seen_names.insert(key);
+                                    items.push(json!({
+                                        "name": full.title,
+                                        "filename": format!("{}.md", full.title),
+                                        "path": "",
+                                        "body": full.body,
+                                        "synced": true,
+                                        "note_id": full.id.to_hex(),
+                                    }));
+                                }
+                            }
+                        }
+                    }
+                }
+                // 2. Local `.md` templates inside `<data_dir>/templates/`
                 if dir.is_dir() {
                     if let Ok(entries) = std::fs::read_dir(&dir) {
                         for entry in entries.flatten() {
@@ -814,6 +917,9 @@ impl JotRuntime {
                                 .and_then(|s| s.to_str())
                                 .unwrap_or("template")
                                 .to_string();
+                            if seen_names.contains(&stem.trim().to_lowercase()) {
+                                continue;
+                            }
                             let filename = path
                                 .file_name()
                                 .and_then(|s| s.to_str())
@@ -825,6 +931,8 @@ impl JotRuntime {
                                 "filename": filename,
                                 "path": path.to_string_lossy(),
                                 "body": body,
+                                "synced": false,
+                                "note_id": "",
                             }));
                         }
                     }
@@ -839,21 +947,77 @@ impl JotRuntime {
             "save_template" => {
                 let raw_name = req_str(&params, "name")?;
                 let body = opt_str(&params, "body").unwrap_or_default();
+                let synced = params
+                    .get("synced")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 let safe_name = sanitize_template_name(&raw_name);
                 if safe_name.is_empty() {
                     return Err("模板名称不能为空".to_string());
                 }
-                let dir = self.data_dir.join("templates");
-                std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建模板目录: {e}"))?;
-                let target = dir.join(format!("{safe_name}.md"));
-                std::fs::write(&target, body.as_bytes())
-                    .map_err(|e| format!("保存模板失败: {e}"))?;
-                Ok(json!({
-                    "name": safe_name,
-                    "path": target.to_string_lossy(),
-                }))
+                if synced {
+                    // Save/update as a synced note tagged `template` so it syncs across devices
+                    let existing_note_id = opt_str(&params, "note_id")
+                        .filter(|s| !s.trim().is_empty())
+                        .and_then(|s| JotId::from_str(&s).ok());
+                    let note = if let Some(nid) = existing_note_id {
+                        self.store
+                            .update_note(
+                                nid,
+                                NoteUpdate {
+                                    title: Some(raw_name.trim().to_string()),
+                                    body: Some(body),
+                                    ..Default::default()
+                                },
+                            )
+                            .map_err(|e| e.to_string())?
+                    } else {
+                        let default_folder = self
+                            .store
+                            .list_folders()
+                            .ok()
+                            .and_then(|fs| fs.first().map(|f| f.id));
+                        self.store
+                            .create_note(default_folder, raw_name.trim().to_string(), body)
+                            .map_err(|e| e.to_string())?
+                    };
+                    let _ = self.store.add_tag_to_note(note.id, "template");
+                    self.edit_notify.notify_one();
+                    Ok(json!({
+                        "name": note.title,
+                        "synced": true,
+                        "note_id": note.id.to_hex(),
+                        "path": "",
+                    }))
+                } else {
+                    let dir = self.data_dir.join("templates");
+                    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建模板目录: {e}"))?;
+                    let target = dir.join(format!("{safe_name}.md"));
+                    std::fs::write(&target, body.as_bytes())
+                        .map_err(|e| format!("保存模板失败: {e}"))?;
+                    Ok(json!({
+                        "name": safe_name,
+                        "synced": false,
+                        "note_id": "",
+                        "path": target.to_string_lossy(),
+                    }))
+                }
             }
             "delete_template" => {
+                let note_id_opt = opt_str(&params, "note_id").filter(|s| !s.trim().is_empty());
+                if let Some(nid_str) = note_id_opt {
+                    let nid = parse_id(&nid_str)?;
+                    if let Ok(tags) = self.store.list_tags() {
+                        if let Some(tpl_tag) = tags
+                            .into_iter()
+                            .find(|t| t.title.eq_ignore_ascii_case("template"))
+                        {
+                            let _ = self.store.remove_tag_from_note(nid, tpl_tag.id);
+                            self.edit_notify.notify_one();
+                        }
+                    }
+                    return Ok(Value::Null);
+                }
                 let raw_name = req_str(&params, "name")?;
                 let safe_name = sanitize_template_name(&raw_name);
                 let target = self
@@ -1103,6 +1267,39 @@ impl JotRuntime {
                     .max(1);
                 to_val(self.store.prune_trash(ttl))
             }
+            "run_integrity_check" => {
+                let store = self.store.clone();
+                let rep = tokio::task::spawn_blocking(move || store.run_integrity_check())
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
+                to_ok(rep)
+            }
+            "list_local_backups" => {
+                let custom_dir = opt_str(&params, "dir");
+                let backups =
+                    list_local_jex_backups(&self.store, &self.data_dir, custom_dir.as_deref())?;
+                to_ok(backups)
+            }
+            "restore_local_backup" => {
+                let path_str = req_str(&params, "path")?;
+                let store = self.store.clone();
+                let data_dir = self.data_dir.clone();
+                let rep = tokio::task::spawn_blocking(move || {
+                    restore_local_jex_backup(&store, &data_dir, Path::new(&path_str))
+                })
+                .await
+                .map_err(|e| e.to_string())??;
+                self.edit_notify.notify_one();
+                to_ok(rep)
+            }
+            "export_diagnostic_bundle" => {
+                let dest = req_str(&params, "dest_file")?;
+                let out = build_sanitized_diagnostic_report(&self.store, &self.data_dir)?;
+                std::fs::write(&dest, out.as_bytes())
+                    .map_err(|e| format!("写入诊断报告失败: {e}"))?;
+                to_ok(dest)
+            }
 
             // ======================== Revisions ========================
             "list_revisions" => {
@@ -1172,6 +1369,46 @@ impl JotRuntime {
                 self.edit_notify.notify_one();
                 to_ok(status)
             }
+            "export_e2ee_recovery_key" => to_val(self.store.export_e2ee_recovery_key()),
+            "recover_e2ee_with_key" => {
+                let rkey = req_str(&params, "recovery_key")?;
+                let new_p = req_str(&params, "new_passphrase")?;
+                let store = self.store.clone();
+                let status =
+                    tokio::task::spawn_blocking(move || store.recover_e2ee_with_key(&rkey, &new_p))
+                        .await
+                        .map_err(|e| e.to_string())?
+                        .map_err(|e| e.to_string())?;
+                self.edit_notify.notify_one();
+                to_ok(status)
+            }
+
+            // ======================== Local Vault Lock ========================
+            "vault_lock_status" => to_ok(vault_lock_status(&self.data_dir)),
+            "enable_vault_lock" => {
+                let pass = req_str(&params, "passphrase")?;
+                let data_dir = self.data_dir.clone();
+                let key = tokio::task::spawn_blocking(move || enable_vault_lock(&data_dir, &pass))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
+                if let Ok(mut g) = self.vault_key.lock() {
+                    *g = Some(key);
+                }
+                to_ok(vault_lock_status(&self.data_dir))
+            }
+            "disable_vault_lock" => {
+                let pass = req_str(&params, "passphrase")?;
+                let data_dir = self.data_dir.clone();
+                tokio::task::spawn_blocking(move || disable_vault_lock(&data_dir, &pass))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
+                if let Ok(mut g) = self.vault_key.lock() {
+                    *g = None;
+                }
+                to_ok(vault_lock_status(&self.data_dir))
+            }
 
             // ======================== Search / Render / HTML->MD ========================
             "search" => {
@@ -1207,26 +1444,83 @@ impl JotRuntime {
                 let nid = parse_id(&note_id)?;
                 to_val(self.store.list_backlinks(nid))
             }
+            "list_outgoing_links" => {
+                let note_id = req_str(&params, "note_id")?;
+                let nid = parse_id(&note_id)?;
+                to_val(self.store.list_outgoing_links(nid))
+            }
+            "list_due_todos" => to_val(self.store.list_due_todos()),
+            "merge_notes" => {
+                let ids_raw = params
+                    .get("ids")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| "缺少待合并笔记 ID 列表".to_string())?;
+                let mut ids = Vec::with_capacity(ids_raw.len());
+                for v in ids_raw {
+                    if let Some(s) = v.as_str() {
+                        ids.push(parse_id(s)?);
+                    }
+                }
+                let title = opt_str(&params, "title").unwrap_or_default();
+                let merged = self
+                    .store
+                    .merge_notes(&ids, &title)
+                    .map_err(|e| e.to_string())?;
+                self.edit_notify.notify_one();
+                to_ok(merged)
+            }
+            "remove_tag_from_notes" => {
+                let ids_raw = params
+                    .get("ids")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| "缺少笔记 ID 列表".to_string())?;
+                let mut ids = Vec::with_capacity(ids_raw.len());
+                for v in ids_raw {
+                    if let Some(s) = v.as_str() {
+                        ids.push(parse_id(s)?);
+                    }
+                }
+                let tag_title = req_str(&params, "title")?;
+                let n = self
+                    .store
+                    .remove_tag_from_notes(&ids, &tag_title)
+                    .map_err(|e| e.to_string())?;
+                self.edit_notify.notify_one();
+                to_ok(n)
+            }
+            "render_math_svg" => {
+                let expr = req_str(&params, "expr")?;
+                let display = params
+                    .get("display")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let fg = opt_str(&params, "fg").unwrap_or_else(|| "#222222".to_string());
+                let font_size = params
+                    .get("font_size")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(15.0) as f32;
+                to_ok(render_latex_to_svg(&expr, display, &fg, font_size))
+            }
+            "render_mermaid_svg" => {
+                let source = req_str(&params, "source")?;
+                let dark = params.get("dark").and_then(Value::as_bool).unwrap_or(false);
+                to_ok(render_mermaid_to_svg(&source, dark))
+            }
+            "list_pinned_note_ids" => to_val(self.store.list_pinned_note_ids()),
             "toggle_pin_note" => {
                 let note_id = req_str(&params, "note_id")?;
-                let mut settings = self.store.get_settings().unwrap_or_default();
-                let pinned = if let Some(pos) = settings
-                    .pinned_note_ids
-                    .iter()
-                    .position(|id| id == &note_id)
-                {
-                    settings.pinned_note_ids.remove(pos);
-                    false
-                } else {
-                    settings.pinned_note_ids.push(note_id);
-                    true
-                };
-                self.store
-                    .set_settings(&settings)
-                    .map_err(|e| e.to_string())?;
+                let nid = parse_id(&note_id)?;
+                let pinned = self.store.toggle_pin_note(nid).map_err(|e| e.to_string())?;
+                let pinned_ids = self.store.list_pinned_note_ids().unwrap_or_default();
+                // Keep legacy settings mirror updated too
+                if let Ok(mut settings) = self.store.get_settings() {
+                    settings.pinned_note_ids = pinned_ids.clone();
+                    let _ = self.store.set_settings(&settings);
+                }
+                self.edit_notify.notify_one();
                 Ok(json!({
                     "pinned": pinned,
-                    "pinned_note_ids": settings.pinned_note_ids,
+                    "pinned_note_ids": pinned_ids,
                 }))
             }
             "run_backup_now" => {
@@ -1304,6 +1598,18 @@ impl JotRuntime {
                     .map_err(|e| e.to_string())?;
                 to_ok(settings.clipper_token)
             }
+            "respond_clipper_auth" => {
+                let auth_token = req_str(&params, "auth_token")?;
+                let accept = params
+                    .get("accept")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                #[cfg(feature = "clipper")]
+                let ok = self.clipper.respond_auth(&auth_token, accept);
+                #[cfg(not(feature = "clipper"))]
+                let ok = false;
+                Ok(json!({ "ok": ok }))
+            }
 
             // ======================== Sync ========================
             "check_sync_config" => {
@@ -1315,25 +1621,44 @@ impl JotRuntime {
                 let msg = sync_service::check_sync_config(settings).await?;
                 to_ok(msg)
             }
+            "cancel_sync" => {
+                self.sync_cancel.store(true, Ordering::SeqCst);
+                Ok(json!({ "cancelled": true }))
+            }
             "sync_now" => {
-                let report =
-                    sync_service::run_sync_once(&self.events, &self.store, &self.sync_lock).await?;
+                let report = sync_service::run_sync_once(
+                    &self.events,
+                    &self.store,
+                    &self.sync_lock,
+                    &self.sync_cancel,
+                )
+                .await?;
                 to_ok(report)
             }
             "requeue_all_for_upload" => {
                 self.store
                     .requeue_all_for_upload()
                     .map_err(|e| e.to_string())?;
-                let report =
-                    sync_service::run_sync_once(&self.events, &self.store, &self.sync_lock).await?;
+                let report = sync_service::run_sync_once(
+                    &self.events,
+                    &self.store,
+                    &self.sync_lock,
+                    &self.sync_cancel,
+                )
+                .await?;
                 to_ok(report)
             }
             "clear_local_data_for_resync" => {
                 self.store
                     .clear_local_data_for_resync()
                     .map_err(|e| e.to_string())?;
-                let report =
-                    sync_service::run_sync_once(&self.events, &self.store, &self.sync_lock).await?;
+                let report = sync_service::run_sync_once(
+                    &self.events,
+                    &self.store,
+                    &self.sync_lock,
+                    &self.sync_cancel,
+                )
+                .await?;
                 to_ok(report)
             }
 
@@ -1557,6 +1882,17 @@ fn run_local_jex_backup(
     export_jex(store, &out_path, ExportScope::All).map_err(|e| e.to_string())?;
     let size_bytes = std::fs::metadata(&out_path).map(|m| m.len()).unwrap_or(0);
 
+    // Save sanitized preferences sidecar (custom keymaps, saved searches, UI prefs — no passwords/tokens)
+    let mut safe_settings = settings.clone();
+    safe_settings.server_password.clear();
+    safe_settings.auth_token.clear();
+    safe_settings.webdav_password.clear();
+    safe_settings.clipper_token.clear();
+    let sidecar_path = target_dir.join(format!("jotlite-backup-{stamp}.settings.json"));
+    if let Ok(json_bytes) = serde_json::to_vec_pretty(&safe_settings) {
+        let _ = std::fs::write(&sidecar_path, json_bytes);
+    }
+
     // Prune oldest `jotlite-backup-*.jex` files exceeding `backup_keep_count`
     let keep = (settings.backup_keep_count.max(1)) as usize;
     let mut backups: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
@@ -1576,6 +1912,9 @@ fn run_local_jex_backup(
     backups.sort_by_key(|a| std::cmp::Reverse(a.0)); // newest first
     let mut pruned = 0usize;
     for (_, old_path) in backups.into_iter().skip(keep) {
+        if let Some(stem) = old_path.file_stem().and_then(|s| s.to_str()) {
+            let _ = std::fs::remove_file(target_dir.join(format!("{stem}.settings.json")));
+        }
         if std::fs::remove_file(old_path).is_ok() {
             pruned += 1;
         }
@@ -1584,6 +1923,160 @@ fn run_local_jex_backup(
     settings.backup_last_run_ms = current_unix_ms();
     let _ = store.set_settings(&settings);
     Ok((out_path, size_bytes, pruned))
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct BackupEntryDto {
+    filename: String,
+    path: String,
+    size_bytes: u64,
+    modified_ms: i64,
+    has_settings_sidecar: bool,
+}
+
+fn list_local_jex_backups(
+    store: &Store,
+    data_dir: &Path,
+    custom_dir: Option<&str>,
+) -> Result<Vec<BackupEntryDto>, String> {
+    let settings = store.get_settings().unwrap_or_default();
+    let target_dir = custom_dir
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            let configured = settings.backup_dir.trim();
+            if configured.is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(configured))
+            }
+        })
+        .unwrap_or_else(|| data_dir.join("backups"));
+
+    let mut out = Vec::new();
+    if !target_dir.is_dir() {
+        return Ok(out);
+    }
+    if let Ok(entries) = std::fs::read_dir(&target_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_string();
+            if !name.ends_with(".jex") {
+                continue;
+            }
+            let meta = entry.metadata().ok();
+            let size_bytes = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+            let modified_ms = meta
+                .and_then(|m| m.modified().ok())
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            let has_sidecar = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .is_some_and(|stem| target_dir.join(format!("{stem}.settings.json")).exists());
+            out.push(BackupEntryDto {
+                filename: name,
+                path: p.to_string_lossy().to_string(),
+                size_bytes,
+                modified_ms,
+                has_settings_sidecar: has_sidecar,
+            });
+        }
+    }
+    out.sort_by_key(|b| std::cmp::Reverse(b.modified_ms));
+    Ok(out)
+}
+
+fn restore_local_jex_backup(
+    store: &Store,
+    data_dir: &Path,
+    jex_path: &Path,
+) -> Result<Value, String> {
+    if !jex_path.is_file() {
+        return Err(format!("备份文件不存在: {}", jex_path.display()));
+    }
+    // Safety net: checkpoint WAL and copy current database before restoring
+    let _ = store.checkpoint_wal();
+    let cur_db = data_dir.join("jotlite.db");
+    let pre_bak = data_dir.join(format!("jotlite.db.pre-restore-{}.bak", format_utc_stamp()));
+    if cur_db.exists() {
+        let _ = std::fs::copy(&cur_db, &pre_bak);
+    }
+    let report = import_jex(store, jex_path).map_err(|e| e.to_string())?;
+    Ok(json!({
+        "notes": report.notes,
+        "folders": report.folders,
+        "tags": report.tags,
+        "resources": report.resources,
+        "safety_backup": pre_bak.to_string_lossy().to_string(),
+    }))
+}
+
+fn build_sanitized_diagnostic_report(store: &Store, data_dir: &Path) -> Result<String, String> {
+    let diag = store.sync_diagnostics().map_err(|e| e.to_string())?;
+    let integrity = store.run_integrity_check().map_err(|e| e.to_string())?;
+    let settings = store.get_settings().unwrap_or_default();
+    let db_size = std::fs::metadata(data_dir.join("jotlite.db"))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let crash_log = std::fs::read_to_string(data_dir.join("crash.log"))
+        .unwrap_or_else(|_| "(no crash.log)".to_string());
+    let crash_tail: String = crash_log
+        .lines()
+        .rev()
+        .take(80)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    Ok(format!(
+        "=== JotLite Sanitized Diagnostic Report ===\n\
+         Version: {}\n\
+         OS / Arch: {} / {}\n\
+         DB Size Bytes: {}\n\
+         Sync Target: {}\n\
+         Sync Interval (s): {}\n\
+         Attachment Download Mode: {}\n\
+         E2EE Enabled: {}\n\
+         Vault Lock Enabled: {}\n\
+         ---\n\
+         Notes: {} | Folders: {} | Resources: {}\n\
+         Dirty Items: {} | Conflicts: {} | Trashed: {}\n\
+         SQLite Integrity OK: {} ({:?})\n\
+         Missing Blobs: {} | Corrupt Blobs: {} | Broken Links: {}\n\
+         ---\n\
+         [Last 80 lines of crash.log]\n\
+         {}\n",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        db_size,
+        settings.effective_sync_target(),
+        settings.sync_interval_secs,
+        settings.sync_resource_download_mode,
+        store.e2ee_status().map(|s| s.enabled).unwrap_or(false),
+        vault_lock_status(data_dir).enabled,
+        integrity.total_notes,
+        integrity.total_folders,
+        integrity.total_resources,
+        diag.dirty_items,
+        diag.conflicts,
+        diag.trashed_notes,
+        integrity.sqlite_ok,
+        integrity.sqlite_messages,
+        integrity.missing_blobs.len(),
+        integrity.corrupt_blobs.len(),
+        integrity.broken_links.len(),
+        crash_tail
+    ))
 }
 
 fn current_unix_ms() -> i64 {

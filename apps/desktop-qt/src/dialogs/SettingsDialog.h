@@ -52,7 +52,12 @@ private:
 
     void refreshSyncVisibility();
     void refreshE2eePanel();
+    void refreshVaultLockPanel();
     void refreshClipperPanel();
+    void handleExportRecoveryKey();
+    void handleRecoverWithKey();
+    void handleRunIntegrityCheck();
+    void handleOpenBackupRestore();
     void populateKeymapTable();
     void handleCheckSyncConfig();
     void handleStartOidcLogin();
@@ -86,6 +91,7 @@ private:
     // Sync
     QComboBox *m_syncTargetCombo = nullptr;
     QComboBox *m_syncIntervalCombo = nullptr;
+    QComboBox *m_resourceDownloadModeCombo = nullptr;
     QWidget *m_jotServerBox = nullptr;
     QWidget *m_webdavBox = nullptr;
     QLineEdit *m_serverUrlEdit = nullptr;
@@ -139,16 +145,19 @@ private:
     QSpinBox *m_backupKeepSpin = nullptr;
     QLabel *m_backupStatusLabel = nullptr;
 
-    // Encryption
+    // Encryption & Local Vault Lock
     QLabel *m_e2eeStatusLabel = nullptr;
     QLineEdit *m_e2eePassEdit = nullptr;
     QLineEdit *m_e2eeNewPassEdit = nullptr;
+    QLabel *m_vaultLockStatusLabel = nullptr;
+    QLineEdit *m_vaultPassEdit = nullptr;
 
     // History
     QCheckBox *m_revEnabledCheck = nullptr;
     QSpinBox *m_revTtlSpin = nullptr;
 
     // Application
+    QCheckBox *m_autostartCheck = nullptr;
     QCheckBox *m_trayCheck = nullptr;
     QCheckBox *m_startMinCheck = nullptr;
     QLineEdit *m_globalHotkeyEdit = nullptr;

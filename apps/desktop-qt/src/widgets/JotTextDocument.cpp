@@ -7,7 +7,9 @@
 #include <QMetaObject>
 #include <QMutex>
 #include <QMutexLocker>
+#include <QPainter>
 #include <QPointer>
+#include <QSvgRenderer>
 #include <QtConcurrent/QtConcurrent>
 
 #include "core/JotClient.h"
@@ -170,6 +172,40 @@ void JotTextDocument::clearImageCache() {
     sharedImages().clear();
     m_inflightGen.clear();
     resetForNewDocument();
+}
+
+QSize JotTextDocument::registerSvgResource(const QUrl &url, const QByteArray &svgUtf8, int maxWidthPx) {
+    if (svgUtf8.isEmpty()) return {};
+    QSvgRenderer renderer(svgUtf8);
+    if (!renderer.isValid()) return {};
+
+    QSizeF logical = renderer.defaultSize();
+    if (!logical.isValid() || logical.width() <= 0 || logical.height() <= 0) {
+        logical = renderer.viewBoxF().size();
+    }
+    if (!logical.isValid() || logical.width() <= 0 || logical.height() <= 0) {
+        return {};
+    }
+    const int capW = maxWidthPx > 0 ? maxWidthPx : qMax(240, m_maxImageWidth);
+    if (logical.width() > capW) {
+        const qreal ratio = static_cast<qreal>(capW) / logical.width();
+        logical = QSizeF(capW, logical.height() * ratio);
+    }
+
+    constexpr qreal kDpr = 2.0;
+    const QSize pxSize(qMax(1, qRound(logical.width() * kDpr)), qMax(1, qRound(logical.height() * kDpr)));
+    QImage img(pxSize, QImage::Format_ARGB32_Premultiplied);
+    img.fill(Qt::transparent);
+    img.setDevicePixelRatio(kDpr);
+    QPainter painter(&img);
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+    renderer.render(&painter, QRectF(0, 0, logical.width(), logical.height()));
+    painter.end();
+
+    addResource(QTextDocument::ImageResource, url, img);
+    m_registeredResourceUrls.insert(url);
+    return QSize(qMax(1, qRound(logical.width())), qMax(1, qRound(logical.height())));
 }
 
 void JotTextDocument::trimProcessImageCache(bool dropScaled) {

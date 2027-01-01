@@ -77,10 +77,37 @@ OutlineBacklinksPanel::OutlineBacklinksPanel(QWidget *parent) : QWidget(parent) 
     });
     blLay->addWidget(m_backlinksList, 1);
 
+    // Outgoing links container (notes, attachments, and broken link warnings)
+    auto *outBox = new QWidget(split);
+    auto *outLay = new QVBoxLayout(outBox);
+    outLay->setContentsMargins(0, 0, 0, 0);
+    outLay->setSpacing(0);
+
+    m_outgoingTitle = new QLabel(L("出链 (0)", "Outgoing Links (0)"), outBox);
+    m_outgoingTitle->setStyleSheet(QStringLiteral("font-size: 12px; font-weight: 600; padding: 6px 10px;"));
+    outLay->addWidget(m_outgoingTitle);
+
+    m_outgoingList = new QListWidget(outBox);
+    m_outgoingList->setFrameShape(QFrame::NoFrame);
+    m_outgoingList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_outgoingList->setTextElideMode(Qt::ElideRight);
+    m_outgoingList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    connect(m_outgoingList, &QListWidget::itemClicked, this, [this](QListWidgetItem *item) {
+        if (!item) return;
+        const QString tid = item->data(Qt::UserRole).toString();
+        const QString kind = item->data(Qt::UserRole + 1).toString();
+        if (!tid.isEmpty() && kind != QStringLiteral("broken")) {
+            emit outgoingLinkClicked(tid, kind);
+        }
+    });
+    outLay->addWidget(m_outgoingList, 1);
+
     split->addWidget(m_outlineList);
     split->addWidget(blBox);
+    split->addWidget(outBox);
     split->setStretchFactor(0, 3);
     split->setStretchFactor(1, 2);
+    split->setStretchFactor(2, 2);
     root->addWidget(split, 1);
 
     setTheme(m_palette);
@@ -100,6 +127,11 @@ void OutlineBacklinksPanel::setTheme(const ThemePalette &palette) {
     m_backlinksTitle->setStyleSheet(QStringLiteral(
         "font-size: 12px; font-weight: 600; color: %1; padding: 6px 10px; border-top: 1px solid %2;"
     ).arg(palette.fg, palette.borderSubtle));
+    if (m_outgoingTitle) {
+        m_outgoingTitle->setStyleSheet(QStringLiteral(
+            "font-size: 12px; font-weight: 600; color: %1; padding: 6px 10px; border-top: 1px solid %2;"
+        ).arg(palette.fg, palette.borderSubtle));
+    }
     m_closeBtn->setIcon(IconProvider::icon(QStringLiteral("close"), palette.fgMuted, 13));
 }
 
@@ -148,9 +180,45 @@ void OutlineBacklinksPanel::setBacklinks(const QJsonArray &backlinks) {
         const QString id = o.value(QStringLiteral("id")).toString();
         QString title = o.value(QStringLiteral("title")).toString().trimmed();
         if (title.isEmpty()) title = L("无标题", "Untitled");
-        auto *item = new QListWidgetItem(ic, title, m_backlinksList);
+        const QString excerpt = o.value(QStringLiteral("excerpt")).toString().trimmed();
+        const QString label = excerpt.isEmpty() ? title : QStringLiteral("%1\n  %2").arg(title, excerpt);
+        auto *item = new QListWidgetItem(ic, label, m_backlinksList);
         item->setData(Qt::UserRole, id);
-        item->setToolTip(title);
+        item->setToolTip(excerpt.isEmpty() ? title : QStringLiteral("%1\n%2").arg(title, excerpt));
+    }
+}
+
+void OutlineBacklinksPanel::setOutgoingLinks(const QJsonArray &outgoingLinks) {
+    if (!m_outgoingList || !m_outgoingTitle) return;
+    m_outgoingList->clear();
+    const int n = static_cast<int>(outgoingLinks.size());
+    m_outgoingTitle->setText(L("出链 (%1)", "Outgoing Links (%1)").arg(n));
+    if (n == 0) {
+        auto *empty = new QListWidgetItem(L("（当前笔记暂无内部引用）", "(No outgoing links)"), m_outgoingList);
+        empty->setForeground(QColor(m_palette.fgMuted));
+        empty->setFlags(Qt::NoItemFlags);
+        return;
+    }
+    const QIcon noteIc = IconProvider::icon(QStringLiteral("all-notes"), m_palette.accent, 13);
+    const QIcon resIc = IconProvider::icon(QStringLiteral("attach"), m_palette.fgMuted, 13);
+    const QIcon brkIc = IconProvider::icon(QStringLiteral("conflict"), m_palette.danger, 13);
+    for (const QJsonValue &v : outgoingLinks) {
+        const QJsonObject o = v.toObject();
+        const QString id = o.value(QStringLiteral("id")).toString();
+        const QString kind = o.value(QStringLiteral("kind")).toString();
+        const bool broken = o.value(QStringLiteral("broken")).toBool();
+        QString title = o.value(QStringLiteral("title")).toString().trimmed();
+        if (title.isEmpty()) title = L("无标题", "Untitled");
+        const QIcon &ic = broken ? brkIc : (kind == QStringLiteral("resource") ? resIc : noteIc);
+        auto *item = new QListWidgetItem(ic, title, m_outgoingList);
+        item->setData(Qt::UserRole, id);
+        item->setData(Qt::UserRole + 1, kind);
+        if (broken) {
+            item->setForeground(QColor(m_palette.danger));
+            item->setToolTip(L("目标笔记或附件不存在（断链）", "Broken link: target not found"));
+        } else {
+            item->setToolTip(title);
+        }
     }
 }
 
@@ -158,4 +226,6 @@ void OutlineBacklinksPanel::clearContent() {
     m_outlineList->clear();
     m_backlinksList->clear();
     m_backlinksTitle->setText(L("反向链接 (0)", "Backlinks (0)"));
+    if (m_outgoingList) m_outgoingList->clear();
+    if (m_outgoingTitle) m_outgoingTitle->setText(L("出链 (0)", "Outgoing Links (0)"));
 }

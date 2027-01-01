@@ -1,7 +1,10 @@
 #pragma once
 
+#include <QFrame>
+#include <QHash>
 #include <QImage>
 #include <QList>
+#include <QListWidget>
 #include <QTextEdit>
 
 #include "core/ThemeManager.h"
@@ -41,14 +44,29 @@ public:
     void currentAnchorPosition(int *headingIndex, double *fraction) const;
     void scrollToAnchorPosition(int headingIndex, double fraction);
 
+    // Section folding & Markdown source table helpers
+    void toggleFoldAtCurrentBlock();
+    void unfoldAll();
+    bool formatTableAtCursor();
+    bool insertTableRowBelow();
+    bool insertTableColumnRight();
+    bool deleteTableRow();
+    bool deleteTableColumn();
+    bool isWikilinkPopupVisible() const;
+
     // Formatting actions matching Joplin toolbar
     void applyAction(const QString &action, const QString &dateTimeText = QString());
     void insertAttachmentMarkdown(const QString &filename, const QString &resourceId, bool isImage);
 
     // Find & replace
-    bool findText(const QString &query, bool backward = false, bool caseSensitive = false);
-    int replaceCurrent(const QString &query, const QString &replacement, bool caseSensitive = false);
-    int replaceAll(const QString &query, const QString &replacement, bool caseSensitive = false);
+    bool findText(const QString &query, bool backward = false, bool caseSensitive = false,
+                  bool wholeWord = false, bool useRegex = false);
+    QPair<int, int> matchCountInfo(const QString &query, bool caseSensitive = false,
+                                   bool wholeWord = false, bool useRegex = false) const;
+    int replaceCurrent(const QString &query, const QString &replacement, bool caseSensitive = false,
+                       bool wholeWord = false, bool useRegex = false);
+    int replaceAll(const QString &query, const QString &replacement, bool caseSensitive = false,
+                   bool wholeWord = false, bool useRegex = false);
 
 signals:
     void imagePasted(const QImage &image);
@@ -88,6 +106,16 @@ private:
     void indentSelectedLines(bool unindent);
     void sortSelectedLines();
 
+    // [[ Wikilink autocomplete helpers
+    void buildWikilinkPopup();
+    void updateWikilinkPopup();
+    void hideWikilinkPopup();
+    void applyWikilinkSelection();
+
+    // Table cell navigation
+    bool navigateTableCell(bool backward);
+    bool findTableBounds(int *startBlock, int *endBlock) const;
+
     JotClient *m_client = nullptr;
     ThemePalette m_palette;
     int m_fontSizePx = 15;
@@ -100,6 +128,10 @@ private:
     int m_pendingSpacingStart = -1;
     int m_pendingSpacingEnd = -1;
     QWidget *m_lineGutter = nullptr;
+    QFrame *m_wikilinkPopup = nullptr;
+    QListWidget *m_wikilinkList = nullptr;
+    int m_wikilinkStartPos = -1;
+    QHash<int, int> m_foldedSections; // header blockNumber -> count of hidden following blocks
     QStringList m_searchTerms;
     MarkdownHighlighter *m_highlighter = nullptr;
     friend class LineNumberGutterWidget;

@@ -11,6 +11,7 @@
 #include <QSet>
 #include <QSplitter>
 #include <QStackedWidget>
+#include <QTabBar>
 #include <QTimer>
 
 #include "core/KeymapManager.h"
@@ -116,13 +117,25 @@ private:
     void promptMoveNotesToFolder(const QStringList &noteIds);
     void handleAddTagToNotes(const QStringList &noteIds, const QString &tagTitle);
     void promptAddTagToNotes(const QStringList &noteIds);
+    void promptRemoveTagFromNotes(const QStringList &noteIds);
+    void handleMergeNotes(const QStringList &noteIds);
+    void handleSaveSearch(const QString &query);
+    void handleDeleteSavedSearch(int index);
+    void handleExportDiagnosticReport();
+    void ensureNoteTab(const QString &noteId, const QString &title);
+    void closeNoteTab(int index);
+    void updateEditorTabTitle(const QString &noteId, const QString &title);
+    void updateWysiwygNotice();
     void handleExportNotesBatch(const QStringList &noteIds);
     void handleTrashNotes(const QStringList &noteIds);
     void handleTrashNote(const QString &noteId);
     void handleRestoreNote(const QString &noteId);
     void handlePurgeNote(const QString &noteId);
+    void handleRestoreFolder(const QString &folderId);
+    void handlePurgeFolder(const QString &folderId);
     void handleEmptyTrash();
     void handleResolveActiveConflict();
+    void handleCompareActiveConflict();
     void handleNoteContextMenu(const QString &noteId, const QPoint &globalPos);
     void handleCopyMarkdownLink(const QString &noteId, const QString &title);
     void handleLinkToNote();
@@ -135,9 +148,12 @@ private:
     void handleExportAll(const QString &format, const QString &folderId = QString());
     void handleExportNote(const QString &format, const QString &noteId = QString());
     void handlePrintPdf(bool toPdfFile = false);
+    void handleExportPdfBatch(const QStringList &noteIds, const QString &defaultBaseName = QString());
+    void syncPinnedNoteIdsFromStore();
 
     // Sync & E2EE & Dialogs
     void handleSyncNow();
+    void handleCancelSync();
     void refreshE2eeBanner();
     void handleOpenSettings();
     void handleOpenAttachments();
@@ -169,6 +185,11 @@ private:
     QWidget *m_e2eeBanner = nullptr;
     QLineEdit *m_e2eeQuickPass = nullptr;
     QWidget *m_conflictBanner = nullptr;
+    QWidget *m_wysiwygNoticeBanner = nullptr;
+    bool m_wysiwygNoticeDismissed = false;
+    QTabBar *m_editorTabs = nullptr;
+    bool m_updatingTabs = false;
+    QSet<QString> m_pinnedTabIds;
 
     QLineEdit *m_titleEdit = nullptr;
     QPushButton *m_hdrNotebookBtn = nullptr;
@@ -244,6 +265,7 @@ private:
     QSet<QString> m_pinnedNoteIds;
     QHash<QString, QPointer<NoteWindow>> m_noteWindows;
     QSet<QString> m_notifiedAlarmKeys;
+    QString m_lastNotifiedAlarmNoteId;
 
     QTimer *m_saveTimer = nullptr;
     QTimer *m_previewTimer = nullptr;

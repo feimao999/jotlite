@@ -187,6 +187,7 @@ fn import_single_enex_file(
                 MARKUP_MARKDOWN
             },
             order: 0.0,
+            is_pinned: false,
             encryption_applied: false,
             deleted_time: None,
         };

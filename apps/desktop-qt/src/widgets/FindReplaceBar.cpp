@@ -22,10 +22,13 @@ FindReplaceBar::FindReplaceBar(QWidget *parent) : QWidget(parent) {
     m_findInput->setPlaceholderText(L("在笔记中查找…", "Find in note…"));
     connect(m_findInput, &QLineEdit::returnPressed, this, [this]() {
         if (QApplication::keyboardModifiers() & Qt::ShiftModifier) {
-            emit findPrevRequested(query(), caseSensitive());
+            emit findPrevRequested(query(), caseSensitive(), wholeWord(), useRegex());
         } else {
-            emit findNextRequested(query(), caseSensitive());
+            emit findNextRequested(query(), caseSensitive(), wholeWord(), useRegex());
         }
+    });
+    connect(m_findInput, &QLineEdit::textChanged, this, [this]() {
+        emit queryOptionsChanged(query(), caseSensitive(), wholeWord(), useRegex());
     });
 
     auto makeIconBtn = [this](const QString &objName, const QString &iconName, const QString &tip) {
@@ -46,7 +49,7 @@ FindReplaceBar::FindReplaceBar(QWidget *parent) : QWidget(parent) {
         L("上一个匹配项 (Shift+Enter)", "Previous match (Shift+Enter)")
     );
     connect(m_prevBtn, &QToolButton::clicked, this, [this]() {
-        emit findPrevRequested(query(), caseSensitive());
+        emit findPrevRequested(query(), caseSensitive(), wholeWord(), useRegex());
     });
 
     m_nextBtn = makeIconBtn(
@@ -55,14 +58,29 @@ FindReplaceBar::FindReplaceBar(QWidget *parent) : QWidget(parent) {
         L("下一个匹配项 (Enter)", "Next match (Enter)")
     );
     connect(m_nextBtn, &QToolButton::clicked, this, [this]() {
-        emit findNextRequested(query(), caseSensitive());
+        emit findNextRequested(query(), caseSensitive(), wholeWord(), useRegex());
     });
 
     m_caseCheck = new QCheckBox(QStringLiteral("Aa"), this);
     m_caseCheck->setToolTip(L("区分大小写", "Case sensitive"));
+    connect(m_caseCheck, &QCheckBox::toggled, this, [this]() {
+        emit queryOptionsChanged(query(), caseSensitive(), wholeWord(), useRegex());
+    });
+
+    m_wholeWordCheck = new QCheckBox(QStringLiteral("Ab"), this);
+    m_wholeWordCheck->setToolTip(L("全词匹配", "Match whole word"));
+    connect(m_wholeWordCheck, &QCheckBox::toggled, this, [this]() {
+        emit queryOptionsChanged(query(), caseSensitive(), wholeWord(), useRegex());
+    });
+
+    m_regexCheck = new QCheckBox(QStringLiteral(".*"), this);
+    m_regexCheck->setToolTip(L("使用正则表达式", "Use regular expression"));
+    connect(m_regexCheck, &QCheckBox::toggled, this, [this]() {
+        emit queryOptionsChanged(query(), caseSensitive(), wholeWord(), useRegex());
+    });
 
     m_statusLabel = new QLabel(this);
-    m_statusLabel->setStyleSheet(QStringLiteral("font-size: 11px;"));
+    m_statusLabel->setStyleSheet(QStringLiteral("font-size: 11px; min-width: 44px;"));
 
     m_closeBtn = makeIconBtn(
         QStringLiteral("FindCloseBtn"),
@@ -78,6 +96,8 @@ FindReplaceBar::FindReplaceBar(QWidget *parent) : QWidget(parent) {
     findRow->addWidget(m_prevBtn);
     findRow->addWidget(m_nextBtn);
     findRow->addWidget(m_caseCheck);
+    findRow->addWidget(m_wholeWordCheck);
+    findRow->addWidget(m_regexCheck);
     findRow->addWidget(m_statusLabel);
     findRow->addWidget(m_closeBtn);
     root->addLayout(findRow);
@@ -92,12 +112,12 @@ FindReplaceBar::FindReplaceBar(QWidget *parent) : QWidget(parent) {
 
     auto *repOneBtn = new QPushButton(L("替换", "Replace"), m_replaceRow);
     connect(repOneBtn, &QPushButton::clicked, this, [this]() {
-        emit replaceOneRequested(query(), replacement(), caseSensitive());
+        emit replaceOneRequested(query(), replacement(), caseSensitive(), wholeWord(), useRegex());
     });
 
     auto *repAllBtn = new QPushButton(L("全部替换", "Replace all"), m_replaceRow);
     connect(repAllBtn, &QPushButton::clicked, this, [this]() {
-        emit replaceAllRequested(query(), replacement(), caseSensitive());
+        emit replaceAllRequested(query(), replacement(), caseSensitive(), wholeWord(), useRegex());
     });
 
     repLayout->addWidget(m_replaceInput, 1);
@@ -123,13 +143,29 @@ void FindReplaceBar::setTheme(const ThemePalette &palette) {
 void FindReplaceBar::openFind(bool withReplace) {
     setVisible(true);
     m_replaceRow->setVisible(withReplace);
-    m_statusLabel->clear();
     m_findInput->setFocus();
     m_findInput->selectAll();
+    if (!m_findInput->text().isEmpty()) {
+        emit queryOptionsChanged(query(), caseSensitive(), wholeWord(), useRegex());
+    } else {
+        m_statusLabel->clear();
+    }
 }
 
 void FindReplaceBar::setStatus(const QString &msg) {
     m_statusLabel->setText(msg);
+}
+
+void FindReplaceBar::setMatchCount(int currentOneBased, int total) {
+    if (query().isEmpty()) {
+        m_statusLabel->clear();
+    } else if (total <= 0) {
+        m_statusLabel->setText(L("0 / 0", "0 / 0"));
+    } else if (currentOneBased > 0) {
+        m_statusLabel->setText(QStringLiteral("%1 / %2").arg(currentOneBased).arg(total));
+    } else {
+        m_statusLabel->setText(QStringLiteral("0 / %1").arg(total));
+    }
 }
 
 void FindReplaceBar::keyPressEvent(QKeyEvent *event) {

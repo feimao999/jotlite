@@ -30,6 +30,8 @@ struct NoteListEntry {
     bool isTrash = false;
     bool isSearchHit = false;
     bool isPinned = false;
+    bool isFolder = false;
+    int folderNoteCount = 0;
     double order = 0.0;
 };
 
@@ -49,6 +51,8 @@ public:
         IsTrashRole,
         IsSearchHitRole,
         IsPinnedRole,
+        IsFolderRole,
+        FolderNoteCountRole,
         OrderRole,
     };
 
@@ -85,8 +89,9 @@ public:
     void insertSearchTemplate(const QString &syntax);
     bool isFilterPopupVisible() const;
     QStringList activeFilterChips() const { return m_activeChips; }
-    QString firstNoteId() const { return m_model->entries().isEmpty() ? QString() : m_model->entries().first().id; }
+    QString firstNoteId() const;
     bool containsNoteId(const QString &noteId) const { return !noteId.isEmpty() && m_model->indexOfId(noteId) >= 0; }
+    bool isFolderItem(const QString &itemId) const;
     void setSelectedNoteId(const QString &noteId);
     QStringList selectedNoteIds() const;
     void setSortState(const QString &field, bool ascending);
@@ -108,6 +113,7 @@ signals:
     void selectionIdsChanged(const QStringList &noteIds);
     void todoToggled(const QString &noteId);
     void searchChanged(const QString &query);
+    void saveSearchRequested(const QString &query);
     void searchHelpRequested();
     void sortChanged(const QString &field, bool ascending);
     void notesReordered(const QStringList &orderedIds);
@@ -139,6 +145,7 @@ private:
     QLineEdit *m_searchInput = nullptr;
     QAction *m_searchIconAct = nullptr;
     QAction *m_searchHelpAct = nullptr;
+    QAction *m_saveSearchAct = nullptr;
     QWidget *m_chipsBar = nullptr;
     QLayout *m_chipsLayout = nullptr;
     QStringList m_activeChips;

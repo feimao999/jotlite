@@ -64,6 +64,21 @@ bool jot_engine_read_resource_bytes(
 void jot_bytes_free(JotBytes *bytes);
 void jot_string_free(char *ptr);
 
+/**
+ * Returns true if `data_dir_utf8` has local startup password lock enabled and is currently locked.
+ */
+bool jot_vault_is_locked(const char *data_dir_utf8);
+
+/**
+ * Verifies `passphrase_utf8` and decrypts `jotlite.db.enc` before calling `jot_engine_open`.
+ * Returns true on success; on failure writes error message into `*out_error` (free with `jot_string_free`).
+ */
+bool jot_vault_unlock(
+    const char *data_dir_utf8,
+    const char *passphrase_utf8,
+    char **out_error
+);
+
 #ifdef __cplusplus
 }
 #endif

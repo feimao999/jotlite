@@ -8,6 +8,7 @@
 #include <QDropEvent>
 #include <QFileDialog>
 #include <QImage>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QKeyEvent>
 #include <QMenu>
@@ -22,6 +23,7 @@
 #include <QTextBlock>
 #include <QTimer>
 #include <QUrl>
+#include <QVBoxLayout>
 #include <algorithm>
 
 #include "MarkdownHighlighter.h"
@@ -84,6 +86,16 @@ void MarkdownCodeEditor::setTheme(const ThemePalette &palette) {
     updateActiveLineHighlight();
     viewport()->update();
     if (m_lineGutter && m_lineGutter->isVisible()) m_lineGutter->update();
+    if (m_wikilinkPopup) {
+        m_wikilinkPopup->setStyleSheet(
+            QStringLiteral("QFrame { background: %1; border: 1px solid %2; border-radius: 6px; }"
+                           "QListWidget { background: transparent; border: none; color: %3; font-size: 13px; }"
+                           "QListWidget::item { padding: 5px 8px; border-radius: 4px; }"
+                           "QListWidget::item:selected { background: %4; color: %5; }")
+                .arg(m_palette.bgPanel, m_palette.border, m_palette.fg,
+                     m_palette.accentDim, m_palette.fg)
+        );
+    }
 }
 
 void MarkdownCodeEditor::setEditorFont(const QString &fontFamily, int fontSizePx) {
@@ -441,6 +453,41 @@ void MarkdownCodeEditor::contextMenuEvent(QContextMenuEvent *event) {
     QAction *pasteMdAct = menu.addAction(L("粘贴为 Markdown", "Paste as Markdown"), this, &MarkdownCodeEditor::pasteAsMarkdown);
     pasteMdAct->setEnabled(!ro);
 
+    // Table operations submenu when cursor is inside a GFM table
+    int tblStart = -1, tblEnd = -1;
+    if (!ro && findTableBounds(&tblStart, &tblEnd)) {
+        menu.addSeparator();
+        QMenu *tblMenu = menu.addMenu(L("表格", "Table"));
+        tblMenu->addAction(L("对齐格式化表格", "Format table"), this, &MarkdownCodeEditor::formatTableAtCursor);
+        tblMenu->addSeparator();
+        tblMenu->addAction(L("在下方插入行", "Insert row below"), this, &MarkdownCodeEditor::insertTableRowBelow);
+        tblMenu->addAction(L("在右侧插入列", "Insert column right"), this, &MarkdownCodeEditor::insertTableColumnRight);
+        tblMenu->addSeparator();
+        tblMenu->addAction(L("删除当前行", "Delete row"), this, &MarkdownCodeEditor::deleteTableRow);
+        tblMenu->addAction(L("删除当前列", "Delete column"), this, &MarkdownCodeEditor::deleteTableColumn);
+    }
+
+    // Section folding actions for headings / code fences
+    const QString curLineTrim = textCursor().block().text().trimmed();
+    static const QRegularExpression foldHdrRe(QStringLiteral("^#{1,6}\\s+"));
+    const bool foldableLine = foldHdrRe.match(curLineTrim).hasMatch()
+                           || curLineTrim.startsWith(QStringLiteral("```"))
+                           || m_foldedSections.contains(textCursor().blockNumber());
+    if (foldableLine || !m_foldedSections.isEmpty()) {
+        menu.addSeparator();
+        if (foldableLine) {
+            const bool isFolded = m_foldedSections.contains(textCursor().blockNumber());
+            menu.addAction(
+                isFolded ? L("展开当前区块 (Ctrl+Shift+[)", "Unfold section (Ctrl+Shift+[)")
+                         : L("折叠当前区块 (Ctrl+Shift+[)", "Fold section (Ctrl+Shift+[)"),
+                this, &MarkdownCodeEditor::toggleFoldAtCurrentBlock
+            );
+        }
+        if (!m_foldedSections.isEmpty()) {
+            menu.addAction(L("展开全部折叠 (Ctrl+Shift+])", "Unfold all (Ctrl+Shift+])"), this, &MarkdownCodeEditor::unfoldAll);
+        }
+    }
+
     menu.exec(event->globalPos());
 }
 
@@ -794,6 +841,10 @@ void MarkdownCodeEditor::updateActiveLineHighlight() {
 }
 
 void MarkdownCodeEditor::setMarkdownQuietly(const QString &markdown) {
+    hideWikilinkPopup();
+    if (!m_foldedSections.isEmpty()) {
+        unfoldAll();
+    }
     if (toPlainText() == markdown) {
         return;
     }
@@ -925,6 +976,41 @@ void MarkdownCodeEditor::paintEvent(QPaintEvent *event) {
             QPainter ap(viewport());
             const QColor tint = m_palette.isDark ? QColor(255, 255, 255, 13) : QColor(15, 23, 42, 11);
             ap.fillRect(QRect(0, cr.top(), viewport()->width(), cr.height()), tint);
+        }
+    }
+
+    // Paint folded-section pill badges (`⋯ +N 行`) at end of folded heading/fence lines
+    if (!m_foldedSections.isEmpty()) {
+        if (auto *layout = document()->documentLayout()) {
+            QPainter fp(viewport());
+            fp.setRenderHint(QPainter::Antialiasing, true);
+            const qreal scrollY = verticalScrollBar()->value();
+            const qreal scrollX = horizontalScrollBar()->value();
+            const int vpH = viewport()->height();
+            QFont badgeFont = font();
+            badgeFont.setPixelSize(qMax(10, m_fontSizePx - 3));
+            fp.setFont(badgeFont);
+            const QFontMetrics fm(badgeFont);
+            const QFontMetrics bodyFm(font());
+            for (auto it = m_foldedSections.constBegin(); it != m_foldedSections.constEnd(); ++it) {
+                const QTextBlock blk = document()->findBlockByNumber(it.key());
+                if (!blk.isValid() || !blk.isVisible()) continue;
+                const QRectF br = layout->blockBoundingRect(blk);
+                const qreal yTop = br.top() - scrollY;
+                if (yTop > vpH || yTop + br.height() < 0) continue;
+                const QString badge = L(" ⋯ (+%1 行) ", " ⋯ (+%1 lines) ").arg(it.value());
+                const int textW = bodyFm.horizontalAdvance(blk.text());
+                const int badgeW = fm.horizontalAdvance(badge) + 8;
+                const int badgeH = qMin(static_cast<int>(br.height()) - 2, fm.height() + 4);
+                const qreal x = document()->documentMargin() - scrollX + textW + 10;
+                const qreal y = yTop + (br.height() - badgeH) * 0.5;
+                const QRectF pill(x, y, badgeW, badgeH);
+                fp.setPen(QColor(m_palette.border));
+                fp.setBrush(QColor(m_palette.isDark ? QStringLiteral("#2c3440") : QStringLiteral("#eef2f6")));
+                fp.drawRoundedRect(pill, 4, 4);
+                fp.setPen(QColor(m_palette.fgMuted));
+                fp.drawText(pill, Qt::AlignCenter, badge);
+            }
         }
     }
 
@@ -1228,19 +1314,47 @@ void MarkdownCodeEditor::insertAttachmentMarkdown(const QString &filename, const
     setFocus();
 }
 
-bool MarkdownCodeEditor::findText(const QString &query, bool backward, bool caseSensitive) {
+bool MarkdownCodeEditor::findText(
+    const QString &query,
+    bool backward,
+    bool caseSensitive,
+    bool wholeWord,
+    bool useRegex
+) {
     if (query.isEmpty()) return false;
     QTextDocument::FindFlags flags;
     if (backward) flags |= QTextDocument::FindBackward;
     if (caseSensitive) flags |= QTextDocument::FindCaseSensitively;
+    if (wholeWord) flags |= QTextDocument::FindWholeWords;
+
+    if (useRegex) {
+        QRegularExpression::PatternOptions opts = QRegularExpression::UseUnicodePropertiesOption;
+        if (!caseSensitive) opts |= QRegularExpression::CaseInsensitiveOption;
+        const QString pattern = wholeWord ? (QStringLiteral("\\b(?:") + query + QStringLiteral(")\\b")) : query;
+        const QRegularExpression re(pattern, opts);
+        if (!re.isValid()) return false;
+        QTextCursor found = document()->find(re, textCursor(), flags);
+        if (found.isNull()) {
+            QTextCursor wrap = textCursor();
+            wrap.movePosition(backward ? QTextCursor::End : QTextCursor::Start);
+            found = document()->find(re, wrap, flags);
+        }
+        if (!found.isNull()) {
+            setTextCursor(found);
+            ensureCursorVisible();
+            return true;
+        }
+        return false;
+    }
 
     const bool hasSyntax = queryHasInlineSyntax(query);
-    if (hasSyntax) {
+    if (hasSyntax || wholeWord) {
         if (find(query, flags)) return true;
         QTextCursor wrap = textCursor();
         wrap.movePosition(backward ? QTextCursor::End : QTextCursor::Start);
         setTextCursor(wrap);
         if (find(query, flags)) return true;
+        if (wholeWord) return false;
     }
 
     // Format-agnostic search: matches across inline Markdown/HTML markers (e.g. `**あ**いうえ`)
@@ -1272,36 +1386,133 @@ bool MarkdownCodeEditor::findText(const QString &query, bool backward, bool case
     return false;
 }
 
-int MarkdownCodeEditor::replaceCurrent(const QString &query, const QString &replacement, bool caseSensitive) {
+QPair<int, int> MarkdownCodeEditor::matchCountInfo(
+    const QString &query,
+    bool caseSensitive,
+    bool wholeWord,
+    bool useRegex
+) const {
+    if (query.isEmpty()) return {0, 0};
+    const QString raw = toPlainText();
+    const int selStart = textCursor().selectionStart();
+    const int selEnd = textCursor().selectionEnd();
+    int total = 0;
+    int currentIdx = 0;
+
+    if (useRegex || wholeWord || queryHasInlineSyntax(query)) {
+        QRegularExpression::PatternOptions opts = QRegularExpression::UseUnicodePropertiesOption;
+        if (!caseSensitive) opts |= QRegularExpression::CaseInsensitiveOption;
+        QString pat = useRegex ? query : QRegularExpression::escape(query);
+        if (wholeWord) pat = QStringLiteral("\\b(?:") + pat + QStringLiteral(")\\b");
+        const QRegularExpression re(pat, opts);
+        if (!re.isValid()) return {0, 0};
+        auto it = re.globalMatch(raw);
+        while (it.hasNext() && total < 5000) {
+            const auto m = it.next();
+            if (m.capturedLength() == 0) continue;
+            ++total;
+            if (currentIdx == 0 && m.capturedStart() == selStart && m.capturedEnd() == selEnd) {
+                currentIdx = total;
+            }
+        }
+        return {currentIdx, total};
+    }
+
+    const PlainTextMap map = buildPlainTextMap(raw);
+    const QString plainQuery = buildPlainTextMap(query).plain;
+    if (plainQuery.isEmpty()) return {0, 0};
+    const Qt::CaseSensitivity cs = caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
+    int pos = 0;
+    while (total < 5000) {
+        const int hit = map.plain.indexOf(plainQuery, pos, cs);
+        if (hit < 0) break;
+        const int hitEnd = hit + plainQuery.size();
+        int dStart = map.origStart.at(hit);
+        int dEnd = map.origStart.at(hitEnd - 1) + 1;
+        expandSpanToOpeningDelimiter(raw, &dStart, &dEnd);
+        ++total;
+        if (currentIdx == 0 && selStart <= dEnd && selEnd >= dStart && selStart < selEnd) {
+            currentIdx = total;
+        }
+        pos = hit + qMax(1, plainQuery.size());
+    }
+    return {currentIdx, total};
+}
+
+int MarkdownCodeEditor::replaceCurrent(
+    const QString &query,
+    const QString &replacement,
+    bool caseSensitive,
+    bool wholeWord,
+    bool useRegex
+) {
     if (query.isEmpty()) return 0;
     QTextCursor c = textCursor();
-    const Qt::CaseSensitivity cs = caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
-    if (c.hasSelection() && c.selectedText().compare(query, cs) == 0) {
-        c.insertText(replacement);
-        findText(query, false, caseSensitive);
-        return 1;
+    if (c.hasSelection()) {
+        const QString sel = c.selectedText();
+        bool matchesSel = false;
+        if (useRegex) {
+            QRegularExpression::PatternOptions opts = QRegularExpression::UseUnicodePropertiesOption;
+            if (!caseSensitive) opts |= QRegularExpression::CaseInsensitiveOption;
+            const QRegularExpression re(QStringLiteral("^(?:") + query + QStringLiteral(")$"), opts);
+            matchesSel = re.isValid() && re.match(sel).hasMatch();
+        } else {
+            const Qt::CaseSensitivity cs = caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
+            matchesSel = (sel.compare(query, cs) == 0)
+                      || (buildPlainTextMap(sel).plain.compare(buildPlainTextMap(query).plain, cs) == 0);
+        }
+        if (matchesSel) {
+            c.insertText(replacement);
+            findText(query, false, caseSensitive, wholeWord, useRegex);
+            return 1;
+        }
     }
-    if (findText(query, false, caseSensitive)) {
+    if (findText(query, false, caseSensitive, wholeWord, useRegex)) {
         textCursor().insertText(replacement);
         return 1;
     }
     return 0;
 }
 
-int MarkdownCodeEditor::replaceAll(const QString &query, const QString &replacement, bool caseSensitive) {
+int MarkdownCodeEditor::replaceAll(
+    const QString &query,
+    const QString &replacement,
+    bool caseSensitive,
+    bool wholeWord,
+    bool useRegex
+) {
     if (query.isEmpty()) return 0;
     const QString oldText = toPlainText();
-    const Qt::CaseSensitivity cs = caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
     int count = 0;
-    int idx = 0;
-    while ((idx = oldText.indexOf(query, idx, cs)) >= 0) {
-        ++count;
-        idx += query.length();
-    }
-    if (count == 0) return 0;
+    QString updated;
 
-    QString updated = oldText;
-    updated.replace(query, replacement, cs);
+    if (useRegex || wholeWord) {
+        QRegularExpression::PatternOptions opts = QRegularExpression::UseUnicodePropertiesOption;
+        if (!caseSensitive) opts |= QRegularExpression::CaseInsensitiveOption;
+        QString pat = useRegex ? query : QRegularExpression::escape(query);
+        if (wholeWord) pat = QStringLiteral("\\b(?:") + pat + QStringLiteral(")\\b");
+        const QRegularExpression re(pat, opts);
+        if (!re.isValid()) return 0;
+        auto it = re.globalMatch(oldText);
+        while (it.hasNext()) {
+            const auto m = it.next();
+            if (m.capturedLength() > 0) ++count;
+        }
+        if (count == 0) return 0;
+        updated = oldText;
+        updated.replace(re, replacement);
+    } else {
+        const Qt::CaseSensitivity cs = caseSensitive ? Qt::CaseSensitive : Qt::CaseInsensitive;
+        int idx = 0;
+        while ((idx = oldText.indexOf(query, idx, cs)) >= 0) {
+            ++count;
+            idx += query.length();
+        }
+        if (count == 0) return 0;
+        updated = oldText;
+        updated.replace(query, replacement, cs);
+    }
+
     QTextCursor c = textCursor();
     c.beginEditBlock();
     c.select(QTextCursor::Document);
@@ -1311,9 +1522,47 @@ int MarkdownCodeEditor::replaceAll(const QString &query, const QString &replacem
 }
 
 void MarkdownCodeEditor::keyPressEvent(QKeyEvent *event) {
-    // Smart list continuation on Enter
+    // [[ Wikilink autocomplete popup navigation
+    if (m_wikilinkPopup && m_wikilinkPopup->isVisible()) {
+        if (event->key() == Qt::Key_Escape) {
+            hideWikilinkPopup();
+            return;
+        }
+        if (event->key() == Qt::Key_Down) {
+            const int cnt = m_wikilinkList->count();
+            if (cnt > 0) m_wikilinkList->setCurrentRow((m_wikilinkList->currentRow() + 1) % cnt);
+            return;
+        }
+        if (event->key() == Qt::Key_Up) {
+            const int cnt = m_wikilinkList->count();
+            if (cnt > 0) m_wikilinkList->setCurrentRow((m_wikilinkList->currentRow() - 1 + cnt) % cnt);
+            return;
+        }
+        if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter || event->key() == Qt::Key_Tab) {
+            if (m_wikilinkList->currentItem()) {
+                applyWikilinkSelection();
+                return;
+            }
+            hideWikilinkPopup();
+        }
+    }
+
+    // Ctrl+Shift+[ / Ctrl+Shift+]: Fold current heading/fence or unfold all
+    if ((event->modifiers() & (Qt::ControlModifier | Qt::ShiftModifier)) == (Qt::ControlModifier | Qt::ShiftModifier)) {
+        if (event->key() == Qt::Key_BracketLeft || event->key() == Qt::Key_BraceLeft) {
+            toggleFoldAtCurrentBlock();
+            return;
+        }
+        if (event->key() == Qt::Key_BracketRight || event->key() == Qt::Key_BraceRight) {
+            unfoldAll();
+            return;
+        }
+    }
+
+    // Smart list continuation & Auto-Indent on Enter
     if ((event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) && event->modifiers() == Qt::NoModifier) {
-        const QString line = textCursor().block().text();
+        const QTextCursor curBefore = textCursor();
+        const QString line = curBefore.block().text();
         static const QRegularExpression taskRe(QStringLiteral("^(\\s*[-*+]\\s+)\\[[ xX]\\]\\s+(.*)$"));
         static const QRegularExpression bulletRe(QStringLiteral("^(\\s*[-*+]\\s+)(.*)$"));
         static const QRegularExpression orderedRe(QStringLiteral("^(\\s*)(\\d+)(\\.\\s+)(.*)$"));
@@ -1353,6 +1602,18 @@ void MarkdownCodeEditor::keyPressEvent(QKeyEvent *event) {
             }
             return;
         }
+        // Generic Auto-Indent: inherit leading spaces/tabs of the current line (up to cursor column)
+        const int col = curBefore.positionInBlock();
+        int wsLen = 0;
+        while (wsLen < line.size() && wsLen < col && (line.at(wsLen) == QLatin1Char(' ') || line.at(wsLen) == QLatin1Char('\t'))) {
+            ++wsLen;
+        }
+        if (wsLen > 0) {
+            const QString indent = line.left(wsLen);
+            QTextEdit::keyPressEvent(event);
+            textCursor().insertText(indent);
+            return;
+        }
     }
 
     // Ctrl+Shift+V: Paste as plain text
@@ -1367,12 +1628,18 @@ void MarkdownCodeEditor::keyPressEvent(QKeyEvent *event) {
         return;
     }
 
-    // Tab / Shift+Tab indentation
+    // Tab / Shift+Tab: GFM table cell navigation first, otherwise indentation
     if (event->key() == Qt::Key_Backtab || (event->key() == Qt::Key_Tab && (event->modifiers() & Qt::ShiftModifier))) {
+        if (!textCursor().hasSelection() && navigateTableCell(true)) {
+            return;
+        }
         indentSelectedLines(true);
         return;
     }
     if (event->key() == Qt::Key_Tab && event->modifiers() == Qt::NoModifier) {
+        if (!textCursor().hasSelection() && navigateTableCell(false)) {
+            return;
+        }
         if (textCursor().hasSelection() && textCursor().selectedText().contains(QChar(0x2029))) {
             indentSelectedLines(false);
         } else {
@@ -1381,10 +1648,15 @@ void MarkdownCodeEditor::keyPressEvent(QKeyEvent *event) {
         return;
     }
 
-    // Auto-pair brackets & quotes when enabled
+    // Auto-pair brackets & quotes + Markdown selection quick-wrap (`*`, `~`, `=`)
     if (m_autoMatchingBraces && event->text().size() == 1 &&
         !(event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier))) {
         const QChar ch = event->text().at(0);
+        if (textCursor().hasSelection() &&
+            (ch == QLatin1Char('*') || ch == QLatin1Char('~') || ch == QLatin1Char('='))) {
+            wrapSelection(QString(ch), QString(ch));
+            return;
+        }
         QChar closeCh;
         if (ch == QLatin1Char('(')) closeCh = QLatin1Char(')');
         else if (ch == QLatin1Char('[')) closeCh = QLatin1Char(']');
@@ -1414,6 +1686,9 @@ void MarkdownCodeEditor::keyPressEvent(QKeyEvent *event) {
             c.movePosition(QTextCursor::Left);
             c.endEditBlock();
             setTextCursor(c);
+            if (ch == QLatin1Char('[')) {
+                updateWikilinkPopup();
+            }
             return;
         }
         // Skip over closing ), ], } when already immediately to the right
@@ -1430,6 +1705,11 @@ void MarkdownCodeEditor::keyPressEvent(QKeyEvent *event) {
     }
 
     QTextEdit::keyPressEvent(event);
+    if (!isReadOnly()) {
+        if (event->text() == QStringLiteral("[") || (m_wikilinkPopup && m_wikilinkPopup->isVisible())) {
+            updateWikilinkPopup();
+        }
+    }
 }
 
 void MarkdownCodeEditor::insertFromMimeData(const QMimeData *source) {
@@ -1479,4 +1759,474 @@ void MarkdownCodeEditor::dropEvent(QDropEvent *event) {
         }
     }
     QTextEdit::dropEvent(event);
+}
+
+// =========================================================================
+// [[ Wikilink Autocomplete Popup
+// =========================================================================
+
+bool MarkdownCodeEditor::isWikilinkPopupVisible() const {
+    return m_wikilinkPopup && m_wikilinkPopup->isVisible();
+}
+
+void MarkdownCodeEditor::buildWikilinkPopup() {
+    if (m_wikilinkPopup) return;
+    m_wikilinkPopup = new QFrame(this, Qt::ToolTip | Qt::FramelessWindowHint);
+    m_wikilinkPopup->setFocusPolicy(Qt::NoFocus);
+    auto *lay = new QVBoxLayout(m_wikilinkPopup);
+    lay->setContentsMargins(4, 4, 4, 4);
+    m_wikilinkList = new QListWidget(m_wikilinkPopup);
+    m_wikilinkList->setFocusPolicy(Qt::NoFocus);
+    m_wikilinkList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_wikilinkList->setMinimumWidth(280);
+    m_wikilinkList->setMaximumWidth(440);
+    m_wikilinkList->setMaximumHeight(240);
+    lay->addWidget(m_wikilinkList);
+    connect(m_wikilinkList, &QListWidget::itemClicked, this, [this](QListWidgetItem *) {
+        applyWikilinkSelection();
+    });
+    setTheme(m_palette);
+}
+
+void MarkdownCodeEditor::hideWikilinkPopup() {
+    m_wikilinkStartPos = -1;
+    if (m_wikilinkPopup) {
+        m_wikilinkPopup->hide();
+    }
+}
+
+void MarkdownCodeEditor::updateWikilinkPopup() {
+    if (!m_client || !m_client->isOpen()) {
+        hideWikilinkPopup();
+        return;
+    }
+    const QTextCursor cur = textCursor();
+    if (cur.hasSelection()) {
+        hideWikilinkPopup();
+        return;
+    }
+    const QTextBlock blk = cur.block();
+    const QString line = blk.text();
+    const int col = cur.positionInBlock();
+    const int openIdx = line.lastIndexOf(QStringLiteral("[["), col - 1);
+    if (openIdx < 0) {
+        hideWikilinkPopup();
+        return;
+    }
+    const QString query = line.mid(openIdx + 2, col - (openIdx + 2));
+    if (query.contains(QLatin1Char(']')) || query.contains(QLatin1Char('\n'))) {
+        hideWikilinkPopup();
+        return;
+    }
+    m_wikilinkStartPos = blk.position() + openIdx;
+
+    QJsonArray items;
+    if (query.trimmed().isEmpty()) {
+        const JotResult r = m_client->call(QStringLiteral("list_notes"), {
+            {QStringLiteral("limit"), 15},
+            {QStringLiteral("offset"), 0},
+        });
+        if (r.ok) items = r.value.toArray();
+    } else {
+        const JotResult r = m_client->call(QStringLiteral("search"), {
+            {QStringLiteral("query"), query.trimmed()},
+            {QStringLiteral("limit"), 15},
+        });
+        if (r.ok) items = r.value.toArray();
+    }
+    if (items.isEmpty()) {
+        hideWikilinkPopup();
+        return;
+    }
+
+    buildWikilinkPopup();
+    m_wikilinkList->clear();
+    for (const QJsonValue &v : items) {
+        const QJsonObject o = v.toObject();
+        const QString id = o.value(QStringLiteral("id")).toString();
+        QString title = o.value(QStringLiteral("title")).toString().trimmed();
+        if (title.isEmpty()) title = L("无标题", "Untitled");
+        auto *it = new QListWidgetItem(title, m_wikilinkList);
+        it->setData(Qt::UserRole, id);
+        it->setData(Qt::UserRole + 1, title);
+    }
+    m_wikilinkList->setCurrentRow(0);
+    const int rowH = 30;
+    const int h = qMin(240, qMax(42, m_wikilinkList->count() * rowH + 10));
+    m_wikilinkPopup->resize(320, h);
+    const QRect cr = cursorRect();
+    const QPoint gp = viewport()->mapToGlobal(QPoint(cr.left(), cr.bottom() + 4));
+    m_wikilinkPopup->move(gp);
+    m_wikilinkPopup->show();
+}
+
+void MarkdownCodeEditor::applyWikilinkSelection() {
+    if (!m_wikilinkList || !m_wikilinkList->currentItem() || m_wikilinkStartPos < 0) {
+        hideWikilinkPopup();
+        return;
+    }
+    const QString id = m_wikilinkList->currentItem()->data(Qt::UserRole).toString();
+    const QString title = m_wikilinkList->currentItem()->data(Qt::UserRole + 1).toString();
+    QTextCursor c = textCursor();
+    int endPos = c.position();
+    // Consume auto-paired trailing `]` or `]]` immediately after cursor
+    const QTextBlock blk = c.block();
+    const int col = c.positionInBlock();
+    const QString line = blk.text();
+    if (col + 2 <= line.length() && line.mid(col, 2) == QStringLiteral("]]")) {
+        endPos += 2;
+    } else if (col + 1 <= line.length() && line.at(col) == QLatin1Char(']')) {
+        endPos += 1;
+    }
+    c.beginEditBlock();
+    c.setPosition(m_wikilinkStartPos);
+    c.setPosition(endPos, QTextCursor::KeepAnchor);
+    c.insertText(QStringLiteral("[%1](:/%2)").arg(title, id));
+    c.endEditBlock();
+    setTextCursor(c);
+    hideWikilinkPopup();
+    setFocus();
+}
+
+// =========================================================================
+// Heading & Fenced Code Block Section Folding
+// =========================================================================
+
+void MarkdownCodeEditor::toggleFoldAtCurrentBlock() {
+    const QTextBlock cur = textCursor().block();
+    if (!cur.isValid()) return;
+    const int hdrNum = cur.blockNumber();
+
+    // Unfold if this block is already folded
+    if (m_foldedSections.contains(hdrNum)) {
+        const int hiddenCount = m_foldedSections.take(hdrNum);
+        QTextBlock b = cur.next();
+        for (int i = 0; i < hiddenCount && b.isValid(); ++i, b = b.next()) {
+            b.setVisible(true);
+        }
+        document()->markContentsDirty(cur.position(), document()->characterCount() - cur.position());
+        viewport()->update();
+        if (m_lineGutter && m_lineGutter->isVisible()) m_lineGutter->update();
+        return;
+    }
+
+    const QString line = cur.text().trimmed();
+    static const QRegularExpression hRe(QStringLiteral("^(#{1,6})\\s+"));
+    const auto hm = hRe.match(line);
+    int hideCount = 0;
+
+    if (hm.hasMatch()) {
+        const int level = static_cast<int>(hm.captured(1).length());
+        bool inFence = false;
+        for (QTextBlock b = cur.next(); b.isValid(); b = b.next()) {
+            const QString t = b.text().trimmed();
+            if (t.startsWith(QStringLiteral("```"))) {
+                inFence = !inFence;
+            } else if (!inFence) {
+                const auto nextH = hRe.match(t);
+                if (nextH.hasMatch() && static_cast<int>(nextH.captured(1).length()) <= level) {
+                    break;
+                }
+            }
+            ++hideCount;
+        }
+    } else if (line.startsWith(QStringLiteral("```"))) {
+        for (QTextBlock b = cur.next(); b.isValid(); b = b.next()) {
+            ++hideCount;
+            if (b.text().trimmed().startsWith(QStringLiteral("```"))) {
+                break;
+            }
+        }
+    } else {
+        return;
+    }
+
+    if (hideCount <= 0) return;
+    QTextBlock b = cur.next();
+    for (int i = 0; i < hideCount && b.isValid(); ++i, b = b.next()) {
+        b.setVisible(false);
+        // Remove nested folds inside newly folded range
+        m_foldedSections.remove(b.blockNumber());
+    }
+    m_foldedSections.insert(hdrNum, hideCount);
+    document()->markContentsDirty(cur.position(), document()->characterCount() - cur.position());
+    viewport()->update();
+    if (m_lineGutter && m_lineGutter->isVisible()) m_lineGutter->update();
+}
+
+void MarkdownCodeEditor::unfoldAll() {
+    if (m_foldedSections.isEmpty()) return;
+    m_foldedSections.clear();
+    for (QTextBlock b = document()->begin(); b.isValid(); b = b.next()) {
+        if (!b.isVisible()) b.setVisible(true);
+    }
+    document()->markContentsDirty(0, document()->characterCount());
+    viewport()->update();
+    if (m_lineGutter && m_lineGutter->isVisible()) m_lineGutter->update();
+}
+
+// =========================================================================
+// GFM Markdown Table Editing Helpers
+// =========================================================================
+
+namespace {
+bool isTableLine(const QString &line) {
+    const QString t = line.trimmed();
+    return t.contains(QLatin1Char('|')) && t.count(QLatin1Char('|')) >= 2;
+}
+
+bool isTableSeparatorLine(const QString &line) {
+    const QString t = line.trimmed();
+    if (!t.contains(QLatin1Char('-')) || !t.contains(QLatin1Char('|'))) return false;
+    static const QRegularExpression sepRe(QStringLiteral("^\\|?(\\s*:?-+:?\\s*\\|)+\\s*:?-+:?\\s*\\|?$"));
+    return sepRe.match(t).hasMatch();
+}
+
+QStringList splitTableCells(const QString &line) {
+    QString t = line.trimmed();
+    if (t.startsWith(QLatin1Char('|'))) t.remove(0, 1);
+    if (t.endsWith(QLatin1Char('|'))) t.chop(1);
+    QStringList parts = t.split(QLatin1Char('|'));
+    for (QString &p : parts) p = p.trimmed();
+    return parts;
+}
+
+int displayCellWidth(const QString &s) {
+    int w = 0;
+    for (const QChar c : s) {
+        w += (c.unicode() > 0x2E7F) ? 2 : 1;
+    }
+    return w;
+}
+} // namespace
+
+bool MarkdownCodeEditor::findTableBounds(int *startBlock, int *endBlock) const {
+    const QTextBlock cur = textCursor().block();
+    if (!cur.isValid() || !isTableLine(cur.text())) return false;
+    int s = cur.blockNumber();
+    int e = s;
+    for (QTextBlock b = cur.previous(); b.isValid() && isTableLine(b.text()); b = b.previous()) {
+        s = b.blockNumber();
+    }
+    for (QTextBlock b = cur.next(); b.isValid() && isTableLine(b.text()); b = b.next()) {
+        e = b.blockNumber();
+    }
+    if (e - s < 1) return false;
+    // Must contain a separator row on the 2nd line
+    const QTextBlock sep = document()->findBlockByNumber(s + 1);
+    if (!sep.isValid() || !isTableSeparatorLine(sep.text())) return false;
+    if (startBlock) *startBlock = s;
+    if (endBlock) *endBlock = e;
+    return true;
+}
+
+bool MarkdownCodeEditor::navigateTableCell(bool backward) {
+    int s = -1, e = -1;
+    if (!findTableBounds(&s, &e)) return false;
+    QTextCursor cur = textCursor();
+    const QTextBlock blk = cur.block();
+    const QString line = blk.text();
+    const int col = cur.positionInBlock();
+
+    QVector<int> pipes;
+    for (int i = 0; i < line.length(); ++i) {
+        if (line.at(i) == QLatin1Char('|')) pipes.append(i);
+    }
+    if (pipes.size() < 2) return false;
+
+    int curCell = 0;
+    for (int i = 0; i + 1 < pipes.size(); ++i) {
+        if (col >= pipes[i] && col <= pipes[i + 1]) {
+            curCell = i;
+            break;
+        }
+    }
+
+    int targetBlockNum = blk.blockNumber();
+    int targetCell = backward ? (curCell - 1) : (curCell + 1);
+    const int cellCount = static_cast<int>(pipes.size()) - 1;
+
+    if (targetCell >= cellCount) {
+        targetCell = 0;
+        ++targetBlockNum;
+        if (targetBlockNum == s + 1) ++targetBlockNum; // skip separator row
+        if (targetBlockNum > e) {
+            // Auto-append a new row at bottom of table
+            insertTableRowBelow();
+            return true;
+        }
+    } else if (targetCell < 0) {
+        --targetBlockNum;
+        if (targetBlockNum == s + 1) --targetBlockNum; // skip separator row
+        if (targetBlockNum < s) return true;
+        targetCell = cellCount - 1;
+    }
+
+    const QTextBlock tb = document()->findBlockByNumber(targetBlockNum);
+    if (!tb.isValid()) return false;
+    const QString tLine = tb.text();
+    QVector<int> tPipes;
+    for (int i = 0; i < tLine.length(); ++i) {
+        if (tLine.at(i) == QLatin1Char('|')) tPipes.append(i);
+    }
+    if (tPipes.size() < 2) return false;
+    const int idx = qBound(0, targetCell, static_cast<int>(tPipes.size()) - 2);
+    int cStart = tPipes[idx] + 1;
+    int cEnd = tPipes[idx + 1];
+    while (cStart < cEnd && tLine.at(cStart) == QLatin1Char(' ')) ++cStart;
+    while (cEnd > cStart && tLine.at(cEnd - 1) == QLatin1Char(' ')) --cEnd;
+    QTextCursor nc(tb);
+    nc.setPosition(tb.position() + cStart);
+    if (cEnd > cStart) nc.setPosition(tb.position() + cEnd, QTextCursor::KeepAnchor);
+    setTextCursor(nc);
+    return true;
+}
+
+bool MarkdownCodeEditor::formatTableAtCursor() {
+    int s = -1, e = -1;
+    if (!findTableBounds(&s, &e)) return false;
+
+    QList<QStringList> rows;
+    int maxCols = 0;
+    for (int bn = s; bn <= e; ++bn) {
+        const QStringList cells = splitTableCells(document()->findBlockByNumber(bn).text());
+        maxCols = qMax(maxCols, static_cast<int>(cells.size()));
+        rows.append(cells);
+    }
+    if (maxCols == 0) return false;
+
+    QVector<int> colWidths(maxCols, 3);
+    for (int r = 0; r < rows.size(); ++r) {
+        if (r == 1) continue; // separator
+        for (int c = 0; c < rows[r].size(); ++c) {
+            colWidths[c] = qMax(colWidths[c], displayCellWidth(rows[r][c]));
+        }
+    }
+
+    QStringList formatted;
+    for (int r = 0; r < rows.size(); ++r) {
+        QString line = QStringLiteral("|");
+        for (int c = 0; c < maxCols; ++c) {
+            const QString cell = (c < rows[r].size()) ? rows[r][c] : QString();
+            if (r == 1) {
+                const bool leftAlign = cell.startsWith(QLatin1Char(':'));
+                const bool rightAlign = cell.endsWith(QLatin1Char(':'));
+                int dashes = qMax(3, colWidths[c] - (leftAlign ? 1 : 0) - (rightAlign ? 1 : 0));
+                QString sep = (leftAlign ? QStringLiteral(":") : QString())
+                            + QString(dashes, QLatin1Char('-'))
+                            + (rightAlign ? QStringLiteral(":") : QString());
+                line += QStringLiteral(" ") + sep + QStringLiteral(" |");
+            } else {
+                const int pad = qMax(0, colWidths[c] - displayCellWidth(cell));
+                line += QStringLiteral(" ") + cell + QString(pad, QLatin1Char(' ')) + QStringLiteral(" |");
+            }
+        }
+        formatted.append(line);
+    }
+
+    const QTextBlock sb = document()->findBlockByNumber(s);
+    const QTextBlock eb = document()->findBlockByNumber(e);
+    QTextCursor cur(document());
+    cur.beginEditBlock();
+    cur.setPosition(sb.position());
+    cur.setPosition(eb.position() + eb.text().length(), QTextCursor::KeepAnchor);
+    cur.insertText(formatted.join(QLatin1Char('\n')));
+    cur.endEditBlock();
+    return true;
+}
+
+bool MarkdownCodeEditor::insertTableRowBelow() {
+    int s = -1, e = -1;
+    if (!findTableBounds(&s, &e)) return false;
+    const int cols = qMax(1, static_cast<int>(splitTableCells(document()->findBlockByNumber(s).text()).size()));
+    QString row = QStringLiteral("|");
+    for (int i = 0; i < cols; ++i) row += QStringLiteral("  |");
+
+    QTextBlock target = textCursor().block();
+    if (target.blockNumber() == s) target = document()->findBlockByNumber(s + 1);
+    QTextCursor c(target);
+    c.beginEditBlock();
+    c.movePosition(QTextCursor::EndOfBlock);
+    c.insertText(QLatin1Char('\n') + row);
+    c.endEditBlock();
+    // Place cursor inside first cell of new row
+    QTextBlock newRow = target.next();
+    if (newRow.isValid()) {
+        QTextCursor nc(newRow);
+        nc.setPosition(newRow.position() + qMin(2, newRow.text().length()));
+        setTextCursor(nc);
+    }
+    return true;
+}
+
+bool MarkdownCodeEditor::insertTableColumnRight() {
+    int s = -1, e = -1;
+    if (!findTableBounds(&s, &e)) return false;
+    const QTextBlock curBlk = textCursor().block();
+    const int colPos = textCursor().positionInBlock();
+    int insertAfter = 0;
+    const QString curLine = curBlk.text();
+    for (int i = 0; i < colPos && i < curLine.length(); ++i) {
+        if (curLine.at(i) == QLatin1Char('|')) ++insertAfter;
+    }
+    insertAfter = qMax(0, insertAfter - 1);
+
+    QStringList rebuilt;
+    for (int bn = s; bn <= e; ++bn) {
+        QStringList cells = splitTableCells(document()->findBlockByNumber(bn).text());
+        const int idx = qBound(0, insertAfter + 1, static_cast<int>(cells.size()));
+        cells.insert(idx, (bn == s + 1) ? QStringLiteral("---") : QString());
+        rebuilt.append(QStringLiteral("| ") + cells.join(QStringLiteral(" | ")) + QStringLiteral(" |"));
+    }
+    const QTextBlock sb = document()->findBlockByNumber(s);
+    const QTextBlock eb = document()->findBlockByNumber(e);
+    QTextCursor c(document());
+    c.beginEditBlock();
+    c.setPosition(sb.position());
+    c.setPosition(eb.position() + eb.text().length(), QTextCursor::KeepAnchor);
+    c.insertText(rebuilt.join(QLatin1Char('\n')));
+    c.endEditBlock();
+    formatTableAtCursor();
+    return true;
+}
+
+bool MarkdownCodeEditor::deleteTableRow() {
+    int s = -1, e = -1;
+    if (!findTableBounds(&s, &e)) return false;
+    const int bn = textCursor().blockNumber();
+    if (bn <= s + 1 || e - s < 2) return false; // protect header & separator
+    deleteCurrentLine();
+    return true;
+}
+
+bool MarkdownCodeEditor::deleteTableColumn() {
+    int s = -1, e = -1;
+    if (!findTableBounds(&s, &e)) return false;
+    const QString curLine = textCursor().block().text();
+    const int colPos = textCursor().positionInBlock();
+    int colIdx = 0;
+    for (int i = 0; i < colPos && i < curLine.length(); ++i) {
+        if (curLine.at(i) == QLatin1Char('|')) ++colIdx;
+    }
+    colIdx = qMax(0, colIdx - 1);
+
+    const int totalCols = static_cast<int>(splitTableCells(document()->findBlockByNumber(s).text()).size());
+    if (totalCols <= 1) return false;
+
+    QStringList rebuilt;
+    for (int bn = s; bn <= e; ++bn) {
+        QStringList cells = splitTableCells(document()->findBlockByNumber(bn).text());
+        if (colIdx < cells.size()) cells.removeAt(colIdx);
+        rebuilt.append(QStringLiteral("| ") + cells.join(QStringLiteral(" | ")) + QStringLiteral(" |"));
+    }
+    const QTextBlock sb = document()->findBlockByNumber(s);
+    const QTextBlock eb = document()->findBlockByNumber(e);
+    QTextCursor c(document());
+    c.beginEditBlock();
+    c.setPosition(sb.position());
+    c.setPosition(eb.position() + eb.text().length(), QTextCursor::KeepAnchor);
+    c.insertText(rebuilt.join(QLatin1Char('\n')));
+    c.endEditBlock();
+    formatTableAtCursor();
+    return true;
 }

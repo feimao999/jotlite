@@ -56,11 +56,12 @@ GotoAnythingDialog::GotoAnythingDialog(
     setModal(true);
     resize(560, 400);
 
-    // Pre-fetch recent note titles once for instant zero-latency title fuzzy matching
+    // Pre-fetch recent 150 note titles for zero-latency empty-query display;
+    // any typed query uses full SQLite FTS5 search with no 1500-note cap!
     if (m_client && m_client->isOpen()) {
         const JotResult r = m_client->call(QStringLiteral("list_notes"), {
             {QStringLiteral("sort"), QStringLiteral("updated_desc")},
-            {QStringLiteral("limit"), 1500},
+            {QStringLiteral("limit"), 150},
         });
         if (r.ok) {
             m_allNotes = r.value.toArray();
@@ -191,8 +192,11 @@ void GotoAnythingDialog::refreshResults() {
             addItem(Note, id, title, disp, isTodo ? QStringLiteral("todo-list") : QStringLiteral("all-notes"));
             if (++added >= 50) break;
         }
-        if (!q.isEmpty() && added < 50 && m_client && m_client->isOpen()) {
-            const JotResult sr = m_client->call(QStringLiteral("search"), {{QStringLiteral("query"), raw}});
+        if (!q.isEmpty() && added < 80 && m_client && m_client->isOpen()) {
+            const JotResult sr = m_client->call(QStringLiteral("search"), {
+                {QStringLiteral("query"), raw},
+                {QStringLiteral("limit"), 80},
+            });
             if (sr.ok) {
                 for (const QJsonValue &v : sr.value.toArray()) {
                     const QJsonObject o = v.toObject();

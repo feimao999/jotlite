@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS notes (
     altitude             REAL,
     markup_language      INTEGER NOT NULL DEFAULT 1,
     sort_order           REAL NOT NULL DEFAULT 0.0,
+    is_pinned            INTEGER NOT NULL DEFAULT 0,
     encryption_applied   INTEGER NOT NULL DEFAULT 0,
     deleted_time         INTEGER
 );

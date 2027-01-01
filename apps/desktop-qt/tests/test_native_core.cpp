@@ -26,6 +26,7 @@
 #include "widgets/MarkdownHighlighter.h"
 #include "widgets/MarkdownPreview.h"
 #include "widgets/NoteListWidget.h"
+#include "widgets/OutlineBacklinksPanel.h"
 #include "widgets/SidebarWidget.h"
 #include "widgets/TagStatusBar.h"
 #include "widgets/WysiwygEditor.h"
@@ -210,7 +211,7 @@ private slots:
         mdDoc.setDefaultFont(ThemeManager::editorFont(QString(), 15));
         MarkdownHighlighter hl(&mdDoc);
         hl.setTheme(ThemeManager::paletteFor(QStringLiteral("light")));
-        mdDoc.setPlainText(QStringLiteral("execution record做了什么\n\n| 母の日 | **は**はのひ |"));
+        mdDoc.setPlainText(QStringLiteral("sample prose text\n\n| 词语 | **あ**いうえ |"));
         hl.rehighlight();
         const QTextBlock proseBlock = mdDoc.findBlockByNumber(0);
         const QTextBlock tableBlock = mdDoc.findBlockByNumber(2);
@@ -1046,17 +1047,195 @@ private slots:
         QVERIFY(nextBtn && !nextBtn->icon().isNull());
         QVERIFY(closeBtn && !closeBtn->icon().isNull());
 
-        // 5. Format-agnostic in-note find & highlight across inline Markdown markers
+        // 5. Format-agnostic in-note find & highlight across inline Markdown markers + wholeWord + regex + matchCount
         MarkdownCodeEditor fmtEd;
-        fmtEd.setMarkdownQuietly(QStringLiteral("| 词 | 读音 |\n| --- | --- |\n| 样本 | **あ**いうえ |\n| 二 | <u>かき</u>くけこ |"));
+        fmtEd.setMarkdownQuietly(QStringLiteral("| 词 | 读音 |\n| --- | --- |\n| 样本 | **あ**いうえ |\n| 二 | <u>かき</u>くけこ |\nfoo foobar foo"));
         QVERIFY(fmtEd.findText(QStringLiteral("あいうえ"), false, false));
         QCOMPARE(fmtEd.textCursor().selectedText(), QStringLiteral("**あ**いうえ"));
         QVERIFY(fmtEd.findText(QStringLiteral("かきくけこ"), false, false));
         QVERIFY(fmtEd.textCursor().selectedText().contains(QStringLiteral("くけこ")));
+        const auto wholeCnt = fmtEd.matchCountInfo(QStringLiteral("foo"), false, true, false);
+        QCOMPARE(wholeCnt.second, 2); // matches "foo" twice, skips "foobar"
+        const auto rxCnt = fmtEd.matchCountInfo(QStringLiteral("foo\\w*"), false, false, true);
+        QCOMPARE(rxCnt.second, 3);
         fmtEd.setSearchHighlightTerms({QStringLiteral("あいうえ")}, true);
         QVERIFY(!fmtEd.extraSelections().isEmpty());
 
+        // 6. Auto-Indent on Enter & Selection Quick-Wrap (`*`)
+        MarkdownCodeEditor indentEd;
+        indentEd.setMarkdownQuietly(QStringLiteral("    indented line"));
+        QTextCursor ic = indentEd.textCursor();
+        ic.movePosition(QTextCursor::End);
+        indentEd.setTextCursor(ic);
+        QTest::keyClick(&indentEd, Qt::Key_Return);
+        QVERIFY(indentEd.toPlainText().endsWith(QStringLiteral("\n    ")));
+
+        indentEd.setMarkdownQuietly(QStringLiteral("hello"));
+        ic = indentEd.textCursor();
+        ic.select(QTextCursor::Document);
+        indentEd.setTextCursor(ic);
+        QTest::keyClicks(&indentEd, QStringLiteral("*"));
+        QCOMPARE(indentEd.toPlainText(), QStringLiteral("*hello*"));
+
+        // 7. Trash folder restore & synced templates via RPC
+        const QString tfId = client.call(QStringLiteral("create_folder"), {{QStringLiteral("title"), QStringLiteral("临时分类")}})
+                                   .value.toObject().value(QStringLiteral("id")).toString();
+        QVERIFY(!tfId.isEmpty());
+        QVERIFY(client.call(QStringLiteral("trash_folder"), {{QStringLiteral("id"), tfId}}).ok);
+        const QJsonArray trashedFolders = client.call(QStringLiteral("list_trashed_folders")).value.toArray();
+        QCOMPARE(trashedFolders.size(), 1);
+        QVERIFY(client.call(QStringLiteral("restore_folder"), {{QStringLiteral("id"), tfId}}).ok);
+        QVERIFY(client.call(QStringLiteral("list_trashed_folders")).value.toArray().isEmpty());
+
+        const JotResult tplSave = client.call(QStringLiteral("save_template"), {
+            {QStringLiteral("name"), QStringLiteral("会议纪要")},
+            {QStringLiteral("body"), QStringLiteral("## {{date}} 纪要\n")},
+            {QStringLiteral("synced"), true},
+        });
+        QVERIFY2(tplSave.ok, qPrintable(tplSave.error));
+        QVERIFY(tplSave.value.toObject().value(QStringLiteral("synced")).toBool());
+        const QJsonArray tpls = client.call(QStringLiteral("list_templates")).value.toArray();
+        bool foundSyncedTpl = false;
+        for (const QJsonValue &tv : tpls) {
+            if (tv.toObject().value(QStringLiteral("name")).toString() == QStringLiteral("会议纪要") &&
+                tv.toObject().value(QStringLiteral("synced")).toBool()) {
+                foundSyncedTpl = true;
+            }
+        }
+        QVERIFY(foundSyncedTpl);
+
         client.close();
+    }
+
+    void testP1P2SvgMathMermaidEditorAndSecurity() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+
+        JotClient client;
+        QString err;
+        QVERIFY2(client.open(dir.path(), &err), qPrintable(err));
+
+        // 1. Zero-WebView Native SVG LaTeX Math & Mermaid rendering in MarkdownPreview
+        const QString richMd = QStringLiteral(
+            "Inline $E=mc^2$ and block:\n\n"
+            "$$\n\\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}\n$$\n\n"
+            "```mermaid\nflowchart LR\n  Start[输入] --> End[输出]\n```\n"
+        );
+        const JotResult rMd = client.call(QStringLiteral("render_markdown_cmd"), {{QStringLiteral("markdown"), richMd}});
+        QVERIFY2(rMd.ok, qPrintable(rMd.error));
+        const QString rawHtml = rMd.value.toObject().value(QStringLiteral("html")).toString();
+
+        MarkdownPreview pv(&client);
+        pv.setThemeAndStyle(ThemeManager::paletteFor(QStringLiteral("light")), 15);
+        pv.setRenderedHtml(rawHtml, true);
+        const QString renderedOut = pv.toHtml();
+        QVERIFY2(renderedOut.contains(QStringLiteral("jotsvg://mermaid/")), qPrintable(renderedOut));
+        QVERIFY2(renderedOut.contains(QStringLiteral("jotsvg://math/")), qPrintable(renderedOut));
+
+        // 2. MarkdownCodeEditor GFM Table formatting & Heading section folding
+        MarkdownCodeEditor ed;
+        ed.setClient(&client);
+        ed.setMarkdownQuietly(QStringLiteral(
+            "# Sec 1\nline A\nline B\n# Sec 2\nline C\n\n"
+            "| A | B |\n| --- | --- |\n| 1 | 2222 |\n"
+        ));
+        QTextCursor c = ed.textCursor();
+        c.movePosition(QTextCursor::Start);
+        ed.setTextCursor(c);
+        ed.toggleFoldAtCurrentBlock();
+        QVERIFY(!ed.document()->findBlockByNumber(1).isVisible());
+        QVERIFY(!ed.document()->findBlockByNumber(2).isVisible());
+        QVERIFY(ed.document()->findBlockByNumber(3).isVisible());
+        ed.unfoldAll();
+        QVERIFY(ed.document()->findBlockByNumber(1).isVisible());
+
+        // Move cursor to table header block 6 and format + insert row
+        QTextBlock tblHdr = ed.document()->findBlockByNumber(6);
+        QVERIFY(tblHdr.isValid());
+        ed.setTextCursor(QTextCursor(tblHdr));
+        QVERIFY(ed.formatTableAtCursor());
+        QVERIFY(ed.toPlainText().contains(QStringLiteral("| 2222 |")));
+        QVERIFY(ed.insertTableRowBelow());
+        QVERIFY(ed.insertTableColumnRight());
+
+        // 3. Outgoing links, Backlinks excerpt, Merge notes, Remove tag batch, Due todos, Integrity & Diagnostics
+        const QString fid = client.call(QStringLiteral("list_folders")).value.toArray().first().toObject().value(QStringLiteral("id")).toString();
+        const QString nA = client.call(QStringLiteral("create_note"), {
+            {QStringLiteral("parent_id"), fid},
+            {QStringLiteral("title"), QStringLiteral("Alpha")},
+            {QStringLiteral("body"), QStringLiteral("Body A")},
+        }).value.toObject().value(QStringLiteral("id")).toString();
+        const QString nB = client.call(QStringLiteral("create_note"), {
+            {QStringLiteral("parent_id"), fid},
+            {QStringLiteral("title"), QStringLiteral("Beta")},
+            {QStringLiteral("body"), QStringLiteral("See [Alpha](:/") + nA + QStringLiteral(") and [Broken](:/0123456789abcdef0123456789abcdef)")},
+        }).value.toObject().value(QStringLiteral("id")).toString();
+
+        const QJsonArray outgoing = client.call(QStringLiteral("list_outgoing_links"), {{QStringLiteral("note_id"), nB}}).value.toArray();
+        QCOMPARE(outgoing.size(), 2);
+        OutlineBacklinksPanel panel;
+        panel.setOutgoingLinks(outgoing);
+        panel.setBacklinks(client.call(QStringLiteral("list_backlinks"), {{QStringLiteral("note_id"), nA}}).value.toArray());
+
+        QVERIFY(client.call(QStringLiteral("add_tag_to_note"), {{QStringLiteral("note_id"), nA}, {QStringLiteral("title"), QStringLiteral("batchtag")}}).ok);
+        QVERIFY(client.call(QStringLiteral("add_tag_to_note"), {{QStringLiteral("note_id"), nB}, {QStringLiteral("title"), QStringLiteral("batchtag")}}).ok);
+        const JotResult remTag = client.call(QStringLiteral("remove_tag_from_notes"), {
+            {QStringLiteral("ids"), QJsonArray{nA, nB}},
+            {QStringLiteral("title"), QStringLiteral("batchtag")},
+        });
+        QVERIFY(remTag.ok);
+        QCOMPARE(remTag.value.toInt(), 2);
+
+        const JotResult merged = client.call(QStringLiteral("merge_notes"), {
+            {QStringLiteral("ids"), QJsonArray{nA, nB}},
+            {QStringLiteral("title"), QStringLiteral("Merged AB")},
+        });
+        QVERIFY2(merged.ok, qPrintable(merged.error));
+        QVERIFY(merged.value.toObject().value(QStringLiteral("body")).toString().contains(QStringLiteral("Body A")));
+
+        const JotResult integ = client.call(QStringLiteral("run_integrity_check"));
+        QVERIFY2(integ.ok, qPrintable(integ.error));
+        QVERIFY(integ.value.toObject().value(QStringLiteral("sqlite_ok")).toBool());
+
+        const QString diagPath = dir.filePath(QStringLiteral("diag.txt"));
+        QVERIFY(client.call(QStringLiteral("export_diagnostic_bundle"), {{QStringLiteral("dest_file"), diagPath}}).ok);
+        QVERIFY(QFileInfo::exists(diagPath));
+
+        // 4. E2EE Recovery Key export & recover round-trip
+        QVERIFY(client.call(QStringLiteral("enable_e2ee"), {{QStringLiteral("passphrase"), QStringLiteral("old-pass-123")}}).ok);
+        const JotResult rkRes = client.call(QStringLiteral("export_e2ee_recovery_key"));
+        QVERIFY2(rkRes.ok, qPrintable(rkRes.error));
+        const QString rKey = rkRes.value.toString();
+        QVERIFY(rKey.length() >= 64);
+        QVERIFY(client.call(QStringLiteral("lock_e2ee")).ok);
+        const JotResult recRes = client.call(QStringLiteral("recover_e2ee_with_key"), {
+            {QStringLiteral("recovery_key"), rKey},
+            {QStringLiteral("new_passphrase"), QStringLiteral("new-pass-456")},
+        });
+        QVERIFY2(recRes.ok, qPrintable(recRes.error));
+        QVERIFY(recRes.value.toObject().value(QStringLiteral("unlocked")).toBool());
+        QVERIFY(client.call(QStringLiteral("disable_e2ee")).ok);
+
+        // 5. Local Vault At-Rest Encryption & Startup Password Lock full round-trip
+        QVERIFY(!JotClient::isVaultLocked(dir.path()));
+        const JotResult evRes = client.call(QStringLiteral("enable_vault_lock"), {{QStringLiteral("passphrase"), QStringLiteral("vault-pass-999")}});
+        QVERIFY2(evRes.ok, qPrintable(evRes.error));
+        client.close(); // must checkpoint WAL & seal jotlite.db -> jotlite.db.enc
+
+        QVERIFY(JotClient::isVaultLocked(dir.path()));
+        QString badErr;
+        QVERIFY(!JotClient::unlockVault(dir.path(), QStringLiteral("wrong-pass"), &badErr));
+        QString okErr;
+        QVERIFY2(JotClient::unlockVault(dir.path(), QStringLiteral("vault-pass-999"), &okErr), qPrintable(okErr));
+        QVERIFY(!JotClient::isVaultLocked(dir.path()));
+
+        QVERIFY2(client.open(dir.path(), &err), qPrintable(err));
+        const JotResult notesAfterUnlock = client.call(QStringLiteral("list_notes"));
+        QVERIFY(notesAfterUnlock.ok);
+        QVERIFY(notesAfterUnlock.value.toArray().size() >= 1);
+        QVERIFY(client.call(QStringLiteral("disable_vault_lock"), {{QStringLiteral("passphrase"), QStringLiteral("vault-pass-999")}}).ok);
+        client.close();
+        QVERIFY(!JotClient::isVaultLocked(dir.path()));
     }
 };
 

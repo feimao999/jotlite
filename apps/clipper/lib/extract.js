@@ -1,10 +1,42 @@
 /**
  * Self-contained page extractor executed via `chrome.scripting.executeScript({ func })`.
- * Converts the active tab's article, selection, full page, or bookmark into clean GFM Markdown.
+ * Converts the active tab's article, selection, full page, or bookmark into clean GFM Markdown,
+ * optionally downloading embedded images locally as base64 attachments.
  */
-export function extractPageInTab(mode) {
+export async function extractPageInTab(mode, saveImages = true) {
   const pageTitle = (document.title || location.hostname || '网页剪藏').trim();
   const pageUrl = location.href;
+  const imagePlaceholders = new Map(); // url -> { placeholder, url, filename }
+
+  function guessImageFilename(url, idx) {
+    try {
+      const u = new URL(url);
+      const seg = u.pathname.split('/').filter(Boolean).pop() || '';
+      const clean = seg.replace(/[^A-Za-z0-9._-]/g, '_');
+      if (clean && /\.(png|jpe?g|webp|gif|svg|bmp|avif)$/i.test(clean)) {
+        return clean.slice(0, 64);
+      }
+    } catch {
+      // ignore
+    }
+    return `clip-image-${idx + 1}.png`;
+  }
+
+  function registerImage(src) {
+    if (!saveImages || !src) return src;
+    if (imagePlaceholders.has(src)) {
+      return imagePlaceholders.get(src).placeholder;
+    }
+    if (imagePlaceholders.size >= 25) return src;
+    const idx = imagePlaceholders.size;
+    const placeholder = `__JOTLITE_CLIP_IMG_${idx}__`;
+    imagePlaceholders.set(src, {
+      placeholder,
+      url: src,
+      filename: guessImageFilename(src, idx),
+    });
+    return placeholder;
+  }
 
   function absolutize(url) {
     if (!url) return '';
@@ -95,10 +127,21 @@ export function extractPageInTab(mode) {
       return `[${text}](${href})`;
     }
     if (tag === 'img') {
-      const src = absolutize(el.getAttribute('src') || el.getAttribute('data-src') || '');
-      if (!src || src.startsWith('data:')) return '';
+      const src = absolutize(
+        el.getAttribute('src') ||
+          el.getAttribute('data-src') ||
+          el.getAttribute('data-original') ||
+          '',
+      );
+      if (!src) return '';
+      if (src.startsWith('data:image/')) {
+        if (!saveImages) return '';
+        const alt = (el.getAttribute('alt') || '').replace(/[\[\]]/g, '').trim();
+        return `![${alt}](${registerImage(src)})`;
+      }
+      if (src.startsWith('data:')) return '';
       const alt = (el.getAttribute('alt') || '').replace(/[\[\]]/g, '').trim();
-      return `![${alt}](${src})`;
+      return `![${alt}](${registerImage(src)})`;
     }
     return Array.from(el.childNodes).map(inlineMd).join('');
   }
@@ -262,15 +305,77 @@ export function extractPageInTab(mode) {
   }
 
   const normalized = contentMd.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-  const body =
+  let body =
     mode === 'bookmark'
       ? normalized
       : `> 来源：[${pageTitle}](${pageUrl})\n\n${normalized}`;
+
+  const attachments = [];
+  const pendingImages = [];
+
+  if (saveImages && imagePlaceholders.size > 0) {
+    const bufToB64 = (buf) => {
+      const bytes = new Uint8Array(buf);
+      let bin = '';
+      const step = 0x8000;
+      for (let i = 0; i < bytes.length; i += step) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + step));
+      }
+      return btoa(bin);
+    };
+
+    for (const entry of imagePlaceholders.values()) {
+      if (entry.url.startsWith('data:image/')) {
+        const m = entry.url.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+        if (m && m[2].length <= 8 * 1024 * 1024) {
+          attachments.push({
+            placeholder: entry.placeholder,
+            filename: entry.filename,
+            mime: m[1],
+            data_base64: m[2],
+          });
+        } else {
+          body = body.replaceAll(entry.placeholder, '');
+        }
+        continue;
+      }
+
+      let fetched = false;
+      try {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 4000);
+        const resp = await fetch(entry.url, { credentials: 'include', signal: ctrl.signal });
+        clearTimeout(timer);
+        if (resp.ok) {
+          const buf = await resp.arrayBuffer();
+          if (buf.byteLength > 0 && buf.byteLength <= 6 * 1024 * 1024) {
+            const mime = (resp.headers.get('content-type') || 'image/png').split(';')[0].trim();
+            if (mime.startsWith('image/')) {
+              attachments.push({
+                placeholder: entry.placeholder,
+                filename: entry.filename,
+                mime,
+                data_base64: bufToB64(buf),
+              });
+              fetched = true;
+            }
+          }
+        }
+      } catch {
+        // Cross-origin blocked in page context — hand off to extension context
+      }
+      if (!fetched) {
+        pendingImages.push(entry);
+      }
+    }
+  }
 
   return {
     title: pageTitle,
     url: pageUrl,
     body,
+    attachments,
+    pendingImages,
     hasSelection: Boolean(window.getSelection()?.toString().trim()),
   };
 }

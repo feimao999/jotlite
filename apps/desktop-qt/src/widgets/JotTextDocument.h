@@ -19,6 +19,7 @@ public:
     int maxImageWidth() const { return m_maxImageWidth; }
     void resetForNewDocument();
     void clearImageCache();
+    QSize registerSvgResource(const QUrl &url, const QByteArray &svgUtf8, int maxWidthPx = 0);
 
     static void trimProcessImageCache(bool dropScaled = false);
     static int processImageCacheCostKb();

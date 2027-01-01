@@ -327,6 +327,7 @@ pub fn import_joplin_database(
                 altitude: if alt != 0.0 { Some(alt) } else { None },
                 markup_language: markup,
                 order,
+                is_pinned: false,
                 encryption_applied: false,
                 deleted_time: del.filter(|&v| v > 0),
             };

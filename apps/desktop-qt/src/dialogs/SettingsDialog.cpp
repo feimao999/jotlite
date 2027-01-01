@@ -2,16 +2,22 @@
 
 #include <QApplication>
 #include <QClipboard>
+#include <QDateTime>
+#include <QDialogButtonBox>
+#include <QFile>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QInputDialog>
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QKeySequenceEdit>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QTextBrowser>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -20,6 +26,7 @@
 #include "core/IconProvider.h"
 #include "core/JotClient.h"
 #include "core/ThemeManager.h"
+#include "platform/TrayAndHotkey.h"
 
 namespace {
 
@@ -380,6 +387,14 @@ QWidget *SettingsDialog::buildSyncPage() {
     topRow->addLayout(ivCol, 1);
     c1->addLayout(topRow);
 
+    m_resourceDownloadModeCombo = new QComboBox(w);
+    m_resourceDownloadModeCombo->addItem(L("始终下载全部附件（推荐）", "Always download attachments"), QStringLiteral("always"));
+    m_resourceDownloadModeCombo->addItem(L("自动（按需优先同步正文）", "Auto"), QStringLiteral("auto"));
+    m_resourceDownloadModeCombo->addItem(L("手动（仅查看时按需下载，节省硬盘）", "Manual / On-demand"), QStringLiteral("manual"));
+    addField(c1, L("附件下载策略", "Attachment download behaviour"), m_resourceDownloadModeCombo,
+             L("设为「手动」时同步仅拉取笔记正文，图片与附件在打开或查看时按需下载。",
+               "Manual mode syncs note text only and fetches attachments on demand."));
+
     // JotLite Server Card (Password vs OIDC)
     QVBoxLayout *jsLayout = nullptr;
     m_jotServerBox = makeCard(L("JotLite 服务器配置", "JotLite Server"), &jsLayout, w);
@@ -651,7 +666,6 @@ QWidget *SettingsDialog::buildMarkdownPage() {
         {"toc", L("启用目录语法 ([toc])", "Enable [toc]")},
         {"deflist", L("启用定义列表 (deflist)", "Enable definition lists")},
         {"emoji", L("启用 Emoji 短码 (:smile:)", "Enable emoji shortcodes")},
-        {"media_player", L("启用附件卡片快捷打开", "Enable attachment cards")},
     };
     for (const auto &pair : items) {
         auto *cb = new QCheckBox(pair.second, w);
@@ -797,6 +811,83 @@ QWidget *SettingsDialog::buildEncryptionPage() {
     btns->addWidget(disableBtn);
     btns->addStretch();
     c1->addLayout(btns);
+
+    auto *recRow = new QHBoxLayout();
+    recRow->setSpacing(8);
+    auto *exportRecBtn = new QPushButton(L("导出恢复密钥…", "Export recovery key…"), w);
+    connect(exportRecBtn, &QPushButton::clicked, this, &SettingsDialog::handleExportRecoveryKey);
+    auto *useRecBtn = new QPushButton(L("使用恢复密钥重置主密码…", "Recover with recovery key…"), w);
+    connect(useRecBtn, &QPushButton::clicked, this, &SettingsDialog::handleRecoverWithKey);
+    recRow->addWidget(exportRecBtn);
+    recRow->addWidget(useRecBtn);
+    recRow->addStretch();
+    c1->addLayout(recRow);
+
+    // Local Vault At-Rest Encryption & Startup Password Lock
+    QVBoxLayout *c2 = nullptr;
+    root->addWidget(makeCard(L("本地数据库加密与启动口令锁", "Local Database Encryption & Startup Lock"), &c2, w));
+
+    auto *vaultDesc = new QLabel(
+        L("启用后，退出 JotLite 时会自动使用 Argon2id + AES-256-GCM 加密本地数据库文件（jotlite.db.enc）；下次启动时需输入口令方可打开。",
+          "When enabled, JotLite encrypts the local SQLite database (jotlite.db.enc) with Argon2id + AES-256-GCM on exit and requires your passphrase on startup."),
+        w
+    );
+    vaultDesc->setObjectName(QStringLiteral("SettingsFieldHint"));
+    vaultDesc->setWordWrap(true);
+    c2->addWidget(vaultDesc);
+
+    m_vaultLockStatusLabel = new QLabel(w);
+    m_vaultLockStatusLabel->setStyleSheet(QStringLiteral("font-weight: 600;"));
+    c2->addWidget(m_vaultLockStatusLabel);
+
+    m_vaultPassEdit = new QLineEdit(w);
+    m_vaultPassEdit->setEchoMode(QLineEdit::Password);
+    m_vaultPassEdit->setPlaceholderText(L("输入本地启动口令（至少 6 位）", "Enter startup passphrase (min 6 chars)"));
+    addField(c2, L("本地启动口令", "Startup passphrase"), m_vaultPassEdit);
+
+    auto *vBtns = new QHBoxLayout();
+    vBtns->setSpacing(8);
+    auto *enableVaultBtn = new QPushButton(L("启用启动口令加密", "Enable startup lock"), w);
+    enableVaultBtn->setProperty("primary", true);
+    connect(enableVaultBtn, &QPushButton::clicked, this, [this]() {
+        const QString p = m_vaultPassEdit->text();
+        if (p.length() < 6) {
+            showFeedback(L("启动口令至少需要 6 位字符", "Passphrase must be at least 6 characters"), true);
+            return;
+        }
+        showFeedback(L("正在配置本地加密锁…", "Configuring local vault lock…"), false);
+        m_client->callAsync(QStringLiteral("enable_vault_lock"), {{QStringLiteral("passphrase"), p}}, [this](const JotResult &r) {
+            if (r.ok) {
+                m_vaultPassEdit->clear();
+                showFeedback(L("已启用本地数据库加密与启动口令锁（退出程序后立即落盘加密）", "Local vault lock enabled (database encrypts on exit)"), false);
+            } else {
+                showFeedback(r.error, true);
+            }
+            refreshVaultLockPanel();
+        });
+    });
+    auto *disableVaultBtn = new QPushButton(L("停用启动口令锁", "Disable startup lock"), w);
+    disableVaultBtn->setProperty("danger", true);
+    connect(disableVaultBtn, &QPushButton::clicked, this, [this]() {
+        const QString p = m_vaultPassEdit->text();
+        if (p.isEmpty()) {
+            showFeedback(L("请先输入当前启动口令以验证停用", "Enter current startup passphrase to disable"), true);
+            return;
+        }
+        m_client->callAsync(QStringLiteral("disable_vault_lock"), {{QStringLiteral("passphrase"), p}}, [this](const JotResult &r) {
+            if (r.ok) {
+                m_vaultPassEdit->clear();
+                showFeedback(L("已停用本地数据库启动口令锁", "Local vault lock disabled"), false);
+            } else {
+                showFeedback(r.error, true);
+            }
+            refreshVaultLockPanel();
+        });
+    });
+    vBtns->addWidget(enableVaultBtn);
+    vBtns->addWidget(disableVaultBtn);
+    vBtns->addStretch();
+    c2->addLayout(vBtns);
     return w;
 }
 
@@ -826,7 +917,10 @@ QWidget *SettingsDialog::buildApplicationPage() {
     root->setSpacing(14);
 
     QVBoxLayout *c1 = nullptr;
-    root->addWidget(makeCard(L("托盘与后台行为", "System Tray & Hotkey"), &c1, w));
+    root->addWidget(makeCard(L("启动、托盘与后台行为", "Startup, Tray & Hotkey"), &c1, w));
+
+    m_autostartCheck = new QCheckBox(L("开机自动启动 JotLite", "Start JotLite automatically on system login"), w);
+    c1->addWidget(m_autostartCheck);
 
     m_trayCheck = new QCheckBox(L("显示系统托盘图标（关闭窗口时最小化到托盘）", "Show tray icon"), w);
     c1->addWidget(m_trayCheck);
@@ -980,6 +1074,26 @@ QWidget *SettingsDialog::buildMaintenancePage() {
     row->addStretch();
     c1->addLayout(row);
 
+    auto *healthRow = new QHBoxLayout();
+    healthRow->setSpacing(8);
+    auto *integrityBtn = new QPushButton(L("运行数据完整性体检…", "Run Data Integrity Check…"), w);
+    integrityBtn->setProperty("primary", true);
+    connect(integrityBtn, &QPushButton::clicked, this, &SettingsDialog::handleRunIntegrityCheck);
+    auto *exportDiagBtn = new QPushButton(L("导出脱敏诊断报告…", "Export Diagnostic Report…"), w);
+    connect(exportDiagBtn, &QPushButton::clicked, this, [this]() {
+        const QString dest = QFileDialog::getSaveFileName(
+            this, L("导出脱敏诊断报告", "Export Sanitized Diagnostic Report"),
+            QStringLiteral("jotlite-diagnostics.txt"), QStringLiteral("Text (*.txt)")
+        );
+        if (dest.isEmpty()) return;
+        const JotResult r = m_client->call(QStringLiteral("export_diagnostic_bundle"), {{QStringLiteral("dest_file"), dest}});
+        showFeedback(r.ok ? L("已导出脱敏诊断报告：", "Diagnostic report saved: ") + dest : r.error, !r.ok);
+    });
+    healthRow->addWidget(integrityBtn);
+    healthRow->addWidget(exportDiagBtn);
+    healthRow->addStretch();
+    c1->addLayout(healthRow);
+
     // Scheduled local JEX auto-backup card
     QVBoxLayout *c2 = nullptr;
     root->addWidget(makeCard(L("本地定时自动备份 (.jex)", "Scheduled Local Backup (.jex)"), &c2, w));
@@ -1041,6 +1155,9 @@ QWidget *SettingsDialog::buildMaintenancePage() {
         }
     });
     bkActRow->addWidget(backupNowBtn);
+    auto *restoreBkBtn = new QPushButton(L("备份历史与一键恢复…", "Backup History & Restore…"), w);
+    connect(restoreBkBtn, &QPushButton::clicked, this, &SettingsDialog::handleOpenBackupRestore);
+    bkActRow->addWidget(restoreBkBtn);
     bkActRow->addStretch();
     c2->addLayout(bkActRow);
 
@@ -1077,6 +1194,8 @@ void SettingsDialog::loadFromDraft() {
     if (target.isEmpty()) target = QStringLiteral("none");
     setCombo(m_syncTargetCombo, target);
     setCombo(m_syncIntervalCombo, m_draft.value(QStringLiteral("sync_interval_secs")).toInt(300));
+    const QString dlMode = m_draft.value(QStringLiteral("sync_resource_download_mode")).toString(QStringLiteral("always"));
+    setCombo(m_resourceDownloadModeCombo, dlMode == QStringLiteral("on_demand") ? QStringLiteral("manual") : dlMode);
     m_serverUrlEdit->setText(m_draft.value(QStringLiteral("server_url")).toString());
     m_emailEdit->setText(m_draft.value(QStringLiteral("email")).toString());
     m_serverPassEdit->setText(m_draft.value(QStringLiteral("server_password")).toString());
@@ -1160,6 +1279,7 @@ void SettingsDialog::loadFromDraft() {
     m_revEnabledCheck->setChecked(m_draft.value(QStringLiteral("revision_enabled")).toBool(true));
     m_revTtlSpin->setValue(m_draft.value(QStringLiteral("revision_ttl_days")).toInt(90));
 
+    m_autostartCheck->setChecked(TrayAndHotkey::isAutostartEnabled());
     m_trayCheck->setChecked(m_draft.value(QStringLiteral("show_tray_icon")).toBool(false));
     m_startMinCheck->setChecked(m_draft.value(QStringLiteral("start_minimized")).toBool(false));
     m_globalHotkeyEdit->setText(m_draft.value(QStringLiteral("global_hotkey")).toString());
@@ -1177,6 +1297,7 @@ void SettingsDialog::loadFromDraft() {
 
     refreshSyncVisibility();
     refreshE2eePanel();
+    refreshVaultLockPanel();
     refreshClipperPanel();
 }
 
@@ -1193,6 +1314,7 @@ QJsonObject SettingsDialog::collectDraft() const {
 
     s.insert(QStringLiteral("sync_target"), m_syncTargetCombo->currentData().toString());
     s.insert(QStringLiteral("sync_interval_secs"), m_syncIntervalCombo->currentData().toInt());
+    s.insert(QStringLiteral("sync_resource_download_mode"), m_resourceDownloadModeCombo->currentData().toString());
     s.insert(QStringLiteral("server_url"), m_serverUrlEdit->text().trimmed());
     s.insert(QStringLiteral("server_auth_mode"), m_authTabs->currentIndex() == 1 ? QStringLiteral("oidc") : QStringLiteral("password"));
     s.insert(QStringLiteral("email"), m_emailEdit->text().trimmed());
@@ -1270,6 +1392,287 @@ void SettingsDialog::refreshE2eePanel() {
     } else {
         m_e2eeStatusLabel->setText(L("当前状态：已启用但已锁定，请输入主密码解锁", "Status: Enabled & locked"));
     }
+}
+
+void SettingsDialog::refreshVaultLockPanel() {
+    if (!m_vaultLockStatusLabel) return;
+    const JotResult r = m_client->call(QStringLiteral("vault_lock_status"));
+    if (!r.ok) return;
+    const QJsonObject o = r.value.toObject();
+    const bool enabled = o.value(QStringLiteral("enabled")).toBool();
+    m_vaultLockStatusLabel->setText(
+        enabled ? L("当前状态：已启用本地数据库加密与启动口令锁", "Status: Enabled (encrypts local DB on exit)")
+                : L("当前状态：未启用", "Status: Disabled")
+    );
+}
+
+void SettingsDialog::handleExportRecoveryKey() {
+    const JotResult r = m_client->call(QStringLiteral("export_e2ee_recovery_key"));
+    if (!r.ok) {
+        showFeedback(r.error, true);
+        return;
+    }
+    const QString key = r.value.toString();
+    QDialog dlg(this);
+    dlg.setWindowTitle(L("E2EE 恢复密钥", "E2EE Recovery Key"));
+    dlg.resize(520, 240);
+    auto *lay = new QVBoxLayout(&dlg);
+    auto *warn = new QLabel(
+        L("请妥善保存下方恢复密钥（建议离线打印或存入密码管理器）。\n忘记端到端加密主密码时，可使用此密钥重置主密码而无需丢失笔记数据。",
+          "Store this recovery key in a safe offline place or password manager.\nIf you forget your E2EE passphrase, you can use it to set a new passphrase without losing notes."),
+        &dlg
+    );
+    warn->setWordWrap(true);
+    lay->addWidget(warn);
+
+    auto *keyBox = new QLineEdit(key, &dlg);
+    keyBox->setReadOnly(true);
+    keyBox->setStyleSheet(QStringLiteral("font-family: Consolas, monospace; font-size: 13px; padding: 8px;"));
+    lay->addWidget(keyBox);
+
+    auto *row = new QHBoxLayout();
+    auto *copyBtn = new QPushButton(L("复制恢复密钥", "Copy Key"), &dlg);
+    copyBtn->setProperty("primary", true);
+    connect(copyBtn, &QPushButton::clicked, &dlg, [this, key]() {
+        QApplication::clipboard()->setText(key);
+        showFeedback(L("已复制 E2EE 恢复密钥到剪贴板", "Recovery key copied"), false);
+    });
+    auto *saveBtn = new QPushButton(L("保存为文本文件…", "Save to File…"), &dlg);
+    connect(saveBtn, &QPushButton::clicked, &dlg, [this, &dlg, key]() {
+        const QString p = QFileDialog::getSaveFileName(&dlg, L("保存恢复密钥", "Save Recovery Key"), QStringLiteral("jotlite-e2ee-recovery-key.txt"), QStringLiteral("Text (*.txt)"));
+        if (p.isEmpty()) return;
+        QFile f(p);
+        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+            f.write(("JotLite E2EE Recovery Key:\n" + key + "\n").toUtf8());
+            showFeedback(L("已保存恢复密钥到：", "Saved recovery key to: ") + p, false);
+        }
+    });
+    auto *closeBtn = new QPushButton(L("关闭", "Close"), &dlg);
+    connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+    row->addWidget(copyBtn);
+    row->addWidget(saveBtn);
+    row->addStretch();
+    row->addWidget(closeBtn);
+    lay->addLayout(row);
+    dlg.exec();
+}
+
+void SettingsDialog::handleRecoverWithKey() {
+    QDialog dlg(this);
+    dlg.setWindowTitle(L("使用恢复密钥重置主密码", "Reset Passphrase with Recovery Key"));
+    dlg.resize(480, 210);
+    auto *lay = new QVBoxLayout(&dlg);
+    auto *form = new QFormLayout();
+    auto *keyEdit = new QLineEdit(&dlg);
+    keyEdit->setPlaceholderText(QStringLiteral("XXXX-XXXX-..."));
+    auto *newPassEdit = new QLineEdit(&dlg);
+    newPassEdit->setEchoMode(QLineEdit::Password);
+    newPassEdit->setPlaceholderText(L("至少 6 位新主密码", "New passphrase (min 6 chars)"));
+    form->addRow(L("恢复密钥：", "Recovery key:"), keyEdit);
+    form->addRow(L("新主密码：", "New passphrase:"), newPassEdit);
+    lay->addLayout(form);
+
+    auto *btns = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    btns->button(QDialogButtonBox::Ok)->setText(L("重置主密码并解锁", "Reset & Unlock"));
+    btns->button(QDialogButtonBox::Ok)->setProperty("primary", true);
+    connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    lay->addWidget(btns);
+
+    if (dlg.exec() != QDialog::Accepted) return;
+    const QString rk = keyEdit->text().trimmed();
+    const QString np = newPassEdit->text();
+    if (rk.isEmpty() || np.length() < 6) {
+        showFeedback(L("请输入恢复密钥且新主密码至少 6 位", "Enter recovery key and a passphrase of at least 6 chars"), true);
+        return;
+    }
+    showFeedback(L("正在验证恢复密钥并重置主密码…", "Verifying recovery key…"), false);
+    m_client->callAsync(QStringLiteral("recover_e2ee_with_key"), {
+        {QStringLiteral("recovery_key"), rk},
+        {QStringLiteral("new_passphrase"), np},
+    }, [this](const JotResult &r) {
+        showFeedback(r.ok ? L("已通过恢复密钥重置主密码并解锁", "Passphrase reset & unlocked via recovery key") : r.error, !r.ok);
+        refreshE2eePanel();
+    });
+}
+
+void SettingsDialog::handleRunIntegrityCheck() {
+    showFeedback(L("正在执行 SQLite、附件哈希与断链体检…", "Running SQLite, blob SHA-256 & link check…"), false);
+    m_client->callAsync(QStringLiteral("run_integrity_check"), {}, [this](const JotResult &r) {
+        if (!r.ok) {
+            showFeedback(r.error, true);
+            return;
+        }
+        clearFeedback();
+        const QJsonObject rep = r.value.toObject();
+        const bool sqlOk = rep.value(QStringLiteral("sqlite_ok")).toBool();
+        const int totalNotes = rep.value(QStringLiteral("total_notes")).toInt();
+        const int totalFolders = rep.value(QStringLiteral("total_folders")).toInt();
+        const int totalRes = rep.value(QStringLiteral("total_resources")).toInt();
+        const QJsonArray missing = rep.value(QStringLiteral("missing_blobs")).toArray();
+        const QJsonArray corrupt = rep.value(QStringLiteral("corrupt_blobs")).toArray();
+        const QJsonArray broken = rep.value(QStringLiteral("broken_links")).toArray();
+
+        QString html = QStringLiteral("<div style='font-size:13px; line-height:1.6;'>");
+        html += QStringLiteral("<h3>%1</h3>").arg(L("本地数据完整性体检报告", "Data Integrity Check Report"));
+        html += QStringLiteral("<p><b>SQLite PRAGMA integrity_check:</b> <span style='color:%1;font-weight:700;'>%2</span></p>")
+            .arg(sqlOk ? QStringLiteral("#1b7f37") : QStringLiteral("#d00707"),
+                 sqlOk ? L("通过 (OK)", "OK") : L("异常", "FAILED"));
+        html += QStringLiteral("<p>%1</p>").arg(
+            L("活跃笔记：%1 篇 · 笔记本：%2 个 · 附件：%3 个", "Active notes: %1 · Notebooks: %2 · Attachments: %3")
+                .arg(totalNotes).arg(totalFolders).arg(totalRes)
+        );
+        html += QStringLiteral("<p><b>%1</b> %2 &nbsp;|&nbsp; <b>%3</b> %4 &nbsp;|&nbsp; <b>%5</b> %6</p>")
+            .arg(L("缺失附件文件：", "Missing blobs:")).arg(missing.size())
+            .arg(L("哈希损坏附件：", "Corrupt blobs:")).arg(corrupt.size())
+            .arg(L("失效内部链接：", "Broken links:")).arg(broken.size());
+
+        if (!missing.isEmpty()) {
+            html += QStringLiteral("<h4>%1</h4><ul>").arg(L("缺失附件列表", "Missing Attachment Blobs"));
+            for (const QJsonValue &v : missing) {
+                const QJsonObject o = v.toObject();
+                html += QStringLiteral("<li>%1 (<code>%2</code>)</li>")
+                    .arg(o.value(QStringLiteral("title")).toString().toHtmlEscaped(),
+                         o.value(QStringLiteral("id")).toString().toHtmlEscaped());
+            }
+            html += QStringLiteral("</ul>");
+        }
+        if (!corrupt.isEmpty()) {
+            html += QStringLiteral("<h4>%1</h4><ul>").arg(L("SHA-256 校验失败附件", "Corrupt Attachment Blobs"));
+            for (const QJsonValue &v : corrupt) {
+                const QJsonObject o = v.toObject();
+                html += QStringLiteral("<li>%1 (<code>%2</code>)</li>")
+                    .arg(o.value(QStringLiteral("title")).toString().toHtmlEscaped(),
+                         o.value(QStringLiteral("id")).toString().toHtmlEscaped());
+            }
+            html += QStringLiteral("</ul>");
+        }
+        if (!broken.isEmpty()) {
+            html += QStringLiteral("<h4>%1</h4><ul>").arg(L("失效内部链接 (:/id)", "Broken Internal Links"));
+            int shown = 0;
+            for (const QJsonValue &v : broken) {
+                if (++shown > 100) break;
+                const QJsonObject o = v.toObject();
+                html += QStringLiteral("<li><b>%1</b> → <code>:/%2</code></li>")
+                    .arg(o.value(QStringLiteral("note_title")).toString().toHtmlEscaped(),
+                         o.value(QStringLiteral("target_id")).toString().toHtmlEscaped());
+            }
+            html += QStringLiteral("</ul>");
+        }
+        if (sqlOk && missing.isEmpty() && corrupt.isEmpty() && broken.isEmpty()) {
+            html += QStringLiteral("<p style='color:#1b7f37;font-weight:600;'>✅ %1</p>")
+                .arg(L("全部检查项均健康，未发现损坏文件或断链。", "All checks passed cleanly. No corruption or broken links found."));
+        }
+        html += QStringLiteral("</div>");
+
+        QDialog dlg(this);
+        dlg.setWindowTitle(L("数据完整性体检报告", "Data Integrity Check"));
+        dlg.resize(620, 440);
+        auto *lay = new QVBoxLayout(&dlg);
+        auto *viewer = new QTextBrowser(&dlg);
+        viewer->setHtml(html);
+        lay->addWidget(viewer, 1);
+        auto *closeBtn = new QPushButton(L("关闭", "Close"), &dlg);
+        connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+        auto *br = new QHBoxLayout();
+        br->addStretch();
+        br->addWidget(closeBtn);
+        lay->addLayout(br);
+        dlg.exec();
+    });
+}
+
+void SettingsDialog::handleOpenBackupRestore() {
+    QJsonObject params;
+    const QString dir = m_backupDirEdit->text().trimmed();
+    if (!dir.isEmpty()) params.insert(QStringLiteral("dir"), dir);
+    const JotResult r = m_client->call(QStringLiteral("list_local_backups"), params);
+    if (!r.ok) {
+        showFeedback(r.error, true);
+        return;
+    }
+    const QJsonArray arr = r.value.toArray();
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(L("本地备份历史与一键恢复", "Local Backup History & Restore"));
+    dlg.resize(640, 400);
+    auto *lay = new QVBoxLayout(&dlg);
+    auto *tip = new QLabel(
+        L("恢复备份前，JotLite 会自动为当前数据库创建一份安全副本（jotlite.db.pre-restore-*.bak），确保操作可回退。",
+          "Before restoring, JotLite automatically copies the current database to a safety backup (jotlite.db.pre-restore-*.bak)."),
+        &dlg
+    );
+    tip->setWordWrap(true);
+    lay->addWidget(tip);
+
+    auto *list = new QListWidget(&dlg);
+    for (const QJsonValue &v : arr) {
+        const QJsonObject o = v.toObject();
+        const QString fname = o.value(QStringLiteral("filename")).toString();
+        const QString path = o.value(QStringLiteral("path")).toString();
+        const qint64 szKb = qMax<qint64>(1, o.value(QStringLiteral("size_bytes")).toInteger() / 1024);
+        const qint64 mtime = o.value(QStringLiteral("modified_ms")).toInteger();
+        const bool hasSidecar = o.value(QStringLiteral("has_settings_sidecar")).toBool();
+        const QString ts = mtime > 0
+            ? QDateTime::fromMSecsSinceEpoch(mtime).toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))
+            : QString();
+        QString disp = QStringLiteral("%1   ·   %2 KB   ·   %3").arg(fname).arg(szKb).arg(ts);
+        if (hasSidecar) disp += L("   [含配置]", "   [+settings]");
+        auto *it = new QListWidgetItem(disp, list);
+        it->setData(Qt::UserRole, path);
+    }
+    if (list->count() == 0) {
+        auto *emptyIt = new QListWidgetItem(L("当前备份目录下暂无 .jex 备份文件，可先点击「立即备份 (.jex)」。", "No .jex backups found yet."), list);
+        emptyIt->setFlags(Qt::NoItemFlags);
+    } else {
+        list->setCurrentRow(0);
+    }
+    lay->addWidget(list, 1);
+
+    auto *btnRow = new QHBoxLayout();
+    auto *restoreBtn = new QPushButton(L("一键恢复选中备份…", "Restore Selected Backup…"), &dlg);
+    restoreBtn->setProperty("primary", true);
+    restoreBtn->setEnabled(arr.size() > 0);
+    connect(restoreBtn, &QPushButton::clicked, &dlg, [this, &dlg, list]() {
+        auto *cur = list->currentItem();
+        if (!cur) return;
+        const QString path = cur->data(Qt::UserRole).toString();
+        if (path.isEmpty()) return;
+        if (QMessageBox::question(
+                &dlg,
+                L("确认恢复备份", "Confirm Restore Backup"),
+                L("确定从以下备份文件恢复笔记与附件？\n\n%1\n\n（当前数据库会先自动备份到安全副本）",
+                  "Restore notes and attachments from this backup?\n\n%1\n\n(Current database will be backed up first)").arg(path),
+                QMessageBox::Yes | QMessageBox::No
+            ) != QMessageBox::Yes) {
+            return;
+        }
+        const JotResult rr = m_client->call(QStringLiteral("restore_local_backup"), {{QStringLiteral("path"), path}});
+        if (!rr.ok) {
+            QMessageBox::warning(&dlg, L("恢复失败", "Restore Failed"), rr.error);
+            return;
+        }
+        const QJsonObject rep = rr.value.toObject();
+        QMessageBox::information(
+            &dlg,
+            L("备份恢复完成", "Backup Restored"),
+            L("已成功导入笔记 %1 篇、笔记本 %2 个、附件 %3 个。\n安全副本已保存至：%4",
+              "Restored %1 notes, %2 notebooks, %3 attachments.\nSafety DB backup: %4")
+                .arg(rep.value(QStringLiteral("notes")).toInt())
+                .arg(rep.value(QStringLiteral("folders")).toInt())
+                .arg(rep.value(QStringLiteral("resources")).toInt())
+                .arg(rep.value(QStringLiteral("safety_backup")).toString())
+        );
+        emit syncDataResetCompleted();
+        dlg.accept();
+    });
+    auto *closeBtn = new QPushButton(L("关闭", "Close"), &dlg);
+    connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
+    btnRow->addWidget(restoreBtn);
+    btnRow->addStretch();
+    btnRow->addWidget(closeBtn);
+    lay->addLayout(btnRow);
+    dlg.exec();
 }
 
 void SettingsDialog::refreshClipperPanel() {
@@ -1467,6 +1870,16 @@ void SettingsDialog::handleSave(bool closeAfter) {
     if (!res.ok) {
         showFeedback(res.error, true);
         return;
+    }
+    if (m_autostartCheck) {
+        const bool wantAutostart = m_autostartCheck->isChecked();
+        if (wantAutostart != TrayAndHotkey::isAutostartEnabled()) {
+            QString autoErr;
+            if (!TrayAndHotkey::setAutostartEnabled(wantAutostart, &autoErr)) {
+                showFeedback(autoErr, true);
+                return;
+            }
+        }
     }
     m_draft = res.value.toObject();
     m_savedSettings = m_draft;

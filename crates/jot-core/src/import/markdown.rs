@@ -301,6 +301,7 @@ fn import_single_file(
         altitude: None,
         markup_language: MARKUP_MARKDOWN,
         order: 0.0,
+        is_pinned: false,
         encryption_applied: false,
         deleted_time: None,
     };

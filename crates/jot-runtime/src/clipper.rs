@@ -1,8 +1,10 @@
 //! Desktop-only local Web Clipper HTTP server (bound strictly to `127.0.0.1`).
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::extract::{Query, State};
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
@@ -14,6 +16,7 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
 use jot_core::Store;
 use jot_model::{FolderSummary, JotId, TagSummary};
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, Notify};
@@ -21,9 +24,23 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::limit::RequestBodyLimitLayer;
 use tracing::{info, warn};
 
-use crate::events::{EventSink, RuntimeEvent};
+use crate::events::{ClipperAuthRequestEvent, EventSink, RuntimeEvent};
 
 const MAX_CLIP_BODY_BYTES: usize = 25 * 1024 * 1024;
+const AUTH_REQUEST_TTL: Duration = Duration::from_secs(180);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AuthDecision {
+    Waiting,
+    Accepted,
+    Rejected,
+}
+
+#[derive(Debug, Clone)]
+struct PendingAuthEntry {
+    decision: AuthDecision,
+    created_at: Instant,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClipperStatus {
@@ -41,6 +58,7 @@ struct RunningServer {
 pub struct ClipperController {
     inner: Mutex<Option<RunningServer>>,
     last_error: Mutex<Option<String>>,
+    pending_auth: Arc<Mutex<HashMap<String, PendingAuthEntry>>>,
 }
 
 impl Default for ClipperController {
@@ -54,7 +72,22 @@ impl ClipperController {
         Self {
             inner: Mutex::new(None),
             last_error: Mutex::new(None),
+            pending_auth: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    pub fn respond_auth(&self, auth_token: &str, accept: bool) -> bool {
+        if let Ok(mut guard) = self.pending_auth.lock() {
+            if let Some(entry) = guard.get_mut(auth_token.trim()) {
+                entry.decision = if accept {
+                    AuthDecision::Accepted
+                } else {
+                    AuthDecision::Rejected
+                };
+                return true;
+            }
+        }
+        false
     }
 
     pub fn status(&self, enabled: bool, configured_port: u16) -> ClipperStatus {
@@ -116,6 +149,7 @@ impl ClipperController {
             events,
             store,
             edit_notify,
+            pending_auth: self.pending_auth.clone(),
         };
         let router = build_clipper_router(state);
 
@@ -145,6 +179,7 @@ struct ClipperAppState {
     events: Arc<dyn EventSink>,
     store: Arc<Store>,
     edit_notify: Arc<Notify>,
+    pending_auth: Arc<Mutex<HashMap<String, PendingAuthEntry>>>,
 }
 
 fn build_clipper_router(state: ClipperAppState) -> Router {
@@ -162,12 +197,93 @@ fn build_clipper_router(state: ClipperAppState) -> Router {
 
     Router::new()
         .route("/ping", get(ping))
+        .route("/auth", post(start_auth))
+        .route("/auth/check", get(check_auth))
         .route("/folders", get(list_folders))
         .route("/tags", get(list_tags))
         .route("/notes", post(create_note))
         .layer(RequestBodyLimitLayer::new(MAX_CLIP_BODY_BYTES))
         .layer(cors)
         .with_state(state)
+}
+
+#[derive(Serialize)]
+struct StartAuthResponse {
+    auth_token: String,
+}
+
+#[derive(Deserialize)]
+struct CheckAuthQuery {
+    auth_token: String,
+}
+
+#[derive(Serialize)]
+struct CheckAuthResponse {
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    token: Option<String>,
+}
+
+async fn start_auth(State(state): State<ClipperAppState>) -> Json<StartAuthResponse> {
+    let mut bytes = [0u8; 16];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    let auth_token = hex::encode(bytes);
+    if let Ok(mut guard) = state.pending_auth.lock() {
+        let now = Instant::now();
+        guard.retain(|_, v| now.duration_since(v.created_at) < AUTH_REQUEST_TTL);
+        guard.insert(
+            auth_token.clone(),
+            PendingAuthEntry {
+                decision: AuthDecision::Waiting,
+                created_at: now,
+            },
+        );
+    }
+    state.events.emit(RuntimeEvent::ClipperAuthRequested(
+        ClipperAuthRequestEvent {
+            auth_token: auth_token.clone(),
+        },
+    ));
+    Json(StartAuthResponse { auth_token })
+}
+
+async fn check_auth(
+    State(state): State<ClipperAppState>,
+    Query(q): Query<CheckAuthQuery>,
+) -> Json<CheckAuthResponse> {
+    let key = q.auth_token.trim().to_string();
+    let decision = state.pending_auth.lock().ok().and_then(|mut guard| {
+        let now = Instant::now();
+        guard.retain(|_, v| now.duration_since(v.created_at) < AUTH_REQUEST_TTL);
+        let entry = guard.get(&key)?.clone();
+        if entry.decision != AuthDecision::Waiting {
+            guard.remove(&key);
+        }
+        Some(entry.decision)
+    });
+
+    match decision {
+        Some(AuthDecision::Waiting) => Json(CheckAuthResponse {
+            status: "waiting",
+            token: None,
+        }),
+        Some(AuthDecision::Accepted) => {
+            let token = state
+                .store
+                .get_settings()
+                .ok()
+                .map(|s| s.clipper_token)
+                .filter(|t| !t.trim().is_empty());
+            Json(CheckAuthResponse {
+                status: "accepted",
+                token,
+            })
+        }
+        _ => Json(CheckAuthResponse {
+            status: "rejected",
+            token: None,
+        }),
+    }
 }
 
 #[derive(Deserialize, Default)]

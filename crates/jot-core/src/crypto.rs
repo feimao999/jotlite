@@ -203,6 +203,77 @@ pub fn rewrap_master_key(
     Ok((updated, raw_key))
 }
 
+/// Encodes a 256-bit raw master key with a 16-bit SHA-256 checksum into a human-printable
+/// grouped uppercase recovery key (`XXXX-XXXX-...`).
+pub fn encode_recovery_key(raw_key: &[u8; 32]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(b"jotlite-recovery-v1:");
+    hasher.update(raw_key);
+    let digest = hasher.finalize();
+    let mut payload = [0u8; 34];
+    payload[..32].copy_from_slice(raw_key);
+    payload[32] = digest[0];
+    payload[33] = digest[1];
+    let hex_str = hex::encode_upper(payload);
+    hex_str
+        .as_bytes()
+        .chunks(4)
+        .map(|c| std::str::from_utf8(c).unwrap_or(""))
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+/// Decodes and checksum-verifies a recovery key string back into the 256-bit raw master key.
+pub fn decode_recovery_key(formatted: &str) -> CoreResult<Zeroizing<[u8; 32]>> {
+    let clean: String = formatted
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .collect();
+    if clean.len() != 68 {
+        return Err(CoreError::InvalidInput(
+            "恢复密钥格式无效（应包含 68 位十六进制字符）".into(),
+        ));
+    }
+    let bytes =
+        hex::decode(&clean).map_err(|_| CoreError::InvalidInput("恢复密钥包含非法字符".into()))?;
+    let mut raw = Zeroizing::new([0u8; 32]);
+    raw.copy_from_slice(&bytes[..32]);
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"jotlite-recovery-v1:");
+    hasher.update(*raw);
+    let digest = hasher.finalize();
+    if bytes[32] != digest[0] || bytes[33] != digest[1] {
+        return Err(CoreError::Crypto(
+            "恢复密钥校验和错误，请检查是否输入有误".into(),
+        ));
+    }
+    Ok(raw)
+}
+
+/// Re-wraps an existing `MasterKey` using a verified raw 256-bit recovery key under `new_passphrase`.
+pub fn rewrap_master_key_with_raw(
+    mk: &MasterKey,
+    raw_key: &Zeroizing<[u8; 32]>,
+    new_passphrase: &str,
+) -> CoreResult<MasterKey> {
+    if new_passphrase.len() < 4 {
+        return Err(CoreError::InvalidInput(
+            "新主密码至少需要 4 位字符".to_string(),
+        ));
+    }
+    if key_fingerprint(raw_key) != mk.checksum {
+        return Err(CoreError::Crypto(
+            "恢复密钥与当前端到端加密主密钥不匹配".into(),
+        ));
+    }
+    let new_content = wrap_raw_key(mk.id, raw_key, new_passphrase)?;
+    let mut updated = mk.clone();
+    updated.content = new_content;
+    updated.updated_time = now_ms();
+    Ok(updated)
+}
+
 /// Encrypts a `Plain` `ItemEnvelope` into an `Encrypted` `ItemEnvelope`.
 pub fn encrypt_envelope(
     item_id: JotId,

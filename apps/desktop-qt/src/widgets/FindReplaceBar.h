@@ -18,13 +18,17 @@ public:
     QString query() const { return m_findInput->text(); }
     QString replacement() const { return m_replaceInput->text(); }
     bool caseSensitive() const { return m_caseCheck->isChecked(); }
+    bool wholeWord() const { return m_wholeWordCheck->isChecked(); }
+    bool useRegex() const { return m_regexCheck->isChecked(); }
     void setStatus(const QString &msg);
+    void setMatchCount(int currentOneBased, int total);
 
 signals:
-    void findNextRequested(const QString &query, bool caseSensitive);
-    void findPrevRequested(const QString &query, bool caseSensitive);
-    void replaceOneRequested(const QString &query, const QString &replacement, bool caseSensitive);
-    void replaceAllRequested(const QString &query, const QString &replacement, bool caseSensitive);
+    void queryOptionsChanged(const QString &query, bool caseSensitive, bool wholeWord, bool useRegex);
+    void findNextRequested(const QString &query, bool caseSensitive, bool wholeWord, bool useRegex);
+    void findPrevRequested(const QString &query, bool caseSensitive, bool wholeWord, bool useRegex);
+    void replaceOneRequested(const QString &query, const QString &replacement, bool caseSensitive, bool wholeWord, bool useRegex);
+    void replaceAllRequested(const QString &query, const QString &replacement, bool caseSensitive, bool wholeWord, bool useRegex);
     void closed();
 
 protected:
@@ -35,6 +39,8 @@ private:
     QLineEdit *m_replaceInput = nullptr;
     QWidget *m_replaceRow = nullptr;
     QCheckBox *m_caseCheck = nullptr;
+    QCheckBox *m_wholeWordCheck = nullptr;
+    QCheckBox *m_regexCheck = nullptr;
     QLabel *m_statusLabel = nullptr;
     QToolButton *m_prevBtn = nullptr;
     QToolButton *m_nextBtn = nullptr;

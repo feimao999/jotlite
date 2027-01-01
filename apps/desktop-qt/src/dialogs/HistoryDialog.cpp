@@ -154,6 +154,18 @@ void HistoryDialog::showSelectedRevision() {
 }
 
 QString HistoryDialog::buildDiffHtml(const QString &oldText, const QString &newText) const {
+    return buildLineDiffHtml(
+        oldText,
+        newText,
+        L("该历史版本与当前笔记内容完全一致。", "This revision is identical to the current note.")
+    );
+}
+
+QString HistoryDialog::buildLineDiffHtml(
+    const QString &oldText,
+    const QString &newText,
+    const QString &identicalMsg
+) {
     const QStringList a = oldText.split(QLatin1Char('\n'));
     const QStringList b = newText.split(QLatin1Char('\n'));
 
@@ -235,8 +247,11 @@ QString HistoryDialog::buildDiffHtml(const QString &oldText, const QString &newT
     html.reserve(out.size() * 64 + 256);
     html += QStringLiteral("<html><body style=\"font-family:'Cascadia Mono','Consolas',monospace;font-size:12.5px;margin:6px;\">");
     if (addedCnt == 0 && removedCnt == 0) {
+        const QString msg = identicalMsg.isEmpty()
+            ? L("两份内容完全一致。", "Both versions are identical.")
+            : identicalMsg;
         html += QStringLiteral("<div style=\"color:#6b7280;margin-bottom:8px;font-family:'Microsoft YaHei',sans-serif;\">%1</div>")
-                    .arg(L("该历史版本与当前笔记内容完全一致。", "This revision is identical to the current note."));
+                    .arg(msg.toHtmlEscaped());
     } else {
         html += QStringLiteral("<div style=\"color:#4b5563;margin-bottom:8px;font-family:'Microsoft YaHei',sans-serif;\">%1</div>")
                     .arg(L("共 %1 行变动：新增 %2 行，删除 %3 行", "%1 changed lines: +%2 / -%3")

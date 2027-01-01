@@ -13,6 +13,12 @@ class HistoryDialog : public QDialog {
 public:
     explicit HistoryDialog(JotClient *client, const QString &noteId, QWidget *parent = nullptr);
 
+    static QString buildLineDiffHtml(
+        const QString &oldText,
+        const QString &newText,
+        const QString &identicalMsg = QString()
+    );
+
 signals:
     void revisionRestored();
 

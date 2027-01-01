@@ -188,6 +188,8 @@ pub struct Note {
     #[serde(default)]
     pub order: f64,
     #[serde(default)]
+    pub is_pinned: bool,
+    #[serde(default)]
     pub encryption_applied: bool,
     #[serde(default)]
     pub deleted_time: Option<i64>,
@@ -225,6 +227,7 @@ impl Note {
             altitude: None,
             markup_language: MARKUP_MARKDOWN,
             order: 0.0,
+            is_pinned: false,
             encryption_applied: false,
             deleted_time: None,
         }
@@ -392,6 +395,8 @@ pub struct NoteSummary {
     pub is_conflict: bool,
     #[serde(default)]
     pub order: f64,
+    #[serde(default)]
+    pub is_pinned: bool,
 }
 
 /// Lightweight folder summary with note count for the notebook tree.
@@ -426,6 +431,17 @@ pub struct TrashedNoteSummary {
     pub parent_id: Option<JotId>,
     pub title: String,
     pub excerpt: String,
+    pub deleted_time: i64,
+    pub updated_time: i64,
+}
+
+/// Summary of a trashed notebook (for restoring or purging whole notebooks from Trash).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrashedFolderSummary {
+    pub id: JotId,
+    pub parent_id: Option<JotId>,
+    pub title: String,
+    pub note_count: usize,
     pub deleted_time: i64,
     pub updated_time: i64,
 }

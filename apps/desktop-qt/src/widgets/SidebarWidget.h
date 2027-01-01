@@ -25,6 +25,7 @@ public:
     void setCounts(int allNotes, int openTodos, int conflicts, int trash, int pinned = 0);
     void setFolders(const QJsonArray &folders);
     void setTags(const QJsonArray &tags);
+    void setSavedSearches(const QJsonArray &savedSearches);
     void setActiveFilter(const SidebarFilter &filter);
     void setSyncStatus(const QString &shortText, const QString &detailsText, bool syncing);
     void setFolderSort(const QString &field, bool reverse);
@@ -38,15 +39,19 @@ signals:
     void renameFolderRequested(const QString &folderId, const QString &currentTitle);
     void editFolderIconRequested(const QString &folderId, const QString &currentIcon);
     void deleteFolderRequested(const QString &folderId, const QString &title);
-    void exportFolderRequested(const QString &folderId, const QString &title);
+    void exportFolderRequested(const QString &folderId, const QString &title, const QString &format);
     void moveFolderRequested(const QString &folderId, const QString &newParentId);
     void foldersReordered(const QString &movedFolderId, const QString &newParentId, const QStringList &orderedSiblingIds);
     void renameTagRequested(const QString &tagId, const QString &currentTitle);
     void deleteTagRequested(const QString &tagId, const QString &title);
+    void tagCtrlClicked(const QString &tagTitle);
+    void savedSearchSelected(const QString &name, const QString &query);
+    void deleteSavedSearchRequested(int index);
     void notesDroppedOnFolder(const QStringList &noteIds, const QString &folderId);
     void notesDroppedOnTag(const QStringList &noteIds, const QString &tagTitle);
     void notesDroppedOnTrash(const QStringList &noteIds);
     void syncNowRequested();
+    void cancelSyncRequested();
     void openSettingsRequested();
 
 private:
@@ -67,15 +72,19 @@ private:
     SidebarFilter m_active;
     QJsonArray m_folders;
     QJsonArray m_tags;
+    QJsonArray m_savedSearches;
     int m_allCount = 0;
     int m_pinnedCount = 0;
     int m_todoCount = 0;
     int m_conflictCount = 0;
     int m_trashCount = 0;
     bool m_notebooksExpanded = true;
+    bool m_savedSearchesExpanded = true;
     bool m_tagsExpanded = true;
     bool m_showNoteCounts = true;
     QString m_folderSortField = QStringLiteral("title");
     bool m_folderSortReverse = false;
+    bool m_syncing = false;
     QSet<QString> m_collapsedFolders;
+    QSet<QString> m_collapsedTagGroups;
 };

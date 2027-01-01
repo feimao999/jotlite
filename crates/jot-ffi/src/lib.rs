@@ -5,7 +5,10 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::ptr;
 use std::sync::Arc;
 
-use jot_runtime::{EventSink, JotRuntime, RuntimeEvent};
+use jot_runtime::{
+    is_vault_locked_dir, seal_vault_dir_with_key, unlock_vault_dir, EventSink, JotRuntime,
+    RuntimeEvent,
+};
 use serde_json::{json, Value};
 use tokio::runtime::{Builder, Runtime};
 
@@ -146,8 +149,58 @@ pub unsafe extern "C" fn jot_engine_close(engine: *mut JotEngine) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         let boxed = Box::from_raw(engine);
         boxed.rt.block_on(boxed.runtime.shutdown());
+        let seal_info = boxed.runtime.take_vault_seal_info();
         drop(boxed);
+        if let Some((data_dir, key)) = seal_info {
+            let _ = seal_vault_dir_with_key(&data_dir, &key);
+        }
     }));
+}
+
+/// Checks if `data_dir_utf8` requires local startup unlock before calling `jot_engine_open`.
+///
+/// # Safety
+/// - `data_dir_utf8` must be a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn jot_vault_is_locked(data_dir_utf8: *const c_char) -> bool {
+    catch_unwind(AssertUnwindSafe(|| {
+        read_cstr(data_dir_utf8)
+            .map(is_vault_locked_dir)
+            .unwrap_or(false)
+    }))
+    .unwrap_or(false)
+}
+
+/// Unlocks local vault encryption at `data_dir_utf8` using `passphrase_utf8`.
+///
+/// # Safety
+/// - `data_dir_utf8` and `passphrase_utf8` must be valid NUL-terminated UTF-8 C strings.
+/// - `out_error`, if non-null, must point to writable memory for a `*mut c_char`.
+#[no_mangle]
+pub unsafe extern "C" fn jot_vault_unlock(
+    data_dir_utf8: *const c_char,
+    passphrase_utf8: *const c_char,
+    out_error: *mut *mut c_char,
+) -> bool {
+    if !out_error.is_null() {
+        *out_error = ptr::null_mut();
+    }
+    let res = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
+        let data_dir = read_cstr(data_dir_utf8)?;
+        let pass = read_cstr(passphrase_utf8)?;
+        unlock_vault_dir(data_dir, pass)
+    }));
+    match res {
+        Ok(Ok(())) => true,
+        Ok(Err(e)) => {
+            set_out_error(out_error, &e);
+            false
+        }
+        Err(_) => {
+            set_out_error(out_error, "panic in jot_vault_unlock");
+            false
+        }
+    }
 }
 
 /// Dispatches a JSON-RPC command against `engine` and returns a newly allocated JSON response.

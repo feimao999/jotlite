@@ -1,5 +1,6 @@
 //! UI-agnostic sync orchestration, config verification, and background scheduler.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -66,8 +67,10 @@ pub async fn run_sync_once(
     events: &Arc<dyn EventSink>,
     store: &Arc<Store>,
     sync_lock: &Arc<AsyncMutex<()>>,
+    sync_cancel: &Arc<AtomicBool>,
 ) -> Result<SyncReport, String> {
     let _guard = sync_lock.lock().await;
+    sync_cancel.store(false, Ordering::SeqCst);
     let settings = store.get_settings().map_err(|e| e.to_string())?;
     let net = NetOptions::from_settings(&settings);
     let target = settings.effective_sync_target().to_string();
@@ -86,7 +89,7 @@ pub async fn run_sync_once(
             )
             .map_err(|e| e.to_string())?;
             client
-                .sync(store, move |progress| {
+                .sync_with_cancel(store, sync_cancel, move |progress| {
                     events_clone.emit(RuntimeEvent::SyncProgress(progress));
                 })
                 .await
@@ -127,7 +130,7 @@ pub async fn run_sync_once(
             let client = SyncClient::with_net_options(&server_url, &token, net.clone())
                 .map_err(|e| e.to_string())?;
             let first_try = client
-                .sync_once(store, {
+                .sync_once_with_cancel(store, sync_cancel, {
                     let ev = events_clone.clone();
                     move |progress| {
                         ev.emit(RuntimeEvent::SyncProgress(progress));
@@ -151,7 +154,7 @@ pub async fn run_sync_once(
                 let retry_client = SyncClient::with_net_options(&server_url, &sess.token, net)
                     .map_err(|e| e.to_string())?;
                 retry_client
-                    .sync_once(store, move |progress| {
+                    .sync_once_with_cancel(store, sync_cancel, move |progress| {
                         events_clone.emit(RuntimeEvent::SyncProgress(progress));
                     })
                     .await
@@ -164,6 +167,10 @@ pub async fn run_sync_once(
 
     match result {
         Ok(report) => Ok(report),
+        Err(jot_core::CoreError::SyncCancelled) => {
+            events.emit(RuntimeEvent::SyncProgress(SyncProgress::Cancelled));
+            Err("同步已取消".to_string())
+        }
         Err(err) => {
             let msg = err.to_string();
             events.emit(RuntimeEvent::SyncProgress(SyncProgress::Failed {
@@ -178,6 +185,7 @@ pub fn spawn_background_sync(
     events: Arc<dyn EventSink>,
     store: Arc<Store>,
     sync_lock: Arc<AsyncMutex<()>>,
+    sync_cancel: Arc<AtomicBool>,
     edit_notify: Arc<Notify>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -237,7 +245,7 @@ pub fn spawn_background_sync(
                 continue;
             }
 
-            match run_sync_once(&events, &store, &sync_lock).await {
+            match run_sync_once(&events, &store, &sync_lock, &sync_cancel).await {
                 Ok(report) => {
                     consecutive_failures = 0;
                     info!(

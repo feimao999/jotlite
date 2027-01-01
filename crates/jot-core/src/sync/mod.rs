@@ -5,6 +5,7 @@ pub mod webdav;
 pub use webdav::WebDavSyncClient;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use futures::stream::{self, StreamExt};
@@ -95,10 +96,26 @@ pub struct SyncReport {
 #[serde(tag = "stage", rename_all = "snake_case")]
 pub enum SyncProgress {
     Started,
-    Pushing { total: usize },
-    Pulling { cursor: i64, fetched: usize },
-    Completed { report: SyncReport },
-    Failed { message: String },
+    Pushing {
+        #[serde(default)]
+        done: usize,
+        total: usize,
+    },
+    Pulling {
+        cursor: i64,
+        fetched: usize,
+        #[serde(default)]
+        blobs_done: usize,
+        #[serde(default)]
+        blobs_total: usize,
+    },
+    Completed {
+        report: SyncReport,
+    },
+    Cancelled,
+    Failed {
+        message: String,
+    },
 }
 
 /// Result of checking GitHub Releases for a newer JotLite version.
@@ -604,17 +621,40 @@ impl SyncClient {
     /// 2. Pull incremental remote changes via `/api/items/delta` + concurrent `GET /api/items/{id}`
     ///    (decrypting envelopes & resource blobs transparently when E2EE is active)
     /// 3. Apply each page atomically into SQLite and persist the new cursor
-    pub async fn sync_once<F>(&self, store: &Store, mut on_progress: F) -> CoreResult<SyncReport>
+    pub async fn sync_once<F>(&self, store: &Store, on_progress: F) -> CoreResult<SyncReport>
     where
         F: FnMut(SyncProgress),
     {
+        let never = AtomicBool::new(false);
+        self.sync_once_with_cancel(store, &never, on_progress).await
+    }
+
+    pub async fn sync_once_with_cancel<F>(
+        &self,
+        store: &Store,
+        cancel: &AtomicBool,
+        mut on_progress: F,
+    ) -> CoreResult<SyncReport>
+    where
+        F: FnMut(SyncProgress),
+    {
+        let check_cancel = || -> CoreResult<()> {
+            if cancel.load(Ordering::Relaxed) {
+                Err(CoreError::SyncCancelled)
+            } else {
+                Ok(())
+            }
+        };
+
         on_progress(SyncProgress::Started);
+        check_cancel()?;
         let mut report = SyncReport::default();
 
         // --------------------------------------------------------------------
         // Phase 0: Sync `/api/info` (E2EE master keys & enabled flag)
         // --------------------------------------------------------------------
         let remote_info = self.get_info().await?;
+        check_cancel()?;
         let should_push_info = store.merge_remote_sync_info(&remote_info)?;
         if should_push_info {
             let local_info = store.build_local_sync_info()?;
@@ -637,22 +677,28 @@ impl SyncClient {
         let mut forced_conflict_refetch: HashMap<JotId, (ItemType, i64, bool)> = HashMap::new();
 
         for pass in 0..2 {
+            check_cancel()?;
             let dirty_items = store.list_dirty_items()?;
             if dirty_items.is_empty() {
                 break;
             }
+            let pass_total = dirty_items.len();
+            let mut pass_done = 0usize;
             if pass == 0 {
                 on_progress(SyncProgress::Pushing {
-                    total: dirty_items.len(),
+                    done: 0,
+                    total: pass_total,
                 });
             }
 
             let mut any_new_conflicts = false;
             for chunk in dirty_items.chunks(BATCH_SIZE) {
+                check_cancel()?;
                 let mut ops = Vec::with_capacity(chunk.len());
                 let mut meta_by_id = HashMap::new();
 
                 for item in chunk {
+                    check_cancel()?;
                     meta_by_id.insert(item.item_id, (item.item_type, item.deleted_locally));
                     if item.deleted_locally {
                         ops.push(BatchOp::Delete {
@@ -730,6 +776,13 @@ impl SyncClient {
                         }
                     }
                 }
+                pass_done = (pass_done + chunk.len()).min(pass_total);
+                if pass == 0 {
+                    on_progress(SyncProgress::Pushing {
+                        done: pass_done,
+                        total: pass_total,
+                    });
+                }
             }
 
             if !any_new_conflicts {
@@ -742,9 +795,13 @@ impl SyncClient {
         // --------------------------------------------------------------------
         let mut cursor = store.get_sync_cursor()?;
         let mut seen_from_delta: HashSet<JotId> = HashSet::new();
+        let mut total_blobs_done = 0usize;
+        let mut total_blobs_expected = 0usize;
 
         loop {
+            check_cancel()?;
             let page = self.get_delta(cursor, DELTA_LIMIT).await?;
+            check_cancel()?;
             debug!(
                 cursor,
                 next_cursor = page.cursor,
@@ -806,13 +863,26 @@ impl SyncClient {
                 self.net.resource_download_mode.as_str(),
                 "manual" | "on_demand"
             );
+            if download_blobs {
+                let page_blobs = to_fetch
+                    .iter()
+                    .filter(|c| c.item_type == ItemType::Resource)
+                    .count();
+                total_blobs_expected += page_blobs;
+            }
             let concurrency = self.net.max_concurrent_connections.clamp(1, 20);
             let fetched_items: Vec<CoreResult<FetchedRemoteItem>> =
                 stream::iter(to_fetch.into_iter().map(|change| async move {
+                    if cancel.load(Ordering::Relaxed) {
+                        return Err(CoreError::SyncCancelled);
+                    }
                     let item = self.get_item(change.id).await?;
                     let blob = if download_blobs {
                         if let Some(ref it) = item {
                             if it.item_type == ItemType::Resource {
+                                if cancel.load(Ordering::Relaxed) {
+                                    return Err(CoreError::SyncCancelled);
+                                }
                                 self.get_blob(it.id).await?
                             } else {
                                 None
@@ -829,6 +899,7 @@ impl SyncClient {
                 .collect()
                 .await;
 
+            check_cancel()?;
             for res in fetched_items {
                 let FetchedRemoteItem {
                     change,
@@ -844,6 +915,7 @@ impl SyncClient {
                             let plain_blob =
                                 store.decode_incoming_blob(item.id, blob_bytes, was_encrypted)?;
                             store.write_resource_blob(item.id, &plain_blob)?;
+                            total_blobs_done += 1;
                         }
                         remote_changes.push(RemoteChange::Upsert {
                             id: item.id,
@@ -881,6 +953,8 @@ impl SyncClient {
             on_progress(SyncProgress::Pulling {
                 cursor,
                 fetched: report.pulled + report.deleted,
+                blobs_done: total_blobs_done,
+                blobs_total: total_blobs_expected,
             });
 
             if !page.has_more {

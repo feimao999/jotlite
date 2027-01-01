@@ -12,8 +12,9 @@ use super::{
     get_kv_tx, get_note_tx, mark_deleted_tx, mark_dirty_tx, parse_id, upsert_note_tx, Store,
 };
 use crate::crypto::{
-    create_master_key, decrypt_blob, decrypt_envelope, encrypt_blob, encrypt_envelope,
-    is_encrypted_blob, rewrap_master_key, unwrap_master_key, KeyRing,
+    create_master_key, decode_recovery_key, decrypt_blob, decrypt_envelope, encode_recovery_key,
+    encrypt_blob, encrypt_envelope, is_encrypted_blob, rewrap_master_key,
+    rewrap_master_key_with_raw, unwrap_master_key, KeyRing,
 };
 use crate::{CoreError, CoreResult};
 
@@ -362,6 +363,46 @@ impl Store {
             .ok_or_else(|| CoreError::NotFound(format!("master key {active_id}")))?;
 
         let (rewrapped, raw) = rewrap_master_key(&mk, old_passphrase, new_passphrase)?;
+        {
+            let conn = self.lock()?;
+            upsert_master_key_conn(&conn, &rewrapped)?;
+        }
+        {
+            let mut ring = self.keyring_lock()?;
+            ring.insert(rewrapped.id, raw);
+            ring.set_active(Some(rewrapped.id));
+        }
+        self.set_kv(KV_SYNC_INFO_DIRTY, "1")?;
+        self.e2ee_status()
+    }
+
+    /// Exports the formatted recovery key for the currently unlocked active E2EE master key.
+    pub fn export_e2ee_recovery_key(&self) -> CoreResult<String> {
+        let ring = self.keyring_lock()?;
+        let (_, raw) = ring.active_key().ok_or_else(|| {
+            CoreError::InvalidInput("请先启用并解锁端到端加密，再导出恢复密钥".into())
+        })?;
+        Ok(encode_recovery_key(raw))
+    }
+
+    /// Recovers E2EE access using a saved recovery key and re-wraps the active master key
+    /// under `new_passphrase` without losing any encrypted notes or attachments.
+    pub fn recover_e2ee_with_key(
+        &self,
+        recovery_key: &str,
+        new_passphrase: &str,
+    ) -> CoreResult<E2eeStatus> {
+        let active_id = self
+            .active_master_key_id()?
+            .ok_or_else(|| CoreError::InvalidInput("端到端加密尚未启用".into()))?;
+        let keys = self.list_master_keys()?;
+        let mk = keys
+            .into_iter()
+            .find(|k| k.id == active_id)
+            .ok_or_else(|| CoreError::NotFound(format!("master key {active_id}")))?;
+
+        let raw = decode_recovery_key(recovery_key)?;
+        let rewrapped = rewrap_master_key_with_raw(&mk, &raw, new_passphrase)?;
         {
             let conn = self.lock()?;
             upsert_master_key_conn(&conn, &rewrapped)?;

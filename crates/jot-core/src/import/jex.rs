@@ -343,6 +343,7 @@ fn build_note(item: &ParsedJoplinItem) -> Option<Note> {
         altitude: item.prop_f64("altitude"),
         markup_language,
         order,
+        is_pinned: item.prop_bool("is_pinned"),
         encryption_applied: false,
         deleted_time: item.prop_time("deleted_time"),
     })

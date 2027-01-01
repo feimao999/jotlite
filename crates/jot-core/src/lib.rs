@@ -7,8 +7,10 @@ pub mod export;
 pub mod import;
 pub mod render;
 pub mod store;
+pub mod svg_render;
 pub mod sync;
 pub mod syntax;
+pub mod vault_lock;
 
 use thiserror::Error;
 
@@ -26,12 +28,17 @@ pub use render::{
     render_markdown, render_markdown_with_options, MarkdownRenderOptions, RenderedMarkdown,
 };
 pub use store::{
-    AppSettings, NoteUpdate, ResourceNoteRef, ResourceUsage, Store, SyncDiagnostics,
-    CONFLICTS_FOLDER_TITLE,
+    AppSettings, BacklinkRef, BrokenLinkRef, IntegrityReport, NoteUpdate, OutgoingLinkRef,
+    ResourceNoteRef, ResourceUsage, SavedSearch, Store, SyncDiagnostics, CONFLICTS_FOLDER_TITLE,
 };
+pub use svg_render::{render_latex_to_svg, render_mermaid_to_svg};
 pub use sync::{
     check_github_latest_release, NetOptions, SyncClient, SyncProgress, SyncReport,
     UpdateCheckResult, WebDavSyncClient,
+};
+pub use vault_lock::{
+    disable_vault_lock, enable_vault_lock, seal_vault_db, unlock_vault, vault_lock_status,
+    VaultLockStatus,
 };
 
 pub type CoreResult<T> = Result<T, CoreError>;
@@ -58,6 +65,8 @@ pub enum CoreError {
     Crypto(String),
     #[error("sync error: {0}")]
     Sync(String),
+    #[error("同步已取消")]
+    SyncCancelled,
     #[error("internal error: {0}")]
     Internal(String),
 }

@@ -545,7 +545,13 @@ SidebarWidget::SidebarWidget(QWidget *parent) : QWidget(parent) {
     m_syncBtn->setObjectName(QStringLiteral("SidebarSyncBtn"));
     m_syncBtn->setIconSize(QSize(13, 13));
     m_syncBtn->setCursor(Qt::PointingHandCursor);
-    connect(m_syncBtn, &QPushButton::clicked, this, &SidebarWidget::syncNowRequested);
+    connect(m_syncBtn, &QPushButton::clicked, this, [this]() {
+        if (m_syncing) {
+            emit cancelSyncRequested();
+        } else {
+            emit syncNowRequested();
+        }
+    });
 
     m_settingsBtn = new QPushButton(this);
     m_settingsBtn->setObjectName(QStringLiteral("SidebarSettingsBtn"));
@@ -596,12 +602,18 @@ void SidebarWidget::setTags(const QJsonArray &tags) {
     rebuildNavTree();
 }
 
+void SidebarWidget::setSavedSearches(const QJsonArray &savedSearches) {
+    m_savedSearches = savedSearches;
+    rebuildNavTree();
+}
+
 void SidebarWidget::setActiveFilter(const SidebarFilter &filter) {
     m_active = filter;
     updateActiveSelection();
 }
 
 void SidebarWidget::setSyncStatus(const QString &shortText, const QString &detailsText, bool syncing) {
+    m_syncing = syncing;
     m_syncStatusLabel->setText(shortText);
     if (!detailsText.isEmpty()) {
         m_syncDetailsLabel->setText(detailsText);
@@ -609,8 +621,10 @@ void SidebarWidget::setSyncStatus(const QString &shortText, const QString &detai
     } else {
         m_syncDetailsLabel->setVisible(false);
     }
-    m_syncBtn->setEnabled(!syncing);
-    m_syncBtn->setText(syncing ? L(" 同步中…", " Syncing…") : L(" 立即同步", " Synchronize"));
+    m_syncBtn->setEnabled(true);
+    m_syncBtn->setText(syncing ? L(" 取消同步", " Cancel sync") : L(" 立即同步", " Synchronize"));
+    const QColor iconCol(m_palette.fgSidebar);
+    m_syncBtn->setIcon(IconProvider::icon(syncing ? QStringLiteral("close") : QStringLiteral("sync"), iconCol, 13));
 }
 
 void SidebarWidget::setFolderSort(const QString &field, bool reverse) {
@@ -785,7 +799,23 @@ void SidebarWidget::rebuildNavTree() {
     }
     addRow("trash", {}, L("回收站", "Trash"), "trash", 0, m_trashCount > 0, m_trashCount);
 
-    // 3. Tags collapsible section right below Trash (sorted with Joplin natural collator)
+    // 2.5 Saved Searches (Smart Views) right above Tags when user has saved any
+    if (!m_savedSearches.isEmpty()) {
+        addRow("spacer", {}, {}, {}, 0, false, 0);
+        addRow("header_saved_searches", {}, L("常用筛选", "Saved Searches"), "search", 0, false, 0, true, m_savedSearchesExpanded, false);
+        if (m_savedSearchesExpanded) {
+            for (int i = 0; i < m_savedSearches.size(); ++i) {
+                const QJsonObject ss = m_savedSearches.at(i).toObject();
+                const QString name = ss.value(QStringLiteral("name")).toString();
+                const QString query = ss.value(QStringLiteral("query")).toString();
+                auto *row = addRow("saved_search", QString::number(i), name, "search", 0, false, 0);
+                row->setData(0, RoleRawIcon, query);
+                row->setToolTip(0, query);
+            }
+        }
+    }
+
+    // 3. Tags collapsible section right below Trash (supports nested `parent/child` tags & Ctrl multi-tag)
     addRow("spacer", {}, {}, {}, 0, false, 0);
     addRow("header_tags", {}, L("标签", "Tags"), "tag", 0, false, 0, true, m_tagsExpanded, false);
     if (m_tagsExpanded) {
@@ -802,12 +832,31 @@ void SidebarWidget::rebuildNavTree() {
                 tagCollator
             ) < 0;
         });
+
+        QSet<QString> emittedGroups;
         for (const QJsonObject &t : sortedTags) {
-            addRow("tag",
-                   t.value(QStringLiteral("id")).toString(),
-                   t.value(QStringLiteral("title")).toString(),
-                   {}, 0, m_showNoteCounts,
-                   t.value(QStringLiteral("note_count")).toInt());
+            const QString tid = t.value(QStringLiteral("id")).toString();
+            const QString fullTitle = t.value(QStringLiteral("title")).toString();
+            const int cnt = t.value(QStringLiteral("note_count")).toInt();
+            const int slash = fullTitle.indexOf(QLatin1Char('/'));
+            if (slash > 0 && slash + 1 < fullTitle.size()) {
+                const QString group = fullTitle.left(slash);
+                const QString sub = fullTitle.mid(slash + 1);
+                if (!emittedGroups.contains(group)) {
+                    emittedGroups.insert(group);
+                    const bool gExp = !m_collapsedTagGroups.contains(group);
+                    addRow("tag_group", group, group, "tag", 0, false, 0, true, gExp, false);
+                }
+                if (!m_collapsedTagGroups.contains(group)) {
+                    auto *row = addRow("tag", tid, sub, {}, 1, m_showNoteCounts, cnt);
+                    row->setData(0, RoleRawIcon, fullTitle);
+                    row->setToolTip(0, fullTitle + L("（按住 Ctrl 点击可组合多标签筛选）", " (Ctrl+Click to intersect multiple tags)"));
+                }
+            } else {
+                auto *row = addRow("tag", tid, fullTitle, {}, 0, m_showNoteCounts, cnt);
+                row->setData(0, RoleRawIcon, fullTitle);
+                row->setToolTip(0, fullTitle + L("（按住 Ctrl 点击可组合多标签筛选）", " (Ctrl+Click to intersect multiple tags)"));
+            }
         }
     }
 
@@ -852,6 +901,22 @@ void SidebarWidget::onTreeItemClicked(QTreeWidgetItem *item, int) {
         rebuildNavTree();
         return;
     }
+    if (kind == QStringLiteral("header_saved_searches")) {
+        m_savedSearchesExpanded = !m_savedSearchesExpanded;
+        rebuildNavTree();
+        return;
+    }
+    if (kind == QStringLiteral("tag_group")) {
+        if (m_collapsedTagGroups.contains(id)) m_collapsedTagGroups.remove(id);
+        else m_collapsedTagGroups.insert(id);
+        rebuildNavTree();
+        return;
+    }
+    if (kind == QStringLiteral("saved_search")) {
+        const QString query = item->data(0, RoleRawIcon).toString();
+        if (!query.isEmpty()) emit savedSearchSelected(title, query);
+        return;
+    }
     if (kind == QStringLiteral("all")) {
         emit filterSelected({SidebarFilter::All, {}, title});
     } else if (kind == QStringLiteral("pinned")) {
@@ -861,7 +926,13 @@ void SidebarWidget::onTreeItemClicked(QTreeWidgetItem *item, int) {
     } else if (kind == QStringLiteral("folder")) {
         emit filterSelected({SidebarFilter::Folder, id, title});
     } else if (kind == QStringLiteral("tag")) {
-        emit filterSelected({SidebarFilter::Tag, id, title});
+        const QString fullTag = item->data(0, RoleRawIcon).toString();
+        const QString tagName = fullTag.isEmpty() ? title : fullTag;
+        if (QApplication::keyboardModifiers() & Qt::ControlModifier) {
+            emit tagCtrlClicked(tagName);
+            return;
+        }
+        emit filterSelected({SidebarFilter::Tag, id, tagName});
     } else if (kind == QStringLiteral("conflicts")) {
         emit filterSelected({SidebarFilter::Conflicts, {}, title});
     } else if (kind == QStringLiteral("trash")) {
@@ -938,8 +1009,25 @@ void SidebarWidget::onTreeContextMenu(const QPoint &pos) {
                 emit moveFolderRequested(id, QString());
             });
         }
-        menu.addAction(L("导出笔记本…", "Export notebook…"), [this, id, title]() {
-            emit exportFolderRequested(id, title);
+        QMenu *expMenu = menu.addMenu(L("导出笔记本", "Export notebook"));
+        expMenu->addAction(L("JEX - Joplin 导出归档 (.jex)", "JEX - Joplin Export File"), [this, id, title]() {
+            emit exportFolderRequested(id, title, QStringLiteral("jex"));
+        });
+        expMenu->addAction(L("MD - Markdown 目录", "MD - Markdown Directory"), [this, id, title]() {
+            emit exportFolderRequested(id, title, QStringLiteral("md"));
+        });
+        expMenu->addAction(L("MD - Markdown + Front Matter", "MD - Markdown + Front Matter"), [this, id, title]() {
+            emit exportFolderRequested(id, title, QStringLiteral("md_fm"));
+        });
+        expMenu->addAction(L("HTML - 网页目录", "HTML - HTML Directory"), [this, id, title]() {
+            emit exportFolderRequested(id, title, QStringLiteral("html_dir"));
+        });
+        expMenu->addAction(L("RAW - Joplin 原始目录", "RAW - Joplin Export Directory"), [this, id, title]() {
+            emit exportFolderRequested(id, title, QStringLiteral("raw"));
+        });
+        expMenu->addSeparator();
+        expMenu->addAction(L("PDF - 合并导出为 PDF 文件…", "PDF - Export Notebook to PDF…"), [this, id, title]() {
+            emit exportFolderRequested(id, title, QStringLiteral("pdf"));
         });
         menu.addSeparator();
         menu.addAction(L("删除笔记本", "Delete"), [this, id, title]() {
@@ -947,11 +1035,19 @@ void SidebarWidget::onTreeContextMenu(const QPoint &pos) {
         });
         menu.exec(m_navTree->viewport()->mapToGlobal(pos));
     } else if (kind == QStringLiteral("tag")) {
-        menu.addAction(L("重命名标签", "Rename tag"), [this, id, title]() {
-            emit renameTagRequested(id, title);
+        const QString fullTag = item->data(0, RoleRawIcon).toString();
+        const QString tagName = fullTag.isEmpty() ? title : fullTag;
+        menu.addAction(L("重命名标签", "Rename tag"), [this, id, tagName]() {
+            emit renameTagRequested(id, tagName);
         });
-        menu.addAction(L("删除标签", "Delete tag"), [this, id, title]() {
-            emit deleteTagRequested(id, title);
+        menu.addAction(L("删除标签", "Delete tag"), [this, id, tagName]() {
+            emit deleteTagRequested(id, tagName);
+        });
+        menu.exec(m_navTree->viewport()->mapToGlobal(pos));
+    } else if (kind == QStringLiteral("saved_search")) {
+        const int idx = id.toInt();
+        menu.addAction(L("删除此常用筛选", "Remove saved search"), [this, idx]() {
+            emit deleteSavedSearchRequested(idx);
         });
         menu.exec(m_navTree->viewport()->mapToGlobal(pos));
     }

@@ -179,9 +179,11 @@ pub struct AppSettings {
     #[serde(default)]
     pub clipper_token: String,
 
-    // --- Keyboard Shortcuts ---
+    // --- Keyboard Shortcuts & Saved Searches ---
     #[serde(default)]
     pub custom_keymaps: HashMap<String, String>,
+    #[serde(default)]
+    pub saved_searches: Vec<SavedSearch>,
 
     // --- Pinned Notes & Auto-Backup ---
     #[serde(default)]
@@ -360,6 +362,7 @@ impl Default for AppSettings {
             clipper_port: default_clipper_port(),
             clipper_token: String::new(),
             custom_keymaps: HashMap::new(),
+            saved_searches: Vec::new(),
             pinned_note_ids: Vec::new(),
             backup_enabled: false,
             backup_dir: String::new(),
@@ -396,11 +399,58 @@ impl AppSettings {
     }
 }
 
+/// User-saved search / smart view pinned in the sidebar.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedSearch {
+    pub name: String,
+    pub query: String,
+}
+
 /// Lightweight note reference attached to a resource usage entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceNoteRef {
     pub id: JotId,
     pub title: String,
+}
+
+/// Incoming backlink reference with surrounding context snippet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BacklinkRef {
+    pub id: JotId,
+    pub title: String,
+    #[serde(default)]
+    pub excerpt: String,
+}
+
+/// Outgoing `:/<id>` link target discovered inside a note.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutgoingLinkRef {
+    pub id: JotId,
+    /// `"note"` | `"resource"` | `"broken"`
+    pub kind: String,
+    pub title: String,
+    pub broken: bool,
+}
+
+/// Broken internal link reported by data integrity check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BrokenLinkRef {
+    pub note_id: JotId,
+    pub note_title: String,
+    pub target_id: JotId,
+}
+
+/// Structured report from SQLite + resource SHA-256 + link integrity inspection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IntegrityReport {
+    pub sqlite_ok: bool,
+    pub sqlite_messages: Vec<String>,
+    pub total_notes: usize,
+    pub total_folders: usize,
+    pub total_resources: usize,
+    pub missing_blobs: Vec<ResourceNoteRef>,
+    pub corrupt_blobs: Vec<ResourceNoteRef>,
+    pub broken_links: Vec<BrokenLinkRef>,
 }
 
 /// Attachment entry with referencing notes, for the "Note attachments..." manager.
@@ -512,13 +562,20 @@ impl Store {
         Self::init(conn, Some(resources_dir.as_ref().to_path_buf()))
     }
 
+    /// Flushes SQLite WAL frames into the main database file (safe prior to vault sealing/backup).
+    pub fn checkpoint_wal(&self) -> CoreResult<()> {
+        let conn = self.lock()?;
+        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+        Ok(())
+    }
+
     /// Opens an ephemeral in-memory SQLite database (with in-memory blob storage for tests).
     pub fn open_in_memory() -> CoreResult<Self> {
         let conn = Connection::open_in_memory()?;
         Self::init(conn, None)
     }
 
-    fn init(conn: Connection, resources_dir: Option<PathBuf>) -> CoreResult<Self> {
+    fn init(mut conn: Connection, resources_dir: Option<PathBuf>) -> CoreResult<Self> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.pragma_update(None, "busy_timeout", 5000)?;
@@ -539,6 +596,59 @@ impl Store {
             "ALTER TABLE folders ADD COLUMN sort_order REAL NOT NULL DEFAULT 0.0",
             [],
         );
+        // Idempotent migration for synced pinned state (`notes.is_pinned`)
+        let _ = conn.execute(
+            "ALTER TABLE notes ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        // One-time migration of legacy local `settings.pinned_note_ids` into `notes.is_pinned`
+        let pin_migrated: Option<String> = conn
+            .query_row(
+                "SELECT value FROM kv WHERE key = 'migrated_pinned_to_notes'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if pin_migrated.is_none() {
+            let legacy_settings: Option<String> = conn
+                .query_row("SELECT value FROM kv WHERE key = 'app_settings'", [], |r| {
+                    r.get(0)
+                })
+                .optional()?;
+            if let Some(raw) = legacy_settings {
+                if let Ok(s) = serde_json::from_str::<AppSettings>(&raw) {
+                    if !s.pinned_note_ids.is_empty() {
+                        let tx = conn.transaction()?;
+                        for raw_id in &s.pinned_note_ids {
+                            if let Ok(nid) = JotId::from_str(raw_id) {
+                                let changed = tx.execute(
+                                    "UPDATE notes SET is_pinned = 1 WHERE id = ?1 AND is_pinned = 0",
+                                    [nid.to_hex()],
+                                )?;
+                                if changed > 0 {
+                                    mark_dirty_tx(&tx, nid, ItemType::Note, false)?;
+                                }
+                            }
+                        }
+                        tx.execute(
+                            "INSERT OR REPLACE INTO kv(key, value) VALUES ('migrated_pinned_to_notes', '1')",
+                            [],
+                        )?;
+                        tx.commit()?;
+                    } else {
+                        let _ = conn.execute(
+                            "INSERT OR REPLACE INTO kv(key, value) VALUES ('migrated_pinned_to_notes', '1')",
+                            [],
+                        );
+                    }
+                }
+            } else {
+                let _ = conn.execute(
+                    "INSERT OR REPLACE INTO kv(key, value) VALUES ('migrated_pinned_to_notes', '1')",
+                    [],
+                );
+            }
+        }
         // Idempotent one-time migration from legacy raw-body FTS5 (`content='notes'`)
         // to zero-duplicate contentless FTS5 indexing `jot_plain()` stripped text.
         let fts_sql: Option<String> = conn
@@ -1018,7 +1128,7 @@ impl Store {
         if let Some(fid) = folder_id {
             let sql = format!(
                 "SELECT id, parent_id, title, substr(body, 1, 300), updated_time, user_updated_time,
-                        is_todo, todo_due, todo_completed, is_conflict, sort_order
+                        is_todo, todo_due, todo_completed, is_conflict, sort_order, is_pinned
                  FROM notes
                  WHERE parent_id = ?1 AND deleted_time IS NULL
                  ORDER BY {order_clause}
@@ -1032,7 +1142,7 @@ impl Store {
         } else {
             let sql = format!(
                 "SELECT id, parent_id, title, substr(body, 1, 300), updated_time, user_updated_time,
-                        is_todo, todo_due, todo_completed, is_conflict, sort_order
+                        is_todo, todo_due, todo_completed, is_conflict, sort_order, is_pinned
                  FROM notes
                  WHERE deleted_time IS NULL
                  ORDER BY {order_clause}
@@ -1045,6 +1155,34 @@ impl Store {
             }
         }
 
+        Ok(out)
+    }
+
+    /// Toggles `notes.is_pinned` and marks the note dirty so pinned state syncs across devices.
+    pub fn toggle_pin_note(&self, note_id: JotId) -> CoreResult<bool> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let mut note = get_note_tx(&tx, note_id)?
+            .ok_or_else(|| CoreError::NotFound(format!("note {note_id}")))?;
+        note.is_pinned = !note.is_pinned;
+        note.updated_time = now_ms();
+        upsert_note_tx(&tx, &note)?;
+        mark_dirty_tx(&tx, note.id, ItemType::Note, false)?;
+        tx.commit()?;
+        Ok(note.is_pinned)
+    }
+
+    /// Returns all non-deleted pinned note IDs (hex strings) synced via `notes.is_pinned`.
+    pub fn list_pinned_note_ids(&self) -> CoreResult<Vec<String>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id FROM notes WHERE is_pinned = 1 AND deleted_time IS NULL ORDER BY updated_time DESC",
+        )?;
+        let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
         Ok(out)
     }
 
@@ -1696,13 +1834,13 @@ pub(super) fn upsert_note_tx(tx: &Transaction<'_>, n: &Note) -> CoreResult<()> {
             user_created_time, user_updated_time, is_todo, todo_due, todo_completed,
             is_conflict, conflict_original_id, source_url, author,
             latitude, longitude, altitude, markup_language, sort_order,
-            encryption_applied, deleted_time
+            is_pinned, encryption_applied, deleted_time
          ) VALUES (
             ?1, ?2, ?3, ?4, ?5, ?6,
             ?7, ?8, ?9, ?10, ?11,
             ?12, ?13, ?14, ?15,
             ?16, ?17, ?18, ?19, ?20,
-            ?21, ?22
+            ?21, ?22, ?23
          )
          ON CONFLICT(id) DO UPDATE SET
             parent_id = excluded.parent_id,
@@ -1724,6 +1862,7 @@ pub(super) fn upsert_note_tx(tx: &Transaction<'_>, n: &Note) -> CoreResult<()> {
             altitude = excluded.altitude,
             markup_language = excluded.markup_language,
             sort_order = excluded.sort_order,
+            is_pinned = excluded.is_pinned,
             encryption_applied = excluded.encryption_applied,
             deleted_time = excluded.deleted_time",
         params![
@@ -1747,6 +1886,7 @@ pub(super) fn upsert_note_tx(tx: &Transaction<'_>, n: &Note) -> CoreResult<()> {
             n.altitude,
             i64::from(n.markup_language),
             n.order,
+            i64::from(n.is_pinned),
             i64::from(n.encryption_applied),
             n.deleted_time,
         ],
@@ -1761,7 +1901,7 @@ pub(super) fn get_note_tx(conn: &Connection, id: JotId) -> CoreResult<Option<Not
                     user_created_time, user_updated_time, is_todo, todo_due, todo_completed,
                     is_conflict, conflict_original_id, source_url, author,
                     latitude, longitude, altitude, markup_language, sort_order,
-                    encryption_applied, deleted_time
+                    is_pinned, encryption_applied, deleted_time
              FROM notes WHERE id = ?1",
             [id.to_hex()],
             |r| {
@@ -1786,8 +1926,9 @@ pub(super) fn get_note_tx(conn: &Connection, id: JotId) -> CoreResult<Option<Not
                     altitude: r.get(17)?,
                     markup_language: r.get::<_, i64>(18)? as u8,
                     order: r.get(19)?,
-                    encryption_applied: r.get::<_, i64>(20)? != 0,
-                    deleted_time: r.get(21)?,
+                    is_pinned: r.get::<_, i64>(20).unwrap_or(0) != 0,
+                    encryption_applied: r.get::<_, i64>(21)? != 0,
+                    deleted_time: r.get(22)?,
                 })
             },
         )
@@ -1815,6 +1956,7 @@ pub(super) fn get_note_tx(conn: &Connection, id: JotId) -> CoreResult<Option<Not
             altitude: r.altitude,
             markup_language: r.markup_language,
             order: r.order,
+            is_pinned: r.is_pinned,
             encryption_applied: r.encryption_applied,
             deleted_time: r.deleted_time,
         })),
@@ -1843,6 +1985,7 @@ struct RawNoteRow {
     altitude: Option<f64>,
     markup_language: u8,
     order: f64,
+    is_pinned: bool,
     encryption_applied: bool,
     deleted_time: Option<i64>,
 }
@@ -2123,6 +2266,7 @@ pub(super) fn map_summary(row: &Row<'_>) -> rusqlite::Result<CoreResult<NoteSumm
     let todo_completed: Option<i64> = row.get(8)?;
     let is_conflict: bool = row.get::<_, i64>(9)? != 0;
     let order: f64 = row.get(10).unwrap_or(0.0);
+    let is_pinned: bool = row.get::<_, i64>(11).unwrap_or(0) != 0;
 
     Ok((|| {
         Ok(NoteSummary {
@@ -2137,6 +2281,7 @@ pub(super) fn map_summary(row: &Row<'_>) -> rusqlite::Result<CoreResult<NoteSumm
             todo_completed,
             is_conflict,
             order,
+            is_pinned,
         })
     })())
 }
@@ -2642,5 +2787,124 @@ mod tests {
 
         store.delete_note(n1.id).unwrap();
         assert!(store.search("さしすせそ", 20).unwrap().is_empty());
+    }
+
+    #[test]
+    fn p0_synced_pin_trashed_folder_restore_and_conflict_overwrite() {
+        let store = Store::open_in_memory().unwrap();
+        let parent = store.create_folder("工作区", None).unwrap();
+        let child = store.create_folder("子项目", Some(parent.id)).unwrap();
+        let note = store
+            .create_note(Some(child.id), "原笔记", "第一版内容")
+            .unwrap();
+
+        // 1. Pinned state lives on Note and marks dirty for multi-device sync
+        assert!(store.toggle_pin_note(note.id).unwrap());
+        assert_eq!(
+            store.list_pinned_note_ids().unwrap(),
+            vec![note.id.to_hex()]
+        );
+        assert!(store.get_note(note.id).unwrap().unwrap().is_pinned);
+        assert!(!store.toggle_pin_note(note.id).unwrap());
+        assert!(store.list_pinned_note_ids().unwrap().is_empty());
+
+        // 2. Trash folder -> visible in list_trashed_folders -> restore_folder restores hierarchy & notes
+        store.trash_folder(parent.id).unwrap();
+        let trashed_folders = store.list_trashed_folders().unwrap();
+        assert_eq!(trashed_folders.len(), 2);
+        assert!(store.trash_count().unwrap() >= 3);
+        let restored_notes = store.restore_folder(parent.id).unwrap();
+        assert_eq!(restored_notes, 1);
+        assert!(store.list_trashed_folders().unwrap().is_empty());
+        assert!(store
+            .get_note(note.id)
+            .unwrap()
+            .unwrap()
+            .deleted_time
+            .is_none());
+
+        // 3. Conflict overwrite saves safety revision of original & removes conflict copy
+        let copy = store.handle_note_conflict(note.id).unwrap().unwrap();
+        store
+            .update_note(
+                copy.id,
+                NoteUpdate {
+                    body: Some("冲突副本合并内容".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let merged = store.overwrite_note_from_conflict(copy.id).unwrap();
+        assert_eq!(merged.id, note.id);
+        assert_eq!(merged.body, "冲突副本合并内容");
+        assert!(store.get_note(copy.id).unwrap().is_none());
+        let revs = store.list_revisions(note.id).unwrap();
+        assert!(!revs.is_empty());
+    }
+
+    #[test]
+    fn p1_p2_backlinks_outgoing_merge_integrity_and_e2ee_recovery() {
+        let store = Store::open_in_memory().unwrap();
+        let f = store.create_folder("知识库", None).unwrap();
+        let n1 = store
+            .create_note(Some(f.id), "笔记A", "第一段内容")
+            .unwrap();
+        let missing_id = JotId::new();
+        let n2 = store
+            .create_note(
+                Some(f.id),
+                "笔记B",
+                format!(
+                    "引用了 [笔记A](:/{}) 和断链 [无](:/{})",
+                    n1.id.to_hex(),
+                    missing_id.to_hex()
+                ),
+            )
+            .unwrap();
+        store.add_tag_to_note(n1.id, "重要").unwrap();
+        store.add_tag_to_note(n2.id, "复习").unwrap();
+
+        // Backlinks include context excerpt
+        let bl = store.list_backlinks(n1.id).unwrap();
+        assert_eq!(bl.len(), 1);
+        assert_eq!(bl[0].id, n2.id);
+        assert!(bl[0].excerpt.contains("引用了"));
+
+        // Outgoing links classify note vs broken
+        let ol = store.list_outgoing_links(n2.id).unwrap();
+        assert_eq!(ol.len(), 2);
+        assert!(ol
+            .iter()
+            .any(|x| x.id == n1.id && x.kind == "note" && !x.broken));
+        assert!(ol.iter().any(|x| x.id == missing_id && x.broken));
+
+        // Integrity check reports SQLite OK + detects the broken link
+        let rep = store.run_integrity_check().unwrap();
+        assert!(rep.sqlite_ok);
+        assert_eq!(rep.broken_links.len(), 1);
+
+        // Merge notes unions tags & trashes originals safely
+        let merged = store.merge_notes(&[n1.id, n2.id], "合并合集").unwrap();
+        assert!(merged.body.contains("第一段内容"));
+        assert!(merged.body.contains("---"));
+        let mtags = store.get_note_tags(merged.id).unwrap();
+        assert_eq!(mtags.len(), 2);
+        assert_eq!(
+            store.remove_tag_from_notes(&[merged.id], "复习").unwrap(),
+            1
+        );
+        assert_eq!(store.get_note_tags(merged.id).unwrap().len(), 1);
+
+        // E2EE recovery key export + passphrase recovery without knowing old passphrase
+        store.enable_e2ee("old-pass-123").unwrap();
+        let rkey = store.export_e2ee_recovery_key().unwrap();
+        assert!(rkey.contains('-'));
+        store.lock_e2ee().unwrap();
+        let st = store
+            .recover_e2ee_with_key(&rkey, "brand-new-pass")
+            .unwrap();
+        assert!(st.unlocked);
+        store.lock_e2ee().unwrap();
+        assert!(store.unlock_e2ee("brand-new-pass").unwrap().unlocked);
     }
 }

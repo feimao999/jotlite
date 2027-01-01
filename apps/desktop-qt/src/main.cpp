@@ -1,5 +1,7 @@
 #include <QApplication>
 #include <QDir>
+#include <QInputDialog>
+#include <QLineEdit>
 #include <QMessageBox>
 #include <QPixmapCache>
 #include <QStandardPaths>
@@ -29,7 +31,7 @@ int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("JotLite"));
     app.setOrganizationName(QStringLiteral("JotLite"));
-    app.setApplicationVersion(QStringLiteral("0.3.13"));
+    app.setApplicationVersion(QStringLiteral("0.4.0"));
     app.setWindowIcon(QIcon(QStringLiteral(":/icon.png")));
     app.setQuitOnLastWindowClosed(false);
     QPixmapCache::setCacheLimit(4096); // 4 MB cap instead of Qt's 10 MB default
@@ -46,6 +48,30 @@ int main(int argc, char *argv[]) {
     SingleInstanceGuard instanceGuard(dataDir);
     if (!instanceGuard.tryAcquire()) {
         return 0;
+    }
+
+    // If local vault startup password lock is enabled, prompt & decrypt jotlite.db.enc before opening SQLite.
+    if (JotClient::isVaultLocked(dataDir)) {
+        QString prompt = QStringLiteral("此设备已启用本地数据库加密与启动口令锁。\n请输入启动口令解锁 JotLite：");
+        while (true) {
+            bool ok = false;
+            const QString pass = QInputDialog::getText(
+                nullptr,
+                QStringLiteral("解锁 JotLite 本地加密库"),
+                prompt,
+                QLineEdit::Password,
+                QString(),
+                &ok
+            );
+            if (!ok) {
+                return 0;
+            }
+            QString unlockErr;
+            if (JotClient::unlockVault(dataDir, pass, &unlockErr)) {
+                break;
+            }
+            prompt = QStringLiteral("解锁失败：%1\n\n请重新输入启动口令：").arg(unlockErr);
+        }
     }
 
     JotClient client;

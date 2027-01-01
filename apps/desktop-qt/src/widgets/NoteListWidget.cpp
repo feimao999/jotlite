@@ -204,6 +204,8 @@ QVariant NoteListModel::data(const QModelIndex &index, int role) const {
     case IsTrashRole: return e.isTrash;
     case IsSearchHitRole: return e.isSearchHit;
     case IsPinnedRole: return e.isPinned;
+    case IsFolderRole: return e.isFolder;
+    case FolderNoteCountRole: return e.folderNoteCount;
     case OrderRole: return e.order;
     default: return {};
     }
@@ -294,13 +296,19 @@ public:
         const bool completed = index.data(NoteListModel::TodoCompletedRole).toBool();
         const bool isConflict = index.data(NoteListModel::IsConflictRole).toBool();
         const bool isPinned = index.data(NoteListModel::IsPinnedRole).toBool();
+        const bool isFolder = index.data(NoteListModel::IsFolderRole).toBool();
+        const int folderNoteCount = index.data(NoteListModel::FolderNoteCountRole).toInt();
         const qint64 todoDue = index.data(NoteListModel::TodoDueRole).toLongLong();
         const QString title = index.data(NoteListModel::TitleRole).toString();
         const QString excerpt = index.data(NoteListModel::ExcerptRole).toString();
         const qint64 ts = index.data(NoteListModel::UpdatedAtRole).toLongLong();
 
         int textLeft = r.left() + 18;
-        if (isTodo) {
+        if (isFolder) {
+            const QRect icRect(r.left() + 16, r.top() + (r.height() - 14) / 2, 14, 14);
+            IconProvider::icon(QStringLiteral("book"), palette.accent, 14).paint(p, icRect);
+            textLeft = icRect.right() + 8;
+        } else if (isTodo) {
             const QRect cb = checkboxRectFor(r);
             textLeft = cb.right() + 10;
 
@@ -333,6 +341,22 @@ public:
         p->setPen(textCol);
 
         int rightLimit = r.right() - 4;
+        if (isFolder) {
+            const QString badgeText = L("笔记本 (%1)", "Notebook (%1)").arg(folderNoteCount);
+            QFont bf = titleFont;
+            bf.setPixelSize(10);
+            p->setFont(bf);
+            const int bw = p->fontMetrics().horizontalAdvance(badgeText) + 10;
+            const QRect badge(rightLimit - bw - 2, r.top() + (r.height() - 17) / 2, bw, 17);
+            p->setPen(Qt::NoPen);
+            p->setBrush(QColor(palette.bgHover));
+            p->drawRoundedRect(badge, 3, 3);
+            p->setPen(QColor(palette.fgMuted));
+            p->drawText(badge, Qt::AlignCenter, badgeText);
+            p->setFont(titleFont);
+            p->setPen(textCol);
+            rightLimit = badge.left() - 6;
+        }
         if (isPinned) {
             const QRect pinRect(rightLimit - 16, r.top() + (r.height() - 13) / 2, 13, 13);
             IconProvider::icon(QStringLiteral("pin"), palette.accent, 12).paint(p, pinRect);
@@ -565,6 +589,13 @@ NoteListWidget::NoteListWidget(QWidget *parent) : QWidget(parent) {
             m_searchInput->setFocus();
         }
     });
+    m_saveSearchAct = m_searchInput->addAction(QIcon(), QLineEdit::TrailingPosition);
+    m_saveSearchAct->setToolTip(L("保存当前搜索到侧边栏常用筛选", "Save current search to sidebar"));
+    m_saveSearchAct->setVisible(false);
+    connect(m_saveSearchAct, &QAction::triggered, this, [this]() {
+        const QString q = searchText().trimmed();
+        if (!q.isEmpty()) emit saveSearchRequested(q);
+    });
     m_searchInput->installEventFilter(this);
     qApp->installEventFilter(this);
     buildFilterPopup();
@@ -763,6 +794,10 @@ void NoteListWidget::updateSearchTrailingIcon() {
         m_searchIconAct->setIcon(IconProvider::icon(QStringLiteral("search"), m_palette.accent, 14));
         m_searchIconAct->setToolTip(L("搜索笔记 (Ctrl+Shift+F)", "Search notes (Ctrl+Shift+F)"));
     }
+    if (m_saveSearchAct) {
+        m_saveSearchAct->setIcon(IconProvider::icon(QStringLiteral("pin"), m_palette.accent, 13));
+        m_saveSearchAct->setVisible(hasQuery);
+    }
 }
 
 void NoteListWidget::rebuildFilterChipsUi() {
@@ -923,7 +958,9 @@ void NoteListWidget::setNotes(const QJsonArray &notes, bool isTrash, bool isSear
             e.todoDue = o.value(QStringLiteral("todo_due")).toInteger();
             e.isConflict = o.value(QStringLiteral("is_conflict")).toBool();
             e.isTrash = isTrash;
-            e.isPinned = !isTrash && m_pinnedNoteIds.contains(e.id);
+            e.isFolder = o.value(QStringLiteral("item_kind")).toString() == QStringLiteral("folder");
+            e.folderNoteCount = o.value(QStringLiteral("note_count")).toInt();
+            e.isPinned = !isTrash && !e.isFolder && (o.value(QStringLiteral("is_pinned")).toBool() || m_pinnedNoteIds.contains(e.id));
             e.order = o.value(QStringLiteral("order")).toDouble(0.0);
         }
         if (!isTrash && !isSearch && !m_showCompletedTodos && e.isTodo && e.todoCompleted) {
@@ -966,6 +1003,18 @@ void NoteListWidget::setNotes(const QJsonArray &notes, bool isTrash, bool isSear
 
 void NoteListWidget::setPinnedNoteIds(const QSet<QString> &pinnedIds) {
     m_pinnedNoteIds = pinnedIds;
+}
+
+QString NoteListWidget::firstNoteId() const {
+    for (const auto &e : m_model->entries()) {
+        if (!e.isFolder) return e.id;
+    }
+    return {};
+}
+
+bool NoteListWidget::isFolderItem(const QString &itemId) const {
+    const int idx = m_model->indexOfId(itemId);
+    return idx >= 0 && m_model->entries().at(idx).isFolder;
 }
 
 void NoteListWidget::setUncompletedTodosOnTop(bool onTop) {

@@ -8,6 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::stream::{self, StreamExt};
 use jot_model::{ItemEnvelope, ItemType, JotId, SyncInfo};
@@ -249,16 +250,39 @@ impl WebDavSyncClient {
     }
 
     /// Executes a complete incremental two-way sync cycle against WebDAV.
-    pub async fn sync<F>(&self, store: &Store, mut on_progress: F) -> CoreResult<SyncReport>
+    pub async fn sync<F>(&self, store: &Store, on_progress: F) -> CoreResult<SyncReport>
     where
         F: FnMut(SyncProgress),
     {
+        let never = AtomicBool::new(false);
+        self.sync_with_cancel(store, &never, on_progress).await
+    }
+
+    pub async fn sync_with_cancel<F>(
+        &self,
+        store: &Store,
+        cancel: &AtomicBool,
+        mut on_progress: F,
+    ) -> CoreResult<SyncReport>
+    where
+        F: FnMut(SyncProgress),
+    {
+        let check_cancel = || -> CoreResult<()> {
+            if cancel.load(Ordering::Relaxed) {
+                Err(CoreError::SyncCancelled)
+            } else {
+                Ok(())
+            }
+        };
+
         on_progress(SyncProgress::Started);
+        check_cancel()?;
         let mut report = SyncReport::default();
 
         // Phase 0: Ensure remote collections exist.
         self.ensure_dir("items").await?;
         self.ensure_dir("resources").await?;
+        check_cancel()?;
 
         // Phase 1: Exchange E2EE `sync_info.json`.
         if let Some(raw_info) = self.get_bytes("sync_info.json").await? {
@@ -296,15 +320,22 @@ impl WebDavSyncClient {
         }
 
         // Phase 3: Push local dirty items.
+        check_cancel()?;
         let dirty = store.list_dirty_items()?;
+        let dirty_total = dirty.len();
         if !dirty.is_empty() {
-            on_progress(SyncProgress::Pushing { total: dirty.len() });
+            on_progress(SyncProgress::Pushing {
+                done: 0,
+                total: dirty_total,
+            });
         }
 
         let mut conflicted_ids: HashSet<JotId> = HashSet::new();
         let mut pushed_ids: HashSet<JotId> = HashSet::new();
+        let mut pushed_done = 0usize;
 
         for item in dirty {
+            check_cancel()?;
             let id_hex = item.item_id.to_hex();
             let remote_tag = remote_tags.get(&item.item_id).cloned();
             let known = known_remote.get(&id_hex).cloned();
@@ -386,6 +417,11 @@ impl WebDavSyncClient {
             }
             report.pushed += 1;
             pushed_ids.insert(item.item_id);
+            pushed_done += 1;
+            on_progress(SyncProgress::Pushing {
+                done: pushed_done,
+                total: dirty_total,
+            });
         }
 
         // Refresh PROPFIND if any server omitted ETag on PUT so we record accurate server tags.
@@ -439,6 +475,9 @@ impl WebDavSyncClient {
 
         let downloaded: Vec<CoreResult<FetchedDavItem>> =
             stream::iter(to_download.into_iter().map(|(id, tag)| async move {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err(CoreError::SyncCancelled);
+                }
                 let raw = self
                     .get_bytes(&format!("items/{}.json", id.to_hex()))
                     .await?;
@@ -449,6 +488,9 @@ impl WebDavSyncClient {
                 let blob = if download_blobs {
                     if let Some(ref d) = doc {
                         if d.item_type == ItemType::Resource {
+                            if cancel.load(Ordering::Relaxed) {
+                                return Err(CoreError::SyncCancelled);
+                            }
                             self.get_bytes(&format!("resources/{}", id.to_hex()))
                                 .await?
                         } else {
@@ -466,6 +508,8 @@ impl WebDavSyncClient {
             .collect()
             .await;
 
+        check_cancel()?;
+        let mut blobs_done = 0usize;
         let mut remote_changes: Vec<RemoteChange> = Vec::new();
         for res in downloaded {
             let item = res?;
@@ -476,6 +520,7 @@ impl WebDavSyncClient {
                     let plain_blob =
                         store.decode_incoming_blob(doc.id, blob_bytes, was_encrypted)?;
                     store.write_resource_blob(doc.id, &plain_blob)?;
+                    blobs_done += 1;
                 }
                 known_remote.insert(
                     doc.id.to_hex(),
@@ -539,6 +584,8 @@ impl WebDavSyncClient {
         on_progress(SyncProgress::Pulling {
             cursor: 0,
             fetched: report.pulled + report.deleted,
+            blobs_done,
+            blobs_total: blobs_done,
         });
         on_progress(SyncProgress::Completed {
             report: report.clone(),

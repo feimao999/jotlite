@@ -11,12 +11,19 @@ pub struct ExternalEditorUpdateEvent {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClipperAuthRequestEvent {
+    pub auth_token: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "event", content = "payload")]
 pub enum RuntimeEvent {
     #[serde(rename = "sync-progress")]
     SyncProgress(SyncProgress),
     #[serde(rename = "clipper-note-created")]
     ClipperNoteCreated(Box<Note>),
+    #[serde(rename = "clipper-auth-requested")]
+    ClipperAuthRequested(ClipperAuthRequestEvent),
     #[serde(rename = "external-editor-updated")]
     ExternalEditorUpdated(ExternalEditorUpdateEvent),
 }

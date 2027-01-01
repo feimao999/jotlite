@@ -1,9 +1,16 @@
 #include "TrayAndHotkey.h"
 
 #include <QApplication>
+#include <QCoreApplication>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QKeySequence>
 #include <QMainWindow>
 #include <QMenu>
+#include <QSettings>
+#include <QStandardPaths>
+#include <QTextStream>
 #include <QTimer>
 
 #include "core/I18n.h"
@@ -55,6 +62,10 @@ void TrayAndHotkey::configureTray(bool show) {
                 toggleMainWindow();
             }
         });
+        connect(m_tray, &QSystemTrayIcon::messageClicked, this, [this]() {
+            showMainWindow();
+            emit notificationClicked();
+        });
     }
     m_tray->show();
 }
@@ -73,12 +84,80 @@ void TrayAndHotkey::showNotification(const QString &title, const QString &messag
     }
     // Temporarily display a system notification even when tray icon is disabled
     auto *tempTray = new QSystemTrayIcon(m_window ? m_window->windowIcon() : QIcon(), this);
+    connect(tempTray, &QSystemTrayIcon::messageClicked, this, [this]() {
+        showMainWindow();
+        emit notificationClicked();
+    });
     tempTray->show();
     tempTray->showMessage(title, message, QSystemTrayIcon::Information, 6000);
     QTimer::singleShot(7000, tempTray, [tempTray]() {
         tempTray->hide();
         tempTray->deleteLater();
     });
+}
+
+bool TrayAndHotkey::isAutostartEnabled() {
+#ifdef Q_OS_WIN
+    QSettings reg(QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+                  QSettings::NativeFormat);
+    return !reg.value(QStringLiteral("JotLite")).toString().trimmed().isEmpty();
+#elif defined(Q_OS_LINUX)
+    const QString path = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)
+        + QStringLiteral("/autostart/jotlite.desktop");
+    return QFileInfo::exists(path);
+#else
+    return false;
+#endif
+}
+
+bool TrayAndHotkey::setAutostartEnabled(bool enable, QString *errorOut) {
+#ifdef Q_OS_WIN
+    QSettings reg(QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+                  QSettings::NativeFormat);
+    if (enable) {
+        const QString exe = QDir::toNativeSeparators(QCoreApplication::applicationFilePath());
+        reg.setValue(QStringLiteral("JotLite"), QStringLiteral("\"%1\"").arg(exe));
+    } else {
+        reg.remove(QStringLiteral("JotLite"));
+    }
+    reg.sync();
+    if (reg.status() != QSettings::NoError) {
+        if (errorOut) *errorOut = L("写入 Windows 启动项失败", "Failed to update Windows startup entry");
+        return false;
+    }
+    return true;
+#elif defined(Q_OS_LINUX)
+    const QString dirPath = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)
+        + QStringLiteral("/autostart");
+    const QString filePath = dirPath + QStringLiteral("/jotlite.desktop");
+    if (!enable) {
+        if (QFile::exists(filePath) && !QFile::remove(filePath)) {
+            if (errorOut) *errorOut = L("删除 Linux 自启动文件失败", "Failed to remove Linux autostart desktop file");
+            return false;
+        }
+        return true;
+    }
+    QDir().mkpath(dirPath);
+    QFile f(filePath);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate | QIODevice::Text)) {
+        if (errorOut) *errorOut = L("写入 Linux 自启动文件失败", "Failed to write Linux autostart desktop file");
+        return false;
+    }
+    QTextStream ts(&f);
+    ts << "[Desktop Entry]\n"
+       << "Type=Application\n"
+       << "Name=JotLite\n"
+       << "Exec=\"" << QCoreApplication::applicationFilePath() << "\"\n"
+       << "Icon=jotlite\n"
+       << "Terminal=false\n"
+       << "X-GNOME-Autostart-enabled=true\n";
+    f.close();
+    return true;
+#else
+    Q_UNUSED(enable);
+    if (errorOut) *errorOut = L("当前平台暂不支持开机自启", "Autostart not supported on this platform");
+    return false;
+#endif
 }
 
 void TrayAndHotkey::toggleMainWindow() {

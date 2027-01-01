@@ -138,29 +138,49 @@ NoteWindow::NoteWindow(
 
     m_findBar = new FindReplaceBar(central);
     m_findBar->setTheme(palette);
-    connect(m_findBar, &FindReplaceBar::findNextRequested, this, [this](const QString &q, bool cs) {
-        const bool ok = m_isWysiwyg ? m_wysiwyg->findText(q, false, cs) : m_codeEditor->findText(q, false, cs);
-        if (!m_isWysiwyg && m_preview) {
-            m_preview->setSearchHighlightTerms(q.isEmpty() ? QStringList{} : QStringList{q}, false);
+    auto updateWinMatchCount = [this](const QString &q, bool cs, bool ww, bool rx) {
+        if (m_isWysiwyg) {
+            m_findBar->setStatus(QString());
+        } else {
+            const auto info = m_codeEditor->matchCountInfo(q, cs, ww, rx);
+            m_findBar->setMatchCount(info.first, info.second);
         }
-        m_findBar->setStatus(ok ? QString() : L("未找到匹配项", "No match"));
+    };
+    connect(m_findBar, &FindReplaceBar::queryOptionsChanged, this, [this, updateWinMatchCount](const QString &q, bool cs, bool ww, bool rx) {
+        if (!m_isWysiwyg && m_preview) {
+            m_preview->setSearchHighlightTerms((q.isEmpty() || rx) ? QStringList{} : QStringList{q}, false);
+        }
+        updateWinMatchCount(q, cs, ww, rx);
     });
-    connect(m_findBar, &FindReplaceBar::findPrevRequested, this, [this](const QString &q, bool cs) {
-        const bool ok = m_isWysiwyg ? m_wysiwyg->findText(q, true, cs) : m_codeEditor->findText(q, true, cs);
+    connect(m_findBar, &FindReplaceBar::findNextRequested, this, [this, updateWinMatchCount](const QString &q, bool cs, bool ww, bool rx) {
+        const bool ok = m_isWysiwyg ? m_wysiwyg->findText(q, false, cs)
+                                    : m_codeEditor->findText(q, false, cs, ww, rx);
         if (!m_isWysiwyg && m_preview) {
-            m_preview->setSearchHighlightTerms(q.isEmpty() ? QStringList{} : QStringList{q}, false);
+            m_preview->setSearchHighlightTerms((q.isEmpty() || rx) ? QStringList{} : QStringList{q}, false);
         }
-        m_findBar->setStatus(ok ? QString() : L("未找到匹配项", "No match"));
+        if (m_isWysiwyg) m_findBar->setStatus(ok ? QString() : L("未找到匹配项", "No match"));
+        else updateWinMatchCount(q, cs, ww, rx);
+    });
+    connect(m_findBar, &FindReplaceBar::findPrevRequested, this, [this, updateWinMatchCount](const QString &q, bool cs, bool ww, bool rx) {
+        const bool ok = m_isWysiwyg ? m_wysiwyg->findText(q, true, cs)
+                                    : m_codeEditor->findText(q, true, cs, ww, rx);
+        if (!m_isWysiwyg && m_preview) {
+            m_preview->setSearchHighlightTerms((q.isEmpty() || rx) ? QStringList{} : QStringList{q}, false);
+        }
+        if (m_isWysiwyg) m_findBar->setStatus(ok ? QString() : L("未找到匹配项", "No match"));
+        else updateWinMatchCount(q, cs, ww, rx);
     });
     connect(m_findBar, &FindReplaceBar::closed, this, [this]() {
         if (m_preview) m_preview->setSearchHighlightTerms({}, false);
     });
-    connect(m_findBar, &FindReplaceBar::replaceOneRequested, this, [this](const QString &q, const QString &rep, bool cs) {
-        const int n = m_isWysiwyg ? m_wysiwyg->replaceCurrent(q, rep, cs) : m_codeEditor->replaceCurrent(q, rep, cs);
+    connect(m_findBar, &FindReplaceBar::replaceOneRequested, this, [this](const QString &q, const QString &rep, bool cs, bool ww, bool rx) {
+        const int n = m_isWysiwyg ? m_wysiwyg->replaceCurrent(q, rep, cs)
+                                  : m_codeEditor->replaceCurrent(q, rep, cs, ww, rx);
         m_findBar->setStatus(L("已替换 ", "Replaced ") + QString::number(n));
     });
-    connect(m_findBar, &FindReplaceBar::replaceAllRequested, this, [this](const QString &q, const QString &rep, bool cs) {
-        const int n = m_isWysiwyg ? m_wysiwyg->replaceAll(q, rep, cs) : m_codeEditor->replaceAll(q, rep, cs);
+    connect(m_findBar, &FindReplaceBar::replaceAllRequested, this, [this](const QString &q, const QString &rep, bool cs, bool ww, bool rx) {
+        const int n = m_isWysiwyg ? m_wysiwyg->replaceAll(q, rep, cs)
+                                  : m_codeEditor->replaceAll(q, rep, cs, ww, rx);
         m_findBar->setStatus(L("共替换 ", "Replaced ") + QString::number(n));
     });
     root->addWidget(m_findBar);

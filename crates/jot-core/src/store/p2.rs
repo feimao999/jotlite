@@ -1,18 +1,20 @@
 //! P2 Store extensions: Resources (attachments), Tags, Todos, Trash, Conflicts, and Import/Export helpers.
 
 use std::path::Path;
+use std::str::FromStr;
 
 use jot_model::{
-    now_ms, Folder, ItemType, JotId, Note, NoteSort, NoteSummary, NoteTag, Resource, Tag,
-    TagSummary, TrashedNoteSummary,
+    now_ms, Folder, ItemType, JotId, Note, NoteSort, NoteSummary, NoteTag, Resource, Revision, Tag,
+    TagSummary, TrashedFolderSummary, TrashedNoteSummary,
 };
 use rusqlite::{params, OptionalExtension};
 use sha2::{Digest, Sha256};
 
 use super::{
     get_folder_tx, get_note_tx, make_excerpt, map_summary, mark_deleted_tx, mark_dirty_tx,
-    note_sort_clause, parse_id, parse_opt_id, upsert_folder_tx, upsert_note_tx, ResourceNoteRef,
-    ResourceUsage, Store, SyncDiagnostics,
+    note_sort_clause, parse_id, parse_opt_id, upsert_folder_tx, upsert_note_tx, BacklinkRef,
+    BrokenLinkRef, IntegrityReport, OutgoingLinkRef, ResourceNoteRef, ResourceUsage, Store,
+    SyncDiagnostics,
 };
 use crate::{CoreError, CoreResult};
 
@@ -409,7 +411,7 @@ impl Store {
         let sql = format!(
             "SELECT n.id, n.parent_id, n.title, substr(n.body, 1, 300),
                     n.updated_time, n.user_updated_time, n.is_todo, n.todo_due,
-                    n.todo_completed, n.is_conflict, n.sort_order
+                    n.todo_completed, n.is_conflict, n.sort_order, n.is_pinned
              FROM notes n
              JOIN note_tags nt ON nt.note_id = n.id
              WHERE nt.tag_id = ?1 AND n.deleted_time IS NULL
@@ -487,7 +489,7 @@ impl Store {
         let sql = format!(
             "SELECT id, parent_id, title, substr(body, 1, 300),
                     updated_time, user_updated_time, is_todo, todo_due,
-                    todo_completed, is_conflict, sort_order
+                    todo_completed, is_conflict, sort_order, is_pinned
              FROM notes
              WHERE {filter}
              ORDER BY CASE WHEN todo_completed IS NULL THEN 0 ELSE 1 END ASC, {order_clause}
@@ -727,14 +729,174 @@ impl Store {
         Ok(out)
     }
 
+    pub fn list_trashed_folders(&self) -> CoreResult<Vec<TrashedFolderSummary>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT f.id, f.parent_id, f.title, f.deleted_time, f.updated_time,
+                    (SELECT COUNT(*) FROM notes n WHERE n.parent_id = f.id AND n.deleted_time IS NOT NULL) AS note_count
+             FROM folders f
+             WHERE f.deleted_time IS NOT NULL
+             ORDER BY f.deleted_time DESC, f.title COLLATE NOCASE ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<String>>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, i64>(5)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for r in rows {
+            let (id_s, pid_s, title, deleted_time, updated_time, note_count) = r?;
+            out.push(TrashedFolderSummary {
+                id: parse_id(&id_s)?,
+                parent_id: parse_opt_id(pid_s)?,
+                title,
+                note_count: note_count.max(0) as usize,
+                deleted_time,
+                updated_time,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Restores a trashed folder, its ancestor chain (if also trashed), all descendant trashed
+    /// subfolders, and all trashed notes inside them. Returns total restored notes count.
+    pub fn restore_folder(&self, id: JotId) -> CoreResult<usize> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let now = now_ms();
+
+        let target =
+            get_folder_tx(&tx, id)?.ok_or_else(|| CoreError::NotFound(format!("folder {id}")))?;
+
+        // 1. Restore trashed ancestor chain so restored folder is visible in the notebook tree.
+        let mut cur_parent = target.parent_id;
+        while let Some(pid) = cur_parent {
+            if let Some(mut parent_f) = get_folder_tx(&tx, pid)? {
+                cur_parent = parent_f.parent_id;
+                if parent_f.deleted_time.is_some() {
+                    parent_f.deleted_time = None;
+                    parent_f.updated_time = now;
+                    upsert_folder_tx(&tx, &parent_f)?;
+                    mark_dirty_tx(&tx, parent_f.id, ItemType::Folder, false)?;
+                }
+            } else {
+                break;
+            }
+        }
+
+        // 2. Collect folder + all trashed descendant folders via BFS.
+        let mut folder_ids = vec![id];
+        let mut idx = 0;
+        while idx < folder_ids.len() {
+            let cur = folder_ids[idx].to_hex();
+            idx += 1;
+            let mut stmt = tx.prepare(
+                "SELECT id FROM folders WHERE parent_id = ?1 AND deleted_time IS NOT NULL",
+            )?;
+            let kids: Vec<String> = stmt
+                .query_map([cur], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for cid in kids {
+                folder_ids.push(parse_id(&cid)?);
+            }
+        }
+
+        // 3. Restore folders and their trashed notes.
+        let mut restored_notes = 0usize;
+        for fid in &folder_ids {
+            tx.execute(
+                "UPDATE folders SET deleted_time = NULL, updated_time = ?1 WHERE id = ?2",
+                params![now, fid.to_hex()],
+            )?;
+            mark_dirty_tx(&tx, *fid, ItemType::Folder, false)?;
+
+            let mut nstmt = tx.prepare(
+                "SELECT id FROM notes WHERE parent_id = ?1 AND deleted_time IS NOT NULL",
+            )?;
+            let nids: Vec<String> = nstmt
+                .query_map([fid.to_hex()], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(nstmt);
+            for nid_str in nids {
+                let nid = parse_id(&nid_str)?;
+                tx.execute(
+                    "UPDATE notes SET deleted_time = NULL, updated_time = ?1 WHERE id = ?2",
+                    params![now, nid_str],
+                )?;
+                mark_dirty_tx(&tx, nid, ItemType::Note, false)?;
+                restored_notes += 1;
+            }
+        }
+
+        tx.commit()?;
+        Ok(restored_notes)
+    }
+
+    /// Permanently purges a trashed folder, its descendant trashed folders, and their trashed notes.
+    pub fn purge_folder(&self, id: JotId) -> CoreResult<usize> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+
+        let mut folder_ids = vec![id];
+        let mut idx = 0;
+        while idx < folder_ids.len() {
+            let cur = folder_ids[idx].to_hex();
+            idx += 1;
+            let mut stmt = tx.prepare(
+                "SELECT id FROM folders WHERE parent_id = ?1 AND deleted_time IS NOT NULL",
+            )?;
+            let kids: Vec<String> = stmt
+                .query_map([cur], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for cid in kids {
+                folder_ids.push(parse_id(&cid)?);
+            }
+        }
+
+        let mut purged_notes = 0usize;
+        for fid in &folder_ids {
+            let mut nstmt = tx.prepare(
+                "SELECT id FROM notes WHERE parent_id = ?1 AND deleted_time IS NOT NULL",
+            )?;
+            let nids: Vec<String> = nstmt
+                .query_map([fid.to_hex()], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(nstmt);
+            for nid_str in nids {
+                let nid = parse_id(&nid_str)?;
+                tx.execute("DELETE FROM notes WHERE id = ?1", [&nid_str])?;
+                mark_deleted_tx(&tx, nid, ItemType::Note)?;
+                purged_notes += 1;
+            }
+        }
+
+        for fid in folder_ids {
+            tx.execute("DELETE FROM folders WHERE id = ?1", [fid.to_hex()])?;
+            mark_deleted_tx(&tx, fid, ItemType::Folder)?;
+        }
+
+        tx.commit()?;
+        Ok(purged_notes)
+    }
+
     pub fn trash_count(&self) -> CoreResult<usize> {
         let conn = self.lock()?;
-        let count: i64 = conn.query_row(
+        let note_cnt: i64 = conn.query_row(
             "SELECT COUNT(*) FROM notes WHERE deleted_time IS NOT NULL",
             [],
             |r| r.get(0),
         )?;
-        Ok(count.max(0) as usize)
+        let folder_cnt: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM folders WHERE deleted_time IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok((note_cnt.max(0) + folder_cnt.max(0)) as usize)
     }
 
     // ========================================================================
@@ -746,7 +908,7 @@ impl Store {
         let mut stmt = conn.prepare(
             "SELECT id, parent_id, title, substr(body, 1, 300),
                     updated_time, user_updated_time, is_todo, todo_due,
-                    todo_completed, is_conflict, sort_order
+                    todo_completed, is_conflict, sort_order, is_pinned
              FROM notes
              WHERE is_conflict = 1 AND deleted_time IS NULL
              ORDER BY updated_time DESC
@@ -798,6 +960,71 @@ impl Store {
         mark_dirty_tx(&tx, note.id, ItemType::Note, false)?;
         tx.commit()?;
         Ok(note)
+    }
+
+    /// Overwrites the original note (`conflict_original_id`) using this conflict copy's title & body,
+    /// saving a safety revision snapshot of the original note first, then deleting the conflict copy.
+    pub fn overwrite_note_from_conflict(&self, conflict_note_id: JotId) -> CoreResult<Note> {
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let conflict = get_note_tx(&tx, conflict_note_id)?
+            .ok_or_else(|| CoreError::NotFound(format!("conflict note {conflict_note_id}")))?;
+        let orig_id = conflict
+            .conflict_original_id
+            .ok_or_else(|| CoreError::InvalidInput("此冲突副本没有关联的原笔记 ID".to_string()))?;
+        let mut orig = get_note_tx(&tx, orig_id)?
+            .ok_or_else(|| CoreError::NotFound(format!("original note {orig_id}")))?;
+        let now = now_ms();
+
+        // Save safety revision of the original note before overwriting.
+        let safety_rev = Revision {
+            id: JotId::new(),
+            item_type: ItemType::Note,
+            item_id: orig.id,
+            title: orig.title.clone(),
+            body: orig.body.clone(),
+            created_time: now,
+            updated_time: now,
+            encryption_applied: false,
+        };
+        tx.execute(
+            "INSERT INTO revisions(id, item_type, item_id, title, body, created_time, updated_time, encryption_applied)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)",
+            params![
+                safety_rev.id.to_hex(),
+                i64::from(ItemType::Note.as_u8()),
+                safety_rev.item_id.to_hex(),
+                safety_rev.title,
+                safety_rev.body,
+                safety_rev.created_time,
+                safety_rev.updated_time,
+            ],
+        )?;
+        mark_dirty_tx(&tx, safety_rev.id, ItemType::Revision, false)?;
+
+        let clean_title = conflict
+            .title
+            .strip_suffix(" (冲突副本)")
+            .unwrap_or(&conflict.title)
+            .to_string();
+        orig.title = clean_title;
+        orig.body = conflict.body;
+        orig.deleted_time = None;
+        orig.updated_time = now.saturating_add(1);
+        orig.user_updated_time = orig.updated_time;
+        upsert_note_tx(&tx, &orig)?;
+        mark_dirty_tx(&tx, orig.id, ItemType::Note, false)?;
+
+        // Remove the conflict copy cleanly.
+        tx.execute("DELETE FROM notes WHERE id = ?1", [conflict.id.to_hex()])?;
+        tx.execute(
+            "DELETE FROM note_tags WHERE note_id = ?1",
+            [conflict.id.to_hex()],
+        )?;
+        mark_deleted_tx(&tx, conflict.id, ItemType::Note)?;
+
+        tx.commit()?;
+        Ok(orig)
     }
 
     // ========================================================================
@@ -981,8 +1208,9 @@ impl Store {
         Ok(out)
     }
 
-    /// Lists all active (non-trashed) notes that contain a `:/<target_id>` link pointing to `target_id`.
-    pub fn list_backlinks(&self, target_id: JotId) -> CoreResult<Vec<ResourceNoteRef>> {
+    /// Lists all active (non-trashed) notes that contain a `:/<target_id>` link pointing to `target_id`,
+    /// along with a short contextual line excerpt around the link.
+    pub fn list_backlinks(&self, target_id: JotId) -> CoreResult<Vec<BacklinkRef>> {
         let conn = self.lock()?;
         let mut stmt = conn.prepare(
             "SELECT id, title, body FROM notes
@@ -990,7 +1218,7 @@ impl Store {
              ORDER BY user_updated_time DESC, updated_time DESC",
         )?;
         let rows = stmt
-            .query_map(params![target_id.to_string()], |r| {
+            .query_map(params![target_id.to_hex()], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -999,15 +1227,347 @@ impl Store {
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
+        let target_hex = target_id.to_hex();
         let mut out = Vec::new();
         for (id_str, title, body) in rows {
             if jot_model::extract_joplin_link_ids(&body).contains(&target_id) {
                 if let Ok(nid) = id_str.parse::<JotId>() {
-                    out.push(ResourceNoteRef { id: nid, title });
+                    let context_line = body
+                        .lines()
+                        .find(|l| l.to_ascii_lowercase().contains(&target_hex))
+                        .map(|l| make_excerpt(l, 96))
+                        .unwrap_or_default();
+                    out.push(BacklinkRef {
+                        id: nid,
+                        title,
+                        excerpt: context_line,
+                    });
                 }
             }
         }
         Ok(out)
+    }
+
+    /// Lists all outgoing `:/<id>` links referenced inside `note_id`, classifying them as
+    /// `"note"`, `"resource"`, or `"broken"`.
+    pub fn list_outgoing_links(&self, note_id: JotId) -> CoreResult<Vec<OutgoingLinkRef>> {
+        let Some(note) = self.get_note(note_id)? else {
+            return Ok(Vec::new());
+        };
+        let ids = jot_model::extract_joplin_link_ids(&note.body);
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.lock()?;
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        for tid in ids {
+            if !seen.insert(tid) {
+                continue;
+            }
+            let hex = tid.to_hex();
+            let note_title: Option<String> = conn
+                .query_row(
+                    "SELECT title FROM notes WHERE id = ?1 AND deleted_time IS NULL",
+                    [&hex],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(title) = note_title {
+                out.push(OutgoingLinkRef {
+                    id: tid,
+                    kind: "note".to_string(),
+                    title,
+                    broken: false,
+                });
+                continue;
+            }
+            let res_name: Option<String> = conn
+                .query_row(
+                    "SELECT CASE WHEN filename != '' THEN filename ELSE title END FROM resources WHERE id = ?1",
+                    [&hex],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(name) = res_name {
+                out.push(OutgoingLinkRef {
+                    id: tid,
+                    kind: "resource".to_string(),
+                    title: name,
+                    broken: false,
+                });
+            } else {
+                out.push(OutgoingLinkRef {
+                    id: tid,
+                    kind: "broken".to_string(),
+                    title: format!("断链 :/{}", &hex[..hex.len().min(8)]),
+                    broken: true,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Merges multiple notes into a single new note (joining sections with `---` and unioning tags),
+    /// then safely moves the source notes into Trash so they can be recovered if needed.
+    pub fn merge_notes(&self, note_ids: &[JotId], new_title: &str) -> CoreResult<Note> {
+        if note_ids.len() < 2 {
+            return Err(CoreError::InvalidInput(
+                "至少需要选择 2 篇笔记进行合并".into(),
+            ));
+        }
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let mut source_notes = Vec::new();
+        for &nid in note_ids {
+            if let Some(n) = get_note_tx(&tx, nid)? {
+                if n.deleted_time.is_none() {
+                    source_notes.push(n);
+                }
+            }
+        }
+        if source_notes.len() < 2 {
+            return Err(CoreError::InvalidInput("有效待合并笔记不足 2 篇".into()));
+        }
+
+        let parent_id = source_notes[0].parent_id;
+        let title = if new_title.trim().is_empty() {
+            source_notes[0].title.clone()
+        } else {
+            new_title.trim().to_string()
+        };
+
+        let mut sections = Vec::with_capacity(source_notes.len());
+        for n in &source_notes {
+            let mut sec = String::new();
+            if !n.title.trim().is_empty() {
+                sec.push_str("## ");
+                sec.push_str(n.title.trim());
+                sec.push_str("\n\n");
+            }
+            sec.push_str(n.body.trim());
+            sections.push(sec);
+        }
+        let merged_body = sections.join("\n\n---\n\n");
+        let merged = Note::new(parent_id, title, merged_body);
+        upsert_note_tx(&tx, &merged)?;
+        mark_dirty_tx(&tx, merged.id, ItemType::Note, false)?;
+
+        // Union all tags from source notes onto the merged note
+        let mut tag_ids = std::collections::HashSet::new();
+        for n in &source_notes {
+            let mut stmt = tx.prepare("SELECT tag_id FROM note_tags WHERE note_id = ?1")?;
+            let tids: Vec<String> = stmt
+                .query_map([n.id.to_hex()], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for tid in tids {
+                tag_ids.insert(tid);
+            }
+        }
+        let now = now_ms();
+        for tid_s in tag_ids {
+            let tid = parse_id(&tid_s)?;
+            let nt = NoteTag {
+                id: JotId::new(),
+                note_id: merged.id,
+                tag_id: tid,
+                created_time: now,
+                updated_time: now,
+                encryption_applied: false,
+            };
+            tx.execute(
+                "INSERT INTO note_tags(id, note_id, tag_id, created_time, updated_time, encryption_applied)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+                params![nt.id.to_hex(), nt.note_id.to_hex(), nt.tag_id.to_hex(), nt.created_time, nt.updated_time],
+            )?;
+            mark_dirty_tx(&tx, nt.id, ItemType::NoteTag, false)?;
+        }
+
+        // Safely move original notes to Trash
+        for n in &source_notes {
+            tx.execute(
+                "UPDATE notes SET deleted_time = ?1, updated_time = ?1 WHERE id = ?2",
+                params![now, n.id.to_hex()],
+            )?;
+            mark_dirty_tx(&tx, n.id, ItemType::Note, false)?;
+        }
+
+        tx.commit()?;
+        Ok(merged)
+    }
+
+    /// Removes a tag (by title, case-insensitive) from all specified notes.
+    pub fn remove_tag_from_notes(&self, note_ids: &[JotId], tag_title: &str) -> CoreResult<usize> {
+        let trimmed = tag_title.trim();
+        if trimmed.is_empty() || note_ids.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.lock()?;
+        let tx = conn.transaction()?;
+        let tag_id_opt: Option<String> = tx
+            .query_row(
+                "SELECT id FROM tags WHERE lower(title) = lower(?1) LIMIT 1",
+                [trimmed],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(tag_id_hex) = tag_id_opt else {
+            return Ok(0);
+        };
+        let mut removed = 0usize;
+        for &nid in note_ids {
+            let mut stmt =
+                tx.prepare("SELECT id FROM note_tags WHERE note_id = ?1 AND tag_id = ?2")?;
+            let nt_ids: Vec<String> = stmt
+                .query_map(params![nid.to_hex(), &tag_id_hex], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(stmt);
+            for ntid_s in nt_ids {
+                let ntid = parse_id(&ntid_s)?;
+                tx.execute("DELETE FROM note_tags WHERE id = ?1", [&ntid_s])?;
+                mark_deleted_tx(&tx, ntid, ItemType::NoteTag)?;
+                removed += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(removed)
+    }
+
+    /// Lists all active uncompleted todos that have an alarm (`todo_due IS NOT NULL`), without small caps.
+    pub fn list_due_todos(&self) -> CoreResult<Vec<NoteSummary>> {
+        let conn = self.lock()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, parent_id, title, substr(body, 1, 300),
+                    updated_time, user_updated_time, is_todo, todo_due,
+                    todo_completed, is_conflict, sort_order, is_pinned
+             FROM notes
+             WHERE is_todo = 1 AND todo_due IS NOT NULL AND todo_completed IS NULL AND deleted_time IS NULL
+             ORDER BY todo_due ASC",
+        )?;
+        let rows = stmt.query_map([], map_summary)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r??);
+        }
+        Ok(out)
+    }
+
+    /// Runs a comprehensive database & attachment health check:
+    /// 1. SQLite `PRAGMA integrity_check`
+    /// 2. Verifies every resource blob exists on disk and matches its stored SHA-256 hash
+    /// 3. Detects broken internal `:/<id>` links across all active notes
+    pub fn run_integrity_check(&self) -> CoreResult<IntegrityReport> {
+        let (sqlite_messages, total_notes, total_folders, active_notes, known_note_ids, resources) = {
+            let conn = self.lock()?;
+            let mut pr = conn.prepare("PRAGMA integrity_check")?;
+            let msgs: Vec<String> = pr
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(pr);
+
+            let total_notes: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM notes WHERE deleted_time IS NULL",
+                [],
+                |r| r.get(0),
+            )?;
+            let total_folders: i64 = conn.query_row(
+                "SELECT COUNT(*) FROM folders WHERE deleted_time IS NULL",
+                [],
+                |r| r.get(0),
+            )?;
+
+            let mut nstmt =
+                conn.prepare("SELECT id, title, body FROM notes WHERE deleted_time IS NULL")?;
+            let active_notes: Vec<(String, String, String)> = nstmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                .collect::<Result<Vec<_>, _>>()?;
+            drop(nstmt);
+
+            let known_note_ids: std::collections::HashSet<JotId> = active_notes
+                .iter()
+                .filter_map(|(id_s, _, _)| JotId::from_str(id_s).ok())
+                .collect();
+
+            let mut rstmt = conn.prepare(
+                "SELECT id, title, mime, filename, file_extension, size, sha256,
+                        created_time, updated_time, user_created_time, user_updated_time,
+                        encryption_applied, blob_updated_time
+                 FROM resources",
+            )?;
+            let mut resources = Vec::new();
+            for row in rstmt.query_map([], map_resource_row)? {
+                resources.push(row??);
+            }
+            (
+                msgs,
+                total_notes.max(0) as usize,
+                total_folders.max(0) as usize,
+                active_notes,
+                known_note_ids,
+                resources,
+            )
+        };
+
+        let sqlite_ok = sqlite_messages.len() == 1 && sqlite_messages[0].eq_ignore_ascii_case("ok");
+
+        let mut known_res_ids = std::collections::HashSet::with_capacity(resources.len());
+        let mut missing_blobs = Vec::new();
+        let mut corrupt_blobs = Vec::new();
+        for res in &resources {
+            known_res_ids.insert(res.id);
+            let label = if res.filename.is_empty() {
+                res.title.clone()
+            } else {
+                res.filename.clone()
+            };
+            match self.read_raw_blob(res.id)? {
+                None => missing_blobs.push(ResourceNoteRef {
+                    id: res.id,
+                    title: label,
+                }),
+                Some(bytes) => {
+                    if let Some(expected_sha) = res.sha256.as_deref().filter(|s| !s.is_empty()) {
+                        let actual = hex::encode(Sha256::digest(&bytes));
+                        if !actual.eq_ignore_ascii_case(expected_sha) {
+                            corrupt_blobs.push(ResourceNoteRef {
+                                id: res.id,
+                                title: label,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut broken_links = Vec::new();
+        for (id_s, title, body) in active_notes {
+            if !body.contains(":/") {
+                continue;
+            }
+            let Ok(nid) = JotId::from_str(&id_s) else {
+                continue;
+            };
+            for tid in jot_model::extract_joplin_link_ids(&body) {
+                if !known_note_ids.contains(&tid) && !known_res_ids.contains(&tid) {
+                    broken_links.push(BrokenLinkRef {
+                        note_id: nid,
+                        note_title: title.clone(),
+                        target_id: tid,
+                    });
+                }
+            }
+        }
+
+        Ok(IntegrityReport {
+            sqlite_ok,
+            sqlite_messages,
+            total_notes,
+            total_folders,
+            total_resources: resources.len(),
+            missing_blobs,
+            corrupt_blobs,
+            broken_links,
+        })
     }
 
     /// Deletes all attachment resources not referenced by any active OR trashed note.

@@ -22,9 +22,13 @@ public:
     void toggleMainWindow();
     void showMainWindow();
 
+    static bool isAutostartEnabled();
+    static bool setAutostartEnabled(bool enable, QString *errorOut = nullptr);
+
 signals:
     void newNoteRequested();
     void syncNowRequested();
+    void notificationClicked();
     void quitRequested();
 
 protected:

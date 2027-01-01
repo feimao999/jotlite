@@ -37,6 +37,25 @@ void JotClient::close() {
     }
 }
 
+bool JotClient::isVaultLocked(const QString &dataDir) {
+    const QByteArray dirUtf8 = dataDir.toUtf8();
+    return jot_vault_is_locked(dirUtf8.constData());
+}
+
+bool JotClient::unlockVault(const QString &dataDir, const QString &passphrase, QString *errorOut) {
+    const QByteArray dirUtf8 = dataDir.toUtf8();
+    const QByteArray passUtf8 = passphrase.toUtf8();
+    char *rawErr = nullptr;
+    const bool ok = jot_vault_unlock(dirUtf8.constData(), passUtf8.constData(), &rawErr);
+    if (!ok && errorOut) {
+        *errorOut = rawErr ? QString::fromUtf8(rawErr) : QStringLiteral("解锁本地数据库失败");
+    }
+    if (rawErr) {
+        jot_string_free(rawErr);
+    }
+    return ok;
+}
+
 JotResult JotClient::call(const QString &method, const QJsonObject &params) const {
     JotResult res;
     if (!m_engine) {
@@ -149,6 +168,9 @@ void JotClient::dispatchEventJson(const QByteArray &utf8) {
         emit syncProgress(payload);
     } else if (event == QStringLiteral("clipper-note-created")) {
         emit clipperNoteCreated(payload);
+    } else if (event == QStringLiteral("clipper-auth-requested")) {
+        const QString tok = payload.value(QStringLiteral("auth_token")).toString();
+        if (!tok.isEmpty()) emit clipperAuthRequested(tok);
     } else if (event == QStringLiteral("external-editor-updated")) {
         emit externalEditorUpdated(
             payload.value(QStringLiteral("note_id")).toString(),

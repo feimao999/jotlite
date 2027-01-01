@@ -20,7 +20,10 @@ public:
     );
     void setRenderedHtml(const QString &sanitizedHtml, bool resetScroll = false);
     void setSearchHighlightTerms(const QStringList &terms, bool scrollToFirst = false);
-    bool findText(const QString &query, bool backward = false, bool caseSensitive = false);
+    bool findText(const QString &query, bool backward = false, bool caseSensitive = false,
+                  bool wholeWord = false, bool useRegex = false);
+    QPair<int, int> matchCountInfo(const QString &query, bool caseSensitive = false,
+                                   bool wholeWord = false, bool useRegex = false) const;
     void setContentMaxWidth(int maxWidthPx);
     void releaseDocument();
     void clearCache();
